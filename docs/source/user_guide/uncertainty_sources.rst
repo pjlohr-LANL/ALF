@@ -349,7 +349,9 @@ below are illustrative.
    python -m alframework.ml_interfaces.hippynn.ntk_basis prepare models/model-0000 \
        --member 0 --device cuda:0 --energy-scale 0.05 --force-scale 0.10
 
-Without ``--force-scale``, the basis has energy rows only; see
+Without ``--force-scale``, the basis has energy rows only. For a checkpoint
+trained on :ref:`Hessian labels <qm-hessian-labels>`, ``--hessian-scale`` (eV/Å²)
+adds the Hessian rows its training frames supervised. See
 :ref:`adaptive-ntk-selection`. Preparation writes ``ntk_basis.npz`` beside that
 member's checkpoint and ``ntk_training_split.json``. Keep both files with the checkpoint. The
 default device is CPU, sketch width is 64, and seed is 0. Use the target GPU when

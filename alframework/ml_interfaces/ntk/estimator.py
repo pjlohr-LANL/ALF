@@ -95,6 +95,9 @@ class NTKEstimator:
                              dtype=adapter.dtype, store=sketch_store)
         self.posterior = Posterior(sketch_dim, device=adapter.device, dtype=adapter.dtype)
         self.training_structure_count = 0
+        # The form of the Hessian labels behind the Hessian rows: {"form": "full"} or {"form": "projected",
+        # "probes": k}, one for the whole basis.
+        self.hessian_label = None
         if training_geometries is None:  # restored from a saved basis
             return
         for index, atoms in enumerate(training_geometries):
@@ -125,12 +128,13 @@ class NTKEstimator:
 
     @property
     def pick_kinds(self):
-        """The row kinds an adaptive pick adds: those of the basis. Adaptive selection takes bases of energy rows,
-        or energy and force rows; a basis with Hessian rows has none."""
+        """The row kinds an adaptive pick adds: those of the basis. A basis with Hessian rows of unrecorded label
+        form, as fit before ALF recorded it, has none."""
         kinds = set(self.posterior.counts)
+        base = ("energy", "forces") if "force" in kinds else ("energy",)
         if "hessian" in kinds:
-            return ()
-        return ("energy", "forces") if "force" in kinds else ("energy",)
+            return base + ("hessian",) if self.hessian_label else ()
+        return base
 
     @property
     def metadata(self):
@@ -144,6 +148,8 @@ class NTKEstimator:
         }
         if self._fit_provenance is not None:
             metadata["fit_provenance"] = deepcopy(self._fit_provenance)
+        if self.hessian_label is not None:
+            metadata["hessian_label"] = dict(self.hessian_label)
         return metadata
 
     # -- fitting ---------------------------------------------------------------------------------------
@@ -183,6 +189,12 @@ class NTKEstimator:
             self.posterior.add(rows["forces"], self.force_scale, "force")
         if hvp_probes is not None:
             self.posterior.add(rows["hvp"][hessian_states], hessian_scale, "hessian")
+            label = ({"form": "projected", "probes": int(len(hvp_probes))} if "hessian_probes" in atoms.info
+                     else {"form": "full"})
+            if self.hessian_label not in (None, label):
+                raise ValueError(f"One basis takes one Hessian label form; frame {index} has {label}, earlier frames "
+                                 f"{self.hessian_label}.")
+            self.hessian_label = label
         self.training_structure_count += 1
 
     def _probe_seed(self, kind, salt):
@@ -229,6 +241,7 @@ class NTKEstimator:
         estimator.posterior.counts.update(metadata["rows"])
         estimator.posterior.finalize(ridge=metadata["ridge"])
         estimator.training_structure_count = metadata["training_structure_count"]
+        estimator.hessian_label = metadata.get("hessian_label")
         recorded = estimator.metadata
         if recorded["dtype"] != metadata["dtype"]:
             raise ValueError("Restore the NTK basis with the precision it was fit in.")
@@ -254,12 +267,15 @@ class NTKEstimator:
 
     @torch.inference_mode(False)
     def score_forces(self, structure, *, force_probes=0, atom_indices=None, include_energy=False,
-                     pick_force_probes=None, state=0):
+                     pick_force_probes=None, hessian_probes=0, pick_hessian_probes=None, state=0):
         """Score exact forces (optionally on selected atoms) or estimate the frame RMS with probes.
 
         With ``include_energy``, also score each state's total energy using the same basis and row request.
-        With ``pick_force_probes``, the same derivative pass also returns ``ntk_rows`` for adaptive selection of
-        ``state`` (see :meth:`candidate_rows`).
+        With ``hessian_probes``, also estimate the RMS Hessian-element uncertainty from that many bilinear
+        projections uᵀHw, as :meth:`score` does. With ``pick_force_probes``, the same derivative pass also
+        returns ``ntk_rows`` for adaptive selection of ``state`` (see :meth:`candidate_rows`): with a basis of
+        Hessian rows, ``pick_hessian_probes`` Hessian projections a pick adds; otherwise the ``hessian_probes``
+        projections, score-only.
         """
         count = _count("force_probes", force_probes)
         n_atoms = structure.n_atoms
@@ -275,10 +291,14 @@ class NTKEstimator:
             n_atoms = len(atom_indices)
         picks = pick_force_probes is not None
         pick_count = self._pick_force_count(pick_force_probes) if picks else 0
+        hessian = _count("hessian_probes", hessian_probes)
+        payload_hessian = self._payload_hessian_count(pick_hessian_probes, hessian) if picks else 0
         probes = [p for p in (self._probes(_FORCE_PROBES, count, structure.n_atoms),
                               self._probes(_PICK_PROBES, pick_count, structure.n_atoms)) if p is not None]
         request = RowRequest(energy=include_energy or picks, forces=count == 0, force_atom_indices=atom_indices,
-                             force_probes=torch.cat(probes) if probes else None)
+                             force_probes=torch.cat(probes) if probes else None,
+                             bilinear_probes=self._bilinear_probes(max(hessian, payload_hessian),
+                                                                   structure.n_atoms))
         _, rows = compute_rows(self.adapter, structure, request, self.sketch, engine=self.engine,
                                direction_batch=self.direction_batch)
         pick_rows = None
@@ -290,11 +310,33 @@ class NTKEstimator:
         scores = self._force_uncertainty(rows, n_atoms)
         if include_energy:
             scores["energy_uncertainty_score"] = self.posterior.variance(rows["energy"]).sqrt()
+        if hessian:
+            scores["hessian_rms_uncertainty"] = self._hessian_rms(rows["bilinear"][:, :hessian], structure.n_atoms)
         if picks:
             scores["ntk_rows"] = self._pick_payload(rows["energy"][state],
                                                     None if pick_rows is None else pick_rows[state],
-                                                    structure.n_atoms, pick_count)
+                                                    structure.n_atoms, pick_count,
+                                                    rows["bilinear"][state, :payload_hessian] if payload_hessian
+                                                    else None)
         return scores
+
+    def _payload_hessian_count(self, pick_hessian_probes, score_count):
+        """The Hessian rows a payload carries: what a pick adds, for a basis with Hessian rows, or else the score's
+        rows, score-only."""
+        if "hessian" not in self.pick_kinds:
+            return score_count
+        count = _count("pick_hessian_probes", 8 if pick_hessian_probes is None else pick_hessian_probes)
+        if not count:
+            raise ValueError("A basis with Hessian rows needs pick_hessian_probes of at least 1.")
+        return count
+
+    def _bilinear_probes(self, count, n_atoms):
+        """The (u, w) pairs of the Hessian score, the same ones :meth:`score` uses."""
+        return (self._probes(_BILINEAR_U, count, n_atoms), self._probes(_BILINEAR_V, count, n_atoms)) if count else None
+
+    def _hessian_rms(self, rows, n_atoms):
+        # E_{u,w}[(uᵀ δH w)²] = ‖δH‖_F², so this is the RMS uncertainty of one Hessian element.
+        return self.posterior.variance(rows).mean(-1).sqrt() / (3 * n_atoms)
 
     @torch.inference_mode(False)
     def score(self, structure, *, forces=True, force_probes=0, hessian_probes=0, hvp_probes=0, gap_pairs=None):
@@ -340,8 +382,7 @@ class NTKEstimator:
         if forces or k_f:
             result.update(self._force_uncertainty(rows, n))
         if k_h:
-            # E_{u,v}[(uᵀ δH v)²] = ‖δH‖_F², so this is the RMS uncertainty of one Hessian element.
-            result["hessian_rms_uncertainty"] = variance(rows["bilinear"]).mean(-1).sqrt() / (3 * n)
+            result["hessian_rms_uncertainty"] = self._hessian_rms(rows["bilinear"], n)
         if k_v:
             result["hvp_uncertainty_score"] = variance(rows["hvp"]).sum(-1).mean(1).sqrt()
         return result
@@ -358,23 +399,33 @@ class NTKEstimator:
         return result
 
     @torch.inference_mode(False)
-    def candidate_rows(self, numbers, positions, pbc, cell=None, *, state=0, force_probes=8):
+    def candidate_rows(self, numbers, positions, pbc, cell=None, *, state=0, force_probes=8, hessian_probes=0):
         """The rows an adaptive pick of ``state`` would add, whitened, with their scales: the energy row, and
-        for a basis with force rows, ``force_probes`` Gaussian force projections."""
+        for a basis with force rows, ``force_probes`` Gaussian force projections.
+
+        ``hessian_probes`` adds that many Hessian projections uᵀHw. With a basis of Hessian rows, a pick adds them,
+        scaled like its Hessian labels; it needs at least one. Otherwise they are score-only (``scale`` None): the
+        selector can rank by the Hessian uncertainty they give, but a pick doesn't add them, since its labels
+        carry no Hessian.
+        """
         count = self._pick_force_count(force_probes)
+        hessian = _count("hessian_probes", hessian_probes)
+        if "hessian" in self.pick_kinds and not hessian:
+            raise ValueError("A basis with Hessian rows needs hessian_probes of at least 1 for its picks.")
         structure = self.adapter.structure(numbers, positions, cell, pbc)
         probes = self._probes(_PICK_PROBES, count, structure.n_atoms)
-        request = RowRequest(energy=True, force_probes=probes)
+        request = RowRequest(energy=True, force_probes=probes,
+                             bilinear_probes=self._bilinear_probes(hessian, structure.n_atoms))
         _, rows = compute_rows(self.adapter, structure, request, self.sketch, engine=self.engine,
                                direction_batch=self.direction_batch)
         return self._pick_payload(rows["energy"][state], rows["force_projection"][state] if count else None,
-                                  structure.n_atoms, count)
+                                  structure.n_atoms, count, rows["bilinear"][state] if hessian else None)
 
     def _pick_force_count(self, force_probes):
         kinds = self.pick_kinds
         if not kinds:
-            raise ValueError("Adaptive selection takes bases of energy rows, or energy and force rows; this basis "
-                             "has Hessian rows.")
+            raise ValueError("This basis has Hessian rows but doesn't record their label form; refit it with this "
+                             "version of ALF for adaptive selection.")
         if "forces" not in kinds:
             return 0
         count = _count("pick_force_probes", force_probes)
@@ -382,15 +433,28 @@ class NTKEstimator:
             raise ValueError("A basis fitted on forces needs pick_force_probes of at least 1.")
         return count
 
-    def _pick_payload(self, energy_row, force_rows, n_atoms, count):
+    def _pick_hessian_scale(self, count):
+        """m projections uᵀHw have E[Σ JᵀJ] = m J_HᵀJ_H. A frame's labels add J_HᵀJ_H for a full Hessian, as the
+        fit's randomized scheme estimates it, and k J_HᵀJ_H in expectation for k stored products; so the rows take
+        hessian_scale · √(m / k)."""
+        label = self.hessian_label
+        per_frame = label["probes"] if label["form"] == "projected" else 1
+        return self.hessian_scale * math.sqrt(count / per_frame)
+
+    def _pick_payload(self, energy_row, force_rows, n_atoms, count, hessian_rows=None):
         """Whiten one candidate's rows; the force projections' scale includes √k, so the mean of their outer
-        products estimates the force rows' information, as for probed Hessians in the fit."""
+        products estimates the force rows' information, as for probed Hessians in the fit. Hessian rows are
+        score-only."""
         payload = {"basis_id": self.basis_id, "ridge": self.ridge, "n_atoms": int(n_atoms),
                    "energy": {"rows": self.posterior.whiten(energy_row[None]), "scale": self.energy_scale}}
         if force_rows is not None:
             payload["forces"] = {"rows": self.posterior.whiten(force_rows),
                                  "scale": self.force_scale * math.sqrt(count)}
-        for kind in ("energy", "forces"):
+        if hessian_rows is not None:
+            payload["hessian"] = {"rows": self.posterior.whiten(hessian_rows),
+                                  "scale": self._pick_hessian_scale(len(hessian_rows))
+                                  if "hessian" in self.pick_kinds else None}
+        for kind in ("energy", "forces", "hessian"):
             if kind in payload:
                 rows = payload[kind]["rows"]
                 if not torch.isfinite(rows).all():
@@ -577,12 +641,17 @@ class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):
 
     For adaptive selection, :meth:`enable_ntk_rows` makes each check also report ``ntk_rows``: the energy row,
     and for a basis fitted on forces, ``pick_force_probes`` force projections, from the same derivative pass
-    as the force scores.
+    as the force scores. ``hessian_probes`` adds ``ntk_hessian``, the RMS Hessian-element uncertainty, at each
+    check, and the same Hessian rows to ``ntk_rows`` for ranking by Hessian uncertainty.
     """
 
     def __init__(self, estimator, inference=None, *, force_score="projected", force_probes=8, energy_score=False,
-                 pick_force_probes=8):
+                 pick_force_probes=8, hessian_probes=0, pick_hessian_probes=8):
         super().__init__(estimator)
+        self.hessian_probes = _count("hessian_probes", hessian_probes)
+        self.pick_hessian_probes = _count("pick_hessian_probes", pick_hessian_probes)
+        if "hessian" in estimator.pick_kinds and not self.pick_hessian_probes:
+            raise ValueError("A basis with Hessian rows needs pick_hessian_probes of at least 1.")
         if "forces" in estimator.pick_kinds:
             _count("pick_force_probes", pick_force_probes)
             if not pick_force_probes:
@@ -602,13 +671,20 @@ class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):
 
     @property
     def reports_ntk_rows(self):
-        """A basis of one state, of energy rows or energy and force rows, reports pick rows of its own kinds."""
+        """A basis of one state reports pick rows of its own kinds; one with Hessian rows needs their label form."""
         return self.n_states == 1 and bool(self.estimator.pick_kinds)
+
+    @property
+    def ntk_payload_kinds(self):
+        """The row kinds each ``ntk_rows`` payload carries: the pick kinds, and score-only Hessian rows."""
+        kinds = self.estimator.pick_kinds
+        return kinds + (("hessian",) if self.hessian_probes and "hessian" not in kinds else ())
 
     def enable_ntk_rows(self):
         """Report ``ntk_rows`` at every acquisition check, for adaptive selection."""
         if not self.reports_ntk_rows:
-            raise ValueError("Adaptive NTK needs a one-state basis of energy rows, or energy and force rows.")
+            raise ValueError("Adaptive NTK needs a one-state basis whose Hessian rows, if any, record their label "
+                             "form.")
         self.ntk_rows_enabled = True
 
     @torch.inference_mode(False)
@@ -625,10 +701,14 @@ class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):
         structure = estimator.adapter.structure(numbers, positions, cell, pbc)
         scores = estimator.score_forces(structure, force_probes=self.force_probes,
                                          atom_indices=force_atom_indices, include_energy=self.energy_score,
-                                         pick_force_probes=self.pick_force_probes if self.ntk_rows_enabled else None)
+                                         pick_force_probes=self.pick_force_probes if self.ntk_rows_enabled else None,
+                                         hessian_probes=self.hessian_probes,
+                                         pick_hessian_probes=self.pick_hessian_probes)
         scalar, report = {}, {}
         if self.ntk_rows_enabled:
             report["ntk_rows"] = scores["ntk_rows"]
+        if self.hessian_probes:
+            scalar["ntk_hessian"] = float(scores["hessian_rms_uncertainty"][0])
         if self.energy_score:
             scalar["ntk_energy"] = float(scores["energy_uncertainty_score"][0])
             if bool(torch.as_tensor(pbc).any()):

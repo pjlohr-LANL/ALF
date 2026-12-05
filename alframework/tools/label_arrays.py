@@ -3,7 +3,8 @@ atoms of any frame. Trainers hand these arrays to their own dataset classes; not
 
 Which axis of a column holds atoms is known, not guessed from lengths: ``species``, the coordinates, topology atom
 IDs and the caller's atom keys hold atoms on axis 1, and so do the shard's ``"atomic"`` properties; its
-``"pair_atomic"`` properties, ``[frames, pairs, atoms, 3]``, hold them on axis 2. Every other column keeps its
+``"pair_atomic"`` properties, ``[frames, pairs, atoms, 3]``, hold them on axis 2, and its ``"atomic_matrix"``
+properties, ``[frames, atoms, 3, atoms, 3]``, on axes 1 and 3. Every other column keeps its
 shape, which must agree across groups. A column stored once per group, such as ``species`` grouped by formula, is
 repeated for each of the group's frames.
 """
@@ -15,7 +16,7 @@ from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS
 from alframework.tools.label_hdf5 import PROPERTY_SCHEMA
 
 # Atom axes of property kinds in a shard's property schema (properties_list), as stored.
-PROPERTY_ATOM_AXES = {'atomic': 1, 'pair_atomic': 2}
+PROPERTY_ATOM_AXES = {'atomic': 1, 'pair_atomic': 2, 'atomic_matrix': (1, 3)}
 # Columns a group may lack, and the value a frame without them takes (see data_shards.STRUCTURE_STATE_DATASETS).
 STATE_DEFAULTS = {'total_charge': 0, 'spin_multiplicity': 1}
 # Names a species column goes by, matched without regard to case, when a trainer doesn't name it.
@@ -88,7 +89,8 @@ def _column_dtype(key, values):
 def assemble_label_arrays(batches, axes, species_key, count_key, defaults=STATE_DEFAULTS):
     """Whole arrays from ``batches`` (one dict of a group's columns each, in order).
 
-    ``axes`` maps a column to its atom axis (:func:`atom_axes`); ``count_key`` names a column with one row per
+    ``axes`` maps a column to its atom axis, or a tuple of them (:func:`atom_axes`); ``count_key`` names a column
+    with one row per
     frame. A column some groups lack is filled with its ``defaults`` value for their frames, and is an error
     without one. Adds ``sys_number``, each frame's group index, as HIPPYNN's readers do.
     """
@@ -105,6 +107,7 @@ def assemble_label_arrays(batches, axes, species_key, count_key, defaults=STATE_
             raise ValueError(f'{key!r} is stored in some label groups but not in others.')
         values = [np.asarray(value) for value, _ in present]
         axis = axes.get(key)
+        atom_axes_of = () if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
         trailing = set()
         for value, count in zip(values, (count for _, count in present)):
             if value.ndim == 0:
@@ -112,10 +115,10 @@ def assemble_label_arrays(batches, axes, species_key, count_key, defaults=STATE_
             shape = list(value.shape[1:])
             if value.shape[0] not in (count, 1) or (value.shape[0] == 1 and count != 1 and key != species_key):
                 raise ValueError(f'{key!r} has {value.shape[0]} rows in a group of {count} frames.')
-            if axis is not None:
-                if value.ndim <= axis:
-                    raise ValueError(f'{key!r} has no atom axis {axis}; its shape is {value.shape}.')
-                shape[axis - 1] = None
+            for atom_axis in atom_axes_of:
+                if value.ndim <= atom_axis:
+                    raise ValueError(f'{key!r} has no atom axis {atom_axis}; its shape is {value.shape}.')
+                shape[atom_axis - 1] = None
             trailing.add(tuple(shape))
         if len(trailing) > 1:
             raise ValueError(f'{key!r} has different shapes in different label groups, {sorted(map(str, trailing))}; '
