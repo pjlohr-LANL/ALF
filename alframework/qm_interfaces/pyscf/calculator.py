@@ -166,7 +166,9 @@ class PySCFCalculator(Calculator):
     """ASE calculator for PySCF and GPU4PySCF DFT. See the module docstring."""
 
     # With no smearing, free_energy equals energy; ASE's optimizers and finite-difference helpers ask for it.
-    implemented_properties = ["energy", "free_energy", "forces", "stress", "state_energies", "state_forces"]
+    # hessian: the analytic ground-state Hessian of a molecule, [atoms, 3, atoms, 3] in eV/Å², on either backend.
+    implemented_properties = ["energy", "free_energy", "forces", "stress", "state_energies", "state_forces",
+                              "hessian"]
 
     def __init__(self, restart=None, label=None, atoms=None, directory=".", **settings):
         self.options = validate_pyscf_settings(settings)
@@ -178,11 +180,14 @@ class PySCFCalculator(Calculator):
         kind = _system_kind(self.atoms)
         if kind == "periodic" and self.options["nroots"] > 0:
             raise ValueError("Excited states (nroots > 0) are available for molecules only.")
+        want_hessian = "hessian" in properties
+        if want_hessian and (kind != "molecule" or self.options["nroots"] > 0):
+            raise ValueError("PySCF gives analytic Hessians for molecular ground states only.")
         if self.options["nroots"] > 0:
             self._excited_states()
         else:
             self._ground_state(kind, want_forces="forces" in properties or "state_forces" in properties,
-                               want_stress="stress" in properties)
+                               want_stress="stress" in properties, want_hessian=want_hessian)
 
     # The ground state, for molecules and periodic cells, on either backend.
 
@@ -257,7 +262,7 @@ class PySCFCalculator(Calculator):
             mf = mf.multigrid_numint()
         return mf
 
-    def _ground_state(self, kind, want_forces, want_stress):
+    def _ground_state(self, kind, want_forces, want_stress, want_hessian=False):
         if want_stress and kind != "periodic":
             raise ValueError("stress is defined for periodic cells only.")
         if want_stress and self.options["backend"] == "cpu" and self.options["periodic"]["df"] != "fftdf":
@@ -305,15 +310,36 @@ class PySCFCalculator(Calculator):
             except Exception as exc:
                 raise GPU4PySCFGradientError(f"PySCF gradient failed: {type(exc).__name__}: {exc}",
                                              failed_states=(0,)) from exc
+        hessian_seconds = None
+        if want_hessian:
+            hessian_start = time.time()
+            self.results["hessian"] = self._hessian(mf, nist, cupy)
+            hessian_seconds = time.time() - hessian_start
         self.metadata = {
             "qm_backend": backend_name(self.options["backend"]),
             "qm_system": kind, "qm_method": type(mf).__name__, "charge": charge, "mult": mult,
             "qm_numint": f"{type(getattr(mf, '_numint', None)).__module__}.{type(getattr(mf, '_numint', None)).__name__}",
             "qm_scf_seconds": scf_seconds, "qm_gradient_seconds": time.time() - start,
+            **({"qm_hessian_seconds": hessian_seconds} if want_hessian else {}),
             **({"smearing_eV": self.options["periodic"]["smearing_eV"], "smearing_entropy": float(mf.entropy),
                 "energy_is": "free energy, E - sigma*S"} if smeared else {}),
             "pyscf_version": str(getattr(pyscf, "__version__", "unknown")),
         }
+
+    def _hessian(self, mf, nist, cupy):
+        """The analytic Hessian of the converged SCF, ``[atoms, 3, atoms, 3]`` in eV/Å². PySCF returns
+        ``[atoms, atoms, 3, 3]`` in Hartree/Bohr²; GPU4PySCF's methods give their own GPU Hessians."""
+        try:
+            raw = np.asarray(_to_numpy(mf.Hessian().kernel(), cupy), dtype=float)
+        except GPU4PySCFError:
+            raise
+        except Exception as exc:
+            raise GPU4PySCFGradientError(f"PySCF Hessian failed: {type(exc).__name__}: {exc}",
+                                         failed_states=(0,)) from exc
+        n = len(self.atoms)
+        if raw.shape != (n, n, 3, 3) or not np.isfinite(raw).all():
+            raise GPU4PySCFOutputError("PySCF returned a malformed or non-finite Hessian.")
+        return raw.transpose(0, 2, 1, 3) * float(nist.HARTREE2EV) / float(nist.BOHR) ** 2
 
     # Excited states, for molecules: the shared RKS/TDA path.
 

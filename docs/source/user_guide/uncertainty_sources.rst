@@ -326,6 +326,20 @@ uncertain directions. The ``adaptive_ntk`` selector works this way, as does
 <https://arxiv.org/abs/2203.09410>`__ compare batch selection methods built on
 these gradient kernels.
 
+**Scores and choices.** A score names the quantity to be certain about. A choice
+adds the rows its labels supply, as a refit with its frame would. The two can
+differ: with ``hessian_probes``, a selector can rank frames by Hessian
+uncertainty while each choice adds only its energy and force rows. A chosen
+frame then lowers the Hessian scores of other frames only as far as its energy
+and force labels constrain the same weights.
+
+For a model trained on Hessian labels, a choice also adds m projections uᵀHw.
+Summed over the projections, their outer products average m times the
+information of a full Hessian. A frame's labels add that information once for a
+full Hessian, and k times on average for k products along `Projected Hessian
+Learning <https://arxiv.org/abs/2603.04523>`__ probes. The projections are
+therefore scaled by ``hessian_scale``·√(m / k), with k = 1 for a full Hessian.
+
 **Compared with an ensemble.** One model gives this estimate, where an ensemble
 trains several. The estimate covers only the weights the posterior includes, such
 as a fine-tuned model's trainable weights, and describes the model near its
@@ -349,7 +363,9 @@ below are illustrative.
    python -m alframework.ml_interfaces.hippynn.ntk_basis prepare models/model-0000 \
        --member 0 --device cuda:0 --energy-scale 0.05 --force-scale 0.10
 
-Without ``--force-scale``, the basis has energy rows only; see
+Without ``--force-scale``, the basis has energy rows only. For a checkpoint
+trained on :ref:`Hessian labels <qm-hessian-labels>`, ``--hessian-scale`` (eV/Å²)
+adds the Hessian rows its training frames supervised. See
 :ref:`adaptive-ntk-selection`. Preparation writes ``ntk_basis.npz`` beside that
 member's checkpoint and ``ntk_training_split.json``. Keep both files with the checkpoint. The
 default device is CPU, sketch width is 64, and seed is 0. Use the target GPU when
