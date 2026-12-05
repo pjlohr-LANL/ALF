@@ -250,6 +250,11 @@ Important HIPPYNN configuration fields include:
    * - ``record_ntk_training_split``
      - Optional. ``true`` records each member's training rows, so that an NTK basis
        can be prepared after training; see :ref:`prepared-ground-state-hippynn-force-ntk`.
+   * - ``hvp_key`` and ``hvp_probe_key``, or ``hessian_key``
+     - Optional. Train on :ref:`Hessian labels <qm-hessian-labels>` as well: products along the stored
+       probes, or along ``hessian_random_probes`` random directions per frame (default 1) for a full Hessian.
+       ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` (default 0.1 each) weight the products' errors.
+       This needs HIPPYNN's development branch, which has ``HVPNode``; release 0.1.3 doesn't.
 
 ``HIPNN_ASE_load_ensemble(model_dir, device="cuda:0")`` loads each
 ``model-*`` subdirectory under the current model directory and returns a list

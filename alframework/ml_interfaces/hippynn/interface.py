@@ -435,6 +435,12 @@ def train_HIPNN_model(model_dir,
                       stream_final_evaluation = None,
                       shards = None,
                       record_ntk_training_split = False,
+                      hessian_key = None,
+                      hvp_key = None,
+                      hvp_probe_key = None,
+                      hessian_random_probes = 1,
+                      hvp_mae_loss_weight = 0.1,
+                      hvp_rmse_loss_weight = 0.1,
                       ):
     """Train one HIPPYNN model on the HDF5 data in a directory.
 
@@ -538,6 +544,15 @@ def train_HIPNN_model(model_dir,
     
     
     from alframework.tools.files import logged_output, working_directory
+    from alframework.ml_interfaces.hippynn import hessian as hessian_labels
+    hessian_training = hessian_labels.hessian_training(dict(
+        force_key=force_key, hessian_key=hessian_key, hvp_key=hvp_key, hvp_probe_key=hvp_probe_key,
+        hessian_random_probes=hessian_random_probes, hvp_mae_loss_weight=hvp_mae_loss_weight,
+        hvp_rmse_loss_weight=hvp_rmse_loss_weight))
+    probe_count = None
+    if hessian_training is not None and hessian_training['form'] == 'projected':
+        from alframework.tools.label_hdf5 import discover_label_shards
+        probe_count = hessian_labels.stored_probe_count(shards or discover_label_shards(h5_train_dir), hvp_key)
     with working_directory(model_dir):
         with logged_output("training_log.txt", "wt"):
             
@@ -703,6 +718,11 @@ def train_HIPNN_model(model_dir,
                 })
                 plots_to_make = plots_to_make + \
                     (plotting.Hist2D.compare(force, saved=True),)
+            if hessian_training is not None:
+                loss_hessian, hessian_validation = hessian_labels.loss_terms(force, positions, hessian_training,
+                                                                             probe_count)
+                loss_error = loss_error + loss_hessian
+                validation_losses.update(hessian_validation)
             print(electrostatics_flag)
             if electrostatics_flag:
                 if not(charges_key == None):
@@ -804,6 +824,7 @@ def train_HIPNN_model(model_dir,
             for k, v in arrays.items():
                 if v.dtype == torch.float64:
                     arrays[k] = v.to(torch.float32)
+            hessian_labels.prepare_arrays(arrays, hessian_training, probe_count)
 
             database.inputs = db_info["inputs"]
             database.targets = db_info["targets"]
@@ -835,7 +856,9 @@ def train_HIPNN_model(model_dir,
                                  test_size=0 if h5_test_dir is not None else test_size, seed=split_seed)
             if not(h5_test_dir == None):
                 use_separate_test_set(database, h5_test_dir, db_info, database_schema, species_key, energy_key,
-                                      quadrupole_key if electrostatics_flag else None)
+                                      quadrupole_key if electrostatics_flag else None,
+                                      prepare=lambda test: hessian_labels.prepare_arrays(test, hessian_training,
+                                                                                          probe_count))
             else:
                 database.split_the_rest("train")
             if ensemble_training.validated_gpus_per_member(gpus_per_member) == 1:
@@ -900,7 +923,8 @@ def train_HIPNN_model(model_dir,
 
                 ntk_training_split = capture_training_split(database, original_indices, species_key=species_key,
                                                             coordinates_key=coordinates_key, cell_key=cell_key,
-                                                            energy_key=energy_key, force_key=force_key)
+                                                            energy_key=energy_key, force_key=force_key,
+                                                            hessian_key=hessian_key, hvp_probe_key=hvp_probe_key)
             optimizer = torch.optim.Adam(training_modules.model.parameters(), lr=learning_rate)
             
             scheduler = RaiseBatchSizeOnPlateau(
@@ -992,7 +1016,7 @@ def make_held_out_splits(database, *, valid_size, test_size, seed):
 
 
 def use_separate_test_set(database, h5_test_dir, db_info, database_schema, species_key, energy_key,
-                          quadrupole_key=None):
+                          quadrupole_key=None, prepare=None):
     """Train on all of ``database`` after its validation split, and test on the shards in ``h5_test_dir``.
 
     The test arrays get the same form as the cleaned training arrays: int64 species, per-atom
@@ -1013,6 +1037,8 @@ def use_separate_test_set(database, h5_test_dir, db_info, database_schema, speci
         arrays[key] = value.to(torch.float32) if value.dtype == torch.float64 else value
     if quadrupole_key is not None:
         arrays[quadrupole_key] = arrays[quadrupole_key].reshape(-1, 9)
+    if prepare is not None:
+        prepare(arrays)
     for key in list(arrays):
         if key not in db_info['inputs'] and key not in db_info['targets'] and key != 'indices':
             del arrays[key]
@@ -1045,7 +1071,7 @@ def _ground_state_member_params(ML_config, h5_dir, model_path, current_training_
 
 def _ground_state_shards(ML_config, h5_dir, h5_path, current_h5_id):
     targets = [ML_config.get(key) for key in ('energy_key', 'force_key', 'charges_key', 'dipole_key',
-                                              'quadrupole_key')]
+                                              'quadrupole_key', 'hessian_key', 'hvp_key')]
     return ensemble_training.training_shards(h5_dir, h5_path, current_h5_id, targets=targets)
 
 
@@ -1083,8 +1109,15 @@ def _single_node_training_devices(ML_config, gpus_per_node):
 def validate_ground_state_training_config(ML_config, master_config=None):
     """Check the split fractions when ALF starts, rather than in every member after the data is read."""
     from alframework.tools.splits import check_split_fractions
+    from alframework.ml_interfaces.hippynn.hessian import hessian_training
     test_size = 0 if ML_config.get('h5_test_dir') is not None else ML_config.get('test_size', .1)
     check_split_fractions(ML_config.get('valid_size', .1), test_size)
+    training = hessian_training(ML_config)
+    stored = {spec[0] for spec in ((master_config or {}).get('properties_list') or {}).values()}
+    from alframework.ml_interfaces.hippynn.hessian import target_keys
+    missing = [key for key in target_keys(training) if stored and key not in stored]
+    if missing:
+        raise ValueError(f"Hessian training reads {missing}, which properties_list doesn't store.")
 
 
 @alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes'),
@@ -1221,6 +1254,14 @@ def _load_member(member_directory, device):
     return model
 
 
+def required_inputs(model, outputs):
+    """The model's inputs that ``outputs`` depend on, in the model's order. A model trained on Hessian products also
+    takes their probe directions, which energies and forces don't need."""
+    from hippynn.graphs import get_subgraph
+    needed = set(get_subgraph(list(outputs)))
+    return [node for node in model.input_nodes if node in needed]
+
+
 def _target(model, key):
     matches = [node for node in model.nodes_to_compute if node.db_name == key]
     if len(matches) != 1:
@@ -1291,13 +1332,13 @@ def _member_graph(model, energy_key, force_key, periodic):
     if trained_cell and not periodic:
         raise ValueError("This HIPPYNN checkpoint was trained with a cell and requires fully periodic systems.")
     if not periodic:
-        return GraphModule(list(model.input_nodes), outputs), None
+        return GraphModule(required_inputs(model, outputs), outputs), None
     why = "Building a periodic batched HIPPYNN evaluator"
     # Match HIPPYNN's ASE conversion: periodic checkpoints can contain SparsePairIndexer (or other
     # PairIndexer subclasses), while molecular checkpoints contain OpenPairIndexer.
     pair_indexers = [node for node in get_subgraph(outputs) if isinstance(node, PairIndexer)]
     if not pair_indexers:
-        return GraphModule(list(model.input_nodes), outputs), None
+        return GraphModule(required_inputs(model, outputs), outputs), None
     outputs, subgraph = copy_subgraph(outputs, assume_inputed=pair_indexers)
     copied_pairs = find_relatives(outputs, lambda node: node in subgraph and isinstance(node, PairIndexer),
                                   why_desc=why)

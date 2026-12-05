@@ -181,14 +181,17 @@ def load_uma_ntk_estimator(member_directory, device='cpu', *, charge=None, spin=
 
 
 def load_uma_ntk(model_directory, device='cuda:0', *, member=0, charge=None, spin=None,
-                 force_score='projected', force_probes=8, energy_score=False, pick_force_probes=8):
+                 force_score='projected', force_probes=8, energy_score=False, pick_force_probes=8, hessian_probes=0,
+                 pick_hessian_probes=8):
     """Load one fine-tuned UMA member for packed dynamics with NTK acquisition, molecular or periodic."""
     members = sorted(Path(model_directory).glob('model-*/'))
     if type(member) is not int or not 0 <= member < len(members):
         raise ValueError(f'{model_directory} has {len(members)} members, not member {member}.')
     estimator = load_uma_ntk_estimator(members[member], device=device, charge=charge, spin=spin)
     return GroundStateNTKPackedEvaluator(estimator, force_score=force_score, force_probes=force_probes,
-                                        energy_score=energy_score, pick_force_probes=pick_force_probes)
+                                        energy_score=energy_score, pick_force_probes=pick_force_probes,
+                                        hessian_probes=hessian_probes,
+                                        pick_hessian_probes=pick_hessian_probes)
 
 
 if __name__ == '__main__':

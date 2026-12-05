@@ -388,6 +388,13 @@ observation scale, as the training frames were:
        force rows, which together estimate the frame's force information. This
        is the ``fine_tune.ntk`` default. Adding force rows to each choice extends
        AdaptNTK, which uses energy rows only.
+   * - Energy, force and Hessian rows
+     - Those rows and ``pick_hessian_probes`` (default 8) Gaussian projections
+       uᵀHw of the Hessian, scaled to the frame's :ref:`Hessian labels
+       <qm-hessian-labels>`: a full Hessian, or k products along probes. The
+       basis records which. This needs a model trained on Hessian labels, with
+       ``fine_tune.ntk.rows`` set to ``["energy", "forces", "hessian"]`` and a
+       ``hessian_scale``; the HIPPYNN fine-tuner trains on them.
 
 The model can train on forces either way. An energy basis matches the published
 method. A basis with force rows matches what the model trained on and what each
@@ -412,13 +419,27 @@ observation scales.
    * - ``"forces"``
      - The mean posterior variance of one force component, from the force
        projections, in eV²/Å². It requires a basis with force rows.
+   * - ``"hessian"``
+     - The mean posterior variance of one Hessian element, from Gaussian
+       projections uᵀHw, in eV²/Å⁴. It needs Hessian rows: from a basis with
+       Hessian rows, or, with any basis, from ``hessian_probes``.
    * - ``"information_gain"``
      - The log-determinant of the information that all of the frame's rows would
        add, in nats.
 
+Hessian uncertainty can guide selection without Hessian labels. With
+``hessian_probes`` set in ``batched_calculator_options``, each acquisition check
+also reports ``ntk_hessian``, the RMS uncertainty of one Hessian element in eV/Å²,
+for eligibility or ranking, from the same derivative pass. With ``adaptive_ntk``,
+the same projections rank candidates by Hessian uncertainty. A choice still adds
+only the rows its labels supply, so a chosen frame's energy and force rows lower
+the Hessian scores of frames whose curvature they constrain. Curvature changes
+sign at saddle points, so the Hessian score can find frames near transition
+states whose energies and forces look settled.
+
 Each choice uses up to as many dimensions of the basis's random sketch of the
-parameters as it adds rows: 1, plus ``pick_force_probes`` for a basis with
-force rows. Once a cohort's choices fill
+parameters as it adds rows: 1, plus ``pick_force_probes`` and
+``pick_hessian_probes`` for a basis with those rows. Once a cohort's choices fill
 the sketch, the remaining scores no longer separate candidates. AdaptNTK used a
 sketch width of 512 and found widths from 128 to 2048 similar. For adaptive
 selection, set ``fine_tune.ntk.sketch_dim`` to at least 128, and well above ``k``
@@ -426,7 +447,8 @@ times the rows each choice adds.
 
 The fine-tuned loaders ``load_mace_ntk`` and ``load_uma_ntk`` and the prepared
 ``load_hippynn_ground_state_ntk`` work as the sampler's ``batched_calculator``.
-Set ``pick_force_probes`` (default 8) in ``batched_calculator_options``. ALF asks
+Set ``pick_force_probes`` (default 8), ``pick_hessian_probes`` (default 8) and
+``hessian_probes`` (default 0) in ``batched_calculator_options``. ALF asks
 the evaluator for each frame's rows only when the selector is ``adaptive_ntk``,
 and computes them in the same derivative pass as the force score. For example,
 a fine-tuned MACE copy can screen frames on the projected force score and then

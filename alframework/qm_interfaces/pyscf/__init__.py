@@ -7,6 +7,8 @@ calculator's settings; see ``alframework.qm_interfaces.pyscf.calculator``. Prope
 * ``E1``/``F1``, ... and gaps ``dE01``, ...: TDA excited states, for molecules, with ``nroots`` set to the
   number of excited states.
 * ``stress``: the periodic stress, in ASE's Voigt order and eV/Å³.
+* ``hessian``, or ``hvp`` with ``hvp_probes``: the analytic ground-state Hessian of a molecule, stored whole or as
+  its products along ``hessian_probes``; see ``alframework.qm_interfaces.hessian_labels``.
 
 The first element of each property is the shard's dataset name. For ground-state training or fine-tuning,
 store ``"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0]``. For nonadiabatic couplings,
@@ -30,7 +32,7 @@ from alframework.tools.molecules import MoleculesObject
 from alframework.tools.tasks import alf_task
 
 STRESS_KEY = "stress"
-QM_CONFIG_EXTRAS = ("batching", "energy_offset_eV")
+QM_CONFIG_EXTRAS = ("batching", "energy_offset_eV", "hessian_probes")
 
 
 def validate_pyscf_properties(properties_list, *, nroots):
@@ -44,6 +46,12 @@ def validate_pyscf_properties(properties_list, *, nroots):
     gaps = derive_gap_property_table(properties_list)
     known = {row[key] for row in states for key in ("energy_key", "force_key") if row[key]}
     known |= {row["gap_key"] for row in gaps}
+    from alframework.qm_interfaces.hessian_labels import HESSIAN_PROPERTIES, hessian_form
+    if hessian_form(properties_list):
+        if nroots:
+            raise ValueError("pyscf_task gives Hessians for ground states only; TDA Hessians aren't available. Drop "
+                             "the Hessian from properties_list or set nroots to 0.")
+        known |= set(HESSIAN_PROPERTIES)
     if STRESS_KEY in properties_list:
         if str(properties_list[STRESS_KEY][1]).lower() != "system":
             raise ValueError("properties_list['stress'] must be a system property.")
@@ -53,8 +61,8 @@ def validate_pyscf_properties(properties_list, *, nroots):
         known.add(STRESS_KEY)
     unknown = sorted(set(properties_list) - known)
     if unknown:
-        raise ValueError(f"pyscf_task gives only E#, F#, dE##, and stress, not {unknown}. For couplings or optical "
-                         "properties, use gpu4pyscf_excited_state_task.")
+        raise ValueError(f"pyscf_task gives only E#, F#, dE##, stress, and Hessians, not {unknown}. For couplings or "
+                         "optical properties, use gpu4pyscf_excited_state_task.")
     return states, gaps, STRESS_KEY in properties_list
 
 
@@ -66,10 +74,13 @@ def validate_pyscf_config(QM_config, master_config=None):
     """Check a ``pyscf_task`` configuration when ALF starts, so a mistake doesn't fail every task."""
     from alframework.qm_interfaces.pyscf.calculator import validate_pyscf_settings
 
+    from alframework.qm_interfaces.hessian_labels import probe_settings
+
     options = validate_pyscf_settings(_settings(QM_config))
     properties = (master_config or {}).get("properties_list")
     if properties is not None:
         validate_pyscf_properties(properties, nroots=options["nroots"])
+        probe_settings(QM_config, properties)
     return options
 
 
@@ -104,6 +115,8 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
         calculator = PySCFCalculator(**options)
         wanted = ["energy"] + (["forces"] if any(row["force_key"] for row in states) else [])
         wanted += [STRESS_KEY] if want_stress else []
+        from alframework.qm_interfaces.hessian_labels import hessian_form, labels_from_hessian
+        wanted += ["hessian"] if hessian_form(properties_list) else []
         calculator.calculate(atoms, wanted)
         results = {}
         for row in states:
@@ -114,6 +127,9 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
             results[row["gap_key"]] = results[row["upper_energy_key"]] - results[row["lower_energy_key"]]
         if want_stress:
             results[STRESS_KEY] = np.asarray(calculator.results[STRESS_KEY], dtype=float)
+        if "hessian" in wanted:
+            results.update(labels_from_hessian(calculator.results["hessian"], properties_list, QM_config,
+                                               molecule_object.get_moleculeid()))
     except Exception as exc:
         molecule_object.set_converged_flag(False)
         molecule_object.update_metadata({
@@ -138,7 +154,13 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
     return molecule_object
 
 
-@alf_task('QM', validate_config=validate_pyscf_config)
+def pyscf_label_settings(QM_config):
+    """What changes the meaning of a ``pyscf_task`` label beyond its properties: the Hessian probes."""
+    from alframework.qm_interfaces.hessian_labels import label_settings
+    return label_settings(QM_config)
+
+
+@alf_task('QM', validate_config=validate_pyscf_config, label_settings=pyscf_label_settings)
 def pyscf_task(molecule_object, QM_config, properties_list, sampler_config=None, gpus_per_node=None):
     """Label one structure with PySCF or GPU4PySCF on ALF's QM executor. Works with ``"mode": "sequential"``."""
     return label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_config, gpus_per_node)

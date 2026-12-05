@@ -75,13 +75,18 @@ or the batched ``load_hippynn_batched_ensemble``; see :doc:`ml_interfaces`.
        none.
    * - ``structure_file``, ``checkpoint_file``
      - The source files. Defaults: ``experiment_structure.pt`` and ``best_checkpoint.pt``.
+   * - ``hvp_key`` and ``hvp_probe_key``, or ``hessian_key``
+     - Optional. Also train on :ref:`Hessian labels <qm-hessian-labels>`, with ``hessian_random_probes``,
+       ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` as in :doc:`ml_interfaces`. The fine-tuned copy
+       adds this loss to the source model's own. It needs HIPPYNN's development branch.
    * - ``ntk``
      - Optional post-training basis fit for one-member acquisition. Its settings are ``rows``,
-       ``energy_scale`` (eV), ``force_scale`` (eV/Å), ``sketch_dim``, ``seed``, and ``ridge_factor``. Use
-       validation errors for the scales. Defaults in a supplied block are ``["energy", "forces"]``, 0.05,
-       0.10, 64, 0, and 0.001. ``null`` is the default. ``rows`` chooses what each training frame adds to
-       the basis: ``["energy", "forces"]`` or ``["energy"]``, whose ``force_scale`` is unused; see
-       :ref:`adaptive-ntk-selection`.
+       ``energy_scale`` (eV), ``force_scale`` (eV/Å), ``hessian_scale`` (eV/Å²), ``sketch_dim``, ``seed``,
+       and ``ridge_factor``. Use validation errors for the scales. Defaults in a supplied block are
+       ``["energy", "forces"]``, 0.05, 0.10, none, 64, 0, and 0.001. ``null`` is the default. ``rows``
+       chooses what each training frame adds to the basis: ``["energy", "forces"]``, ``["energy"]``, whose
+       ``force_scale`` is unused, or, with Hessian labels, ``["energy", "forces", "hessian"]``, which needs
+       ``hessian_scale``; see :ref:`adaptive-ntk-selection`.
    * - ``record_ntk_training_split``
      - Save the training rows after filtering and splitting for a later basis fit. ``ntk`` enables this
        automatically. The default is ``false``.

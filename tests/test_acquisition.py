@@ -442,11 +442,13 @@ def test_invalid_gap_cutoffs_are_rejected(cutoff):
 # --- Adaptive NTK -----------------------------------------------------------------------------------
 # Selection from fitted tangent rows, independent of the model, workers and reference labels.
 
-def ntk_candidate(index, row, forces=None, *, energy_scale=1.0, force_scale=1.0, n_atoms=1):
+def ntk_candidate(index, row, forces=None, *, energy_scale=1.0, force_scale=1.0, n_atoms=1, hessian=None):
     payload = {"basis_id": "frozen-model", "ridge": 0.25, "n_atoms": n_atoms,
                "energy": {"rows": np.array([row], dtype=float), "scale": energy_scale}}
     if forces is not None:
         payload["forces"] = {"rows": np.array(forces, dtype=float), "scale": force_scale}
+    if hessian is not None:
+        payload["hessian"] = {"rows": np.array(hessian, dtype=float), "scale": None}
     return {"trajectory_id": "trajectory", "step": index, "ntk_rows": payload}
 
 
@@ -546,6 +548,35 @@ def test_adaptive_ntk_score_values():
         np.eye(3) + scaled @ scaled.T)[1])
 
 
+def hessian_pool():
+    """Frames 0 and 1 are twins with the largest Hessian rows, along their energy rows; frame 2's Hessian rows are
+    smaller and orthogonal to every energy row."""
+    return [ntk_candidate(0, [2.0, 0.0, 0.0], hessian=[[3.0, 0.0, 0.0]]),
+            ntk_candidate(1, [2.0, 0.0, 0.0], hessian=[[3.0, 0.0, 0.0]]),
+            ntk_candidate(2, [0.0, 0.0, 0.9], hessian=[[0.0, 2.0, 0.0]])]
+
+
+def test_adaptive_ntk_ranks_by_score_only_hessian_rows_without_adding_them():
+    from alframework.samplers.adaptive_ntk import select_ntk_candidates
+
+    assert [row["step"] for row in select_ntk_candidates(hessian_pool(), 2, score="hessian", adaptive=False)] == [0, 1]
+    first, second, third = select_ntk_candidates(hessian_pool(), 3, score="hessian")
+    # Picking frame 0 adds only its energy row, which constrains its twin's Hessian direction.
+    information = np.eye(3) + np.outer([2.0, 0.0, 0.0], [2.0, 0.0, 0.0])
+    twin = 0.25 * np.array([3.0, 0, 0]) @ np.linalg.solve(information, [3.0, 0, 0]) / 9
+    assert first["step"] == 0 and first["adaptive_ntk"]["initial_score"] == pytest.approx(0.25 * 9 / 9)
+    assert first["adaptive_ntk"]["pick_rows"] == {"energy": 1}
+    assert second["step"] == 2 and second["adaptive_ntk"]["selection_score"] == pytest.approx(0.25 * 4 / 9)
+    assert third["step"] == 1 and third["adaptive_ntk"]["selection_score"] == pytest.approx(twin)
+
+
+def test_adaptive_ntk_hessian_score_needs_hessian_rows():
+    from alframework.samplers.adaptive_ntk import select_ntk_candidates
+
+    with pytest.raises(ValueError, match="needs candidates with Hessian rows"):
+        select_ntk_candidates(duplicate_pool(), 2, score="hessian")
+
+
 def test_adaptive_ntk_refuses_mixed_or_missing_row_kinds():
     from alframework.samplers.adaptive_ntk import select_ntk_candidates
 
@@ -603,7 +634,7 @@ def test_adaptive_ntk_refuses_an_evaluator_that_cannot_report_pick_rows():
                               "eligibility": ["check"], "strategy": "largest",
                               "trajectory_policy": "continue",
                               "selection": dict(ADAPTIVE_COHORT, max_candidates_per_trajectory=2)}}
-    with pytest.raises(ValueError, match="one-state basis.*several states"):
+    with pytest.raises(ValueError, match="one-state NTK basis.*several states"):
         sample_trajectories([MoleculesObject(WATER.copy(), "mol-0000-0000000000")], ForceFitted(), config,
                             device="cpu")
 
@@ -613,7 +644,8 @@ class _Enabled(Exception):
 
 
 @pytest.mark.parametrize("score, kinds, refused", [
-    ("forces", ("energy",), "needs a basis fitted on forces"), ("forces", ("energy", "forces"), None)])
+    ("forces", ("energy",), "needs a basis fitted on forces"), ("forces", ("energy", "forces"), None),
+    ("hessian", ("energy", "forces"), "needs Hessian rows"), ("hessian", ("energy", "hessian"), None)])
 def test_adaptive_ntk_asks_the_evaluator_for_pick_rows_and_checks_the_score(score, kinds, refused):
     from alframework.samplers.batched_mlmd import sample_trajectories
     from alframework.tools.molecules import MoleculesObject

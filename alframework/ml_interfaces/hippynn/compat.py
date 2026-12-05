@@ -47,3 +47,16 @@ def coulomb_screenings():
     # hippynn 0.1.3 has a module with the layers in it; later releases, a package with them in its coulomb submodule.
     found = importlib.import_module('hippynn.layers.physics.coulomb') if hasattr(physics, '__path__') else physics
     return found.LocalDampingCosine, found.CombineScreenings, found.WolfScreening
+
+
+def hessian_nodes():
+    """HIPPYNN's ``HVPNode``, ``HVPVectorNode`` and ``TrueHVPNode``, for training on Hessian labels.
+
+    They are in HIPPYNN's development branch (HIPPYNN #178), not in release 0.1.3; this is the one place ALF checks.
+    """
+    physics = importlib.import_module('hippynn.graphs.nodes.physics')
+    nodes = tuple(getattr(physics, name, None) for name in ('HVPNode', 'HVPVectorNode', 'TrueHVPNode'))
+    if None in nodes:
+        raise ImportError('Training on Hessian labels needs a HIPPYNN with HVPNode, from its development branch '
+                          '(HIPPYNN #178); release 0.1.3 lacks it.')
+    return nodes
