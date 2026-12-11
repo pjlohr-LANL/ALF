@@ -98,6 +98,11 @@ def layout_conflict(held, layout, group):
     return None
 
 
+def atomic_matrix_property(values, atom_index):
+    """An ``atomic_matrix`` property, ``[atoms, 3, atoms, 3]`` such as a Hessian, with both atom axes reordered."""
+    return np.asarray(values)[atom_index][:, :, atom_index]
+
+
 def pair_atomic_property(values, atom_index, property_key):
     """Reorder one ``[pairs, atoms, 3]`` property into shard atom order.
 
@@ -242,6 +247,9 @@ def store_current_data(h5path, system_data, properties, attributes=None, *, h5_o
                             pair_atomic_property(cur_properties[prop], atom_index, prop)
                             * properties[prop][2]
                         )
+                    elif properties[prop][1].lower() == "atomic_matrix":
+                        data_dict[molkey][properties[prop][0]].append(
+                            atomic_matrix_property(cur_properties[prop], atom_index) * properties[prop][2])
                     else:
                         raise RuntimeError('Unknown property format')
                 store_pair_index(data_dict[molkey], system, properties)
@@ -267,6 +275,9 @@ def store_current_data(h5path, system_data, properties, attributes=None, *, h5_o
                             pair_atomic_property(cur_properties[prop], atom_index, prop)
                             * properties[prop][2]
                         ]
+                    elif properties[prop][1].lower() == "atomic_matrix":
+                        data_dict[molkey][properties[prop][0]] = [
+                            atomic_matrix_property(cur_properties[prop], atom_index) * properties[prop][2]]
                     else:
                         raise RuntimeError('Unknown property format')
                 store_pair_index(data_dict[molkey], system, properties)

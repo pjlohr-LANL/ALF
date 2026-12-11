@@ -202,6 +202,11 @@ def _check_properties(properties, calculator_class):
     """Each property needs ``[dataset, scope, multiplier]``, and the calculator must say it computes it."""
     if not isinstance(properties, dict) or not properties:
         raise ValueError('properties_list must be a nonempty dictionary.')
+    from alframework.qm_interfaces.hessian_labels import HESSIAN_PROPERTIES
+    hessian = sorted(set(properties) & set(HESSIAN_PROPERTIES))
+    if hessian:
+        raise ValueError(f'ASE calculators give no Hessian labels ({hessian}); label them by finite differences with '
+                         'alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task.')
     for key, schema in properties.items():
         if not isinstance(key, str) or not key or not isinstance(schema, (list, tuple)) or len(schema) != 3:
             raise ValueError('Each property needs a name and [dataset, scope, multiplier].')

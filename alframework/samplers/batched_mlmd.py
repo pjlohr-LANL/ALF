@@ -661,14 +661,17 @@ def sample_trajectories(molecule_objects, models, sampler_config, engine_class=N
         if not has_observations or states is not None or (driver['engine'] == 'ase' and engine_class is None):
             raise ValueError("Adaptive NTK needs a ground-state packed evaluator that reports ntk_rows.")
         if not getattr(models, 'reports_ntk_rows', True):
-            raise ValueError("Adaptive NTK needs a one-state basis of energy rows, or energy and force rows. This "
-                             "evaluator's basis has several states or Hessian rows; see Adaptive NTK Selection in "
-                             "the acquisition guide.")
+            raise ValueError("Adaptive NTK needs a one-state NTK basis. This evaluator's basis has several states, "
+                             "or Hessian rows without their label form; see Adaptive NTK Selection in the "
+                             "acquisition guide.")
         kinds = getattr(models, 'ntk_payload_kinds', None)
         score = selection.get('ntk_score')
         if score == 'forces' and kinds is not None and 'forces' not in kinds:
             raise ValueError('acquisition.selection.ntk_score "forces" needs a basis fitted on forces; set '
                              'fine_tune.ntk.rows to ["energy", "forces"].')
+        if score == 'hessian' and kinds is not None and 'hessian' not in kinds:
+            raise ValueError('acquisition.selection.ntk_score "hessian" needs Hessian rows; set hessian_probes in '
+                             'batched_calculator_options.')
         enable = getattr(models, 'enable_ntk_rows', None)
         if callable(enable):
             enable()

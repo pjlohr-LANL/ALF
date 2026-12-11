@@ -68,7 +68,8 @@ The sampler loads the copies for batched MD, with ``mlmd_trajectories_task`` as 
        ``sketch_dim``, ``seed``, ``ridge_factor``, and ``parameters``. Defaults in the block are
        ``["energy", "forces"]``, ``0.05``, ``0.1``, ``64``, ``0``, ``0.001``, and ``"readouts"``.
        ``rows`` chooses what each training frame adds to the basis: ``["energy", "forces"]`` (default) or
-       ``["energy"]``, whose ``force_scale`` is unused; see :ref:`adaptive-ntk-selection`.
+       ``["energy"]``, whose ``force_scale`` is unused; see :ref:`adaptive-ntk-selection`. Hessian rows need
+       a model trained on Hessian labels, which only the HIPPYNN fine-tuner does.
    * - ``mace_options``
      - Other ``mace_run_train`` arguments. By default, MACE's recommended ``ema`` (decay 0.999, or
        0.9999 with replay), ``amsgrad``, ``clip_grad`` 1.0, ``weight_decay`` 0.0, ``energy_weight`` and

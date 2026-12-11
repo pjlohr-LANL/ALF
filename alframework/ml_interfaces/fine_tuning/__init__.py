@@ -40,7 +40,7 @@ DEVICES = ('cpu', 'cuda')
 ENERGY_KEY, FORCES_KEY = 'REF_energy', 'REF_forces'
 LINEAGE = 'fine_tune_lineage.json'
 # The rows each training frame adds to a fine-tuned copy's NTK basis, and so each adaptive pick adds too.
-NTK_ROWS = ('energy', 'forces')
+NTK_ROWS = ('energy', 'forces', 'hessian')
 
 
 def _resolve(path, master_directory=None):
@@ -81,13 +81,14 @@ def fine_tune_settings(ML_config, master_directory=None):
     return settings
 
 
-def ntk_settings(ntk, defaults):
+def ntk_settings(ntk, defaults, *, hessian=False):
     """Validate ``fine_tune.ntk`` against a fine-tuner's defaults, the same way for every fine-tuner.
 
-    ``rows`` chooses what each training frame adds to the basis: ``["energy", "forces"]`` (the default), or
-    ``["energy"]``, the AdaptNTK basis. Without force rows, ``force_scale`` is ``None``.
+    ``rows`` chooses what each training frame adds to the basis: ``["energy", "forces"]`` (the default),
+    ``["energy"]``, the AdaptNTK basis, or ``["energy", "forces", "hessian"]`` for a fine-tuner that trains on
+    Hessian labels (``hessian``), with ``hessian_scale`` in eV/Å². A scale for rows the basis lacks is ``None``.
     """
-    allowed = set(defaults) | {'rows'}
+    allowed = set(defaults) | {'rows', 'hessian_scale'}
     if not isinstance(ntk, dict) or set(ntk) - allowed:
         raise ValueError(f'fine_tune.ntk takes settings from {sorted(allowed)}.')
     rows = ntk.get('rows', ['energy', 'forces'])
@@ -95,16 +96,28 @@ def ntk_settings(ntk, defaults):
             or len(set(rows)) != len(rows):
         raise ValueError('fine_tune.ntk.rows must be a list of distinct row kinds.')
     if set(rows) - set(NTK_ROWS) or 'energy' not in rows:
-        raise ValueError(f'fine_tune.ntk.rows must be ["energy"] or ["energy", "forces"], not {rows!r}.')
+        raise ValueError(f'fine_tune.ntk.rows must be ["energy"], ["energy", "forces"], or ["energy", "forces", '
+                         f'"hessian"], not {rows!r}.')
+    if 'hessian' in rows:
+        if not hessian:
+            raise ValueError("fine_tune.ntk.rows includes 'hessian', but this fine-tuning doesn't train on Hessian "
+                             "labels; HIPPYNN does, with hessian_key or hvp_key.")
+        if 'forces' not in rows:
+            raise ValueError("fine_tune.ntk.rows with 'hessian' needs 'forces' too: the model trains on both.")
     # None is the recorded form of an unused scale, validated again in workers.
-    if 'forces' not in rows and ntk.get('force_scale') is not None:
-        raise ValueError('fine_tune.ntk.force_scale applies only when fine_tune.ntk.rows includes "forces".')
+    for kind, key in (('forces', 'force_scale'), ('hessian', 'hessian_scale')):
+        if kind not in rows and ntk.get(key) is not None:
+            raise ValueError(f'fine_tune.ntk.{key} applies only when fine_tune.ntk.rows includes "{kind}".')
+    if 'hessian' in rows and ntk.get('hessian_scale') is None:
+        raise ValueError('fine_tune.ntk.rows with "hessian" needs hessian_scale, the validation RMSE of the Hessian '
+                         'products in eV/Å².')
     merged = {**defaults, **ntk, 'rows': [kind for kind in NTK_ROWS if kind in rows]}
     if 'forces' not in rows:
         merged['force_scale'] = None
-    for key in ('energy_scale', 'force_scale', 'ridge_factor'):
+    merged['hessian_scale'] = merged.get('hessian_scale') if 'hessian' in rows else None
+    for key in ('energy_scale', 'force_scale', 'hessian_scale', 'ridge_factor'):
         value = merged[key]
-        if value is None and key == 'force_scale':
+        if value is None and key in ('force_scale', 'hessian_scale'):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError(f'fine_tune.ntk.{key} must be positive and finite.')
@@ -143,7 +156,7 @@ def _label_targets(settings):
         return 'E0', 'F0', None
     return (settings.get('energy_dataset', settings.get('energy_key', 'energy')),
             settings.get('forces_dataset', settings.get('force_key', 'forces')),
-            settings.get('quadrupole_key'))
+            settings.get('quadrupole_key'), settings.get('hessian_key'), settings.get('hvp_key'))
 
 
 def split_frames(frames, fraction, seed):

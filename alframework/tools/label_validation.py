@@ -11,7 +11,10 @@ from alframework.tools.molecules import MoleculesObject
 # gaps between states (dE01, or dE0_10 once a state is above 9).
 ENERGY_NAME = re.compile(r'(?:energy|free_energy|E\d+|dE\d+|dE\d+_\d+)')
 FORCE_NAME = re.compile(r'(?:forces|F\d+)')
-SCOPES = ('system', 'atomic', 'pair_atomic')
+SCOPES = ('system', 'atomic', 'pair_atomic', 'atomic_matrix')
+# Hessian labels: the full Hessian, [N, 3, N, 3] (scope atomic_matrix), or its products H·v_j along k probes v_j,
+# 'hvp' [N, k, 3] with the probes 'hvp_probes' [N, k, 3] (scope atomic). One form per run.
+HESSIAN_KEY, HVP_KEY, HVP_PROBES_KEY = 'hessian', 'hvp', 'hvp_probes'
 
 
 def _property_scope(key, schema):
@@ -31,7 +34,41 @@ def _property_scope(key, schema):
     if FORCE_NAME.fullmatch(key) and scope != 'atomic':
         raise ValueError(f'properties_list[{key!r}] holds forces, so its scope is atomic, not {scope}: shards sort '
                          'atoms by atomic number, and only atomic properties are sorted with them.')
+    required = {HESSIAN_KEY: 'atomic_matrix', HVP_KEY: 'atomic', HVP_PROBES_KEY: 'atomic'}.get(key)
+    if required is not None and scope != required:
+        raise ValueError(f'properties_list[{key!r}] is a Hessian label, so its scope is {required}, not {scope}.')
     return scope
+
+
+def force_property_keys(properties):
+    """The ``properties_list`` keys that hold forces (``forces``, ``F0``, ...)."""
+    return [key for key in properties if FORCE_NAME.fullmatch(key)]
+
+
+def check_hessian_properties(properties):
+    """Raise ``ValueError`` unless the Hessian labels in ``properties_list`` are one form, whole, and in the force
+    units: ``hessian``, or ``hvp`` with ``hvp_probes``, whose multipliers are the force multiplier and 1."""
+    projected = {HVP_KEY, HVP_PROBES_KEY} & set(properties)
+    if projected and len(projected) == 1:
+        raise ValueError(f'properties_list needs both {HVP_KEY!r} and {HVP_PROBES_KEY!r}: a projected Hessian label '
+                         'is the products with the probes it used.')
+    if projected and HESSIAN_KEY in properties:
+        raise ValueError(f'properties_list stores the Hessian in one form: {HESSIAN_KEY!r}, or {HVP_KEY!r} with '
+                         f'{HVP_PROBES_KEY!r}, not both.')
+    hessian = [key for key in (HESSIAN_KEY, HVP_KEY) if key in properties]
+    if not hessian:
+        return
+    force_keys = force_property_keys(properties)
+    if len(force_keys) != 1:
+        raise ValueError('Hessian labels are for one ground state: properties_list needs one force entry (forces or '
+                         f'F0), whose units they share; it has {force_keys or "none"}.')
+    force = float(properties[force_keys[0]][2])
+    for key in hessian:
+        if float(properties[key][2]) != force:
+            raise ValueError(f'properties_list[{key!r}] must use the forces multiplier, {force}: a Hessian is a '
+                             'force per length, in the same units.')
+    if projected and float(properties[HVP_PROBES_KEY][2]) != 1.0:
+        raise ValueError(f'properties_list[{HVP_PROBES_KEY!r}] stores the probes as drawn; its multiplier is 1.')
 
 
 def check_properties_list(properties):
@@ -54,6 +91,8 @@ def check_properties_list(properties):
             raise ValueError(f'properties_list[{destinations[name]!r}] and properties_list[{key!r}] both store '
                              f'their values as {name!r}; give each its own dataset name.')
         destinations[name] = key
+
+    check_hessian_properties(properties)
 
 
 def reserved_datasets():
@@ -109,10 +148,16 @@ def validate_label(molecule, properties):
         if scope == 'pair_atomic' and (array.ndim != 3 or array.shape[1:] != (len(atoms), 3)):
             raise ValueError(f'Label property {key!r} must have shape [pairs, {len(atoms)}, 3]; '
                              f'received {array.shape}.')
+        if scope == 'atomic_matrix' and array.shape != (len(atoms), 3, len(atoms), 3):
+            raise ValueError(f'Label property {key!r} must have shape (atoms, 3, atoms, 3).')
+        if key in (HVP_KEY, HVP_PROBES_KEY) and (array.ndim != 3 or array.shape[2] != 3 or not array.shape[1]):
+            raise ValueError(f'Label property {key!r} must have shape (atoms, probes, 3).')
         with np.errstate(over='ignore', invalid='ignore'):
             finite = np.isfinite(array * float(multiplier)).all()
         if not finite:
             raise ValueError(f'Label property {key!r} is nonfinite after unit conversion.')
+    if HVP_KEY in properties and np.shape(results[HVP_KEY]) != np.shape(results[HVP_PROBES_KEY]):
+        raise ValueError(f'{HVP_KEY!r} and {HVP_PROBES_KEY!r} must have the same shape: one product per probe.')
     validated_pair_index(molecule, properties)
 
 

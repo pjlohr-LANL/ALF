@@ -160,7 +160,14 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
                                 for key in ('builder_task', 'sampler_task', 'QM_task', 'ML_task'))
     validate_task_config(builder, builder_config, master)
     validate_task_config(sampler, sampler_config, master)
-    for line in config_keys.describe(config_keys.unread_keys(written, config_keys.read_names((builder, sampler, qm, ml))),
+    readers = [builder, sampler, qm, ml]
+    if isinstance(qm_config.get('inner_task'), str):
+        # A wrapping labeler, such as finite_difference_hessian_task, passes the rest to the labeler it names.
+        try:
+            readers.append(config.load_module_from_string(qm_config['inner_task']))
+        except (ImportError, AttributeError, ValueError):
+            pass  # The wrapper's own validation names the problem.
+    for line in config_keys.describe(config_keys.unread_keys(written, config_keys.read_names(tuple(readers))),
                                      master):
         print('Warning: ' + line, flush=True)
 

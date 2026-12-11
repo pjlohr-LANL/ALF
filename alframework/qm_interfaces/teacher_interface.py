@@ -15,7 +15,10 @@ Select ``teacher_batch_task`` (with ``"batching": {"mode": "native"}``) or ``tea
 A loader is called as ``loader(settings, device)`` and returns a teacher: an object with
 ``evaluate(atoms_list)`` returning energies in eV and forces in eV/Å, in input order, plus
 ``package``, ``supported_numbers`` (or ``None``), ``supports_charge_spin``, and optionally
-``supports_periodic`` (``True`` if absent). Labels count as
+``supports_periodic`` (``True`` if absent). A teacher that can give Hessians also has ``hessians(atoms_list)``,
+returning each structure's Hessian in eV/Å²; an ASE teacher has it when its calculator has ``get_hessian``. Without
+it, label Hessians with ``alframework.qm_interfaces.finite_difference_hessian``, which sends the displaced
+structures to the teacher in one batch. Labels count as
 converged when they are finite. Every labeled molecule records the teacher as its
 ``label_source``, which storage writes onto the HDF5 shard; see :mod:`alframework.tools.label_sources`.
 """
@@ -103,15 +106,19 @@ def validate_teacher_config(QM_config, master_config=None):
     properties = master_config.get("properties_list")
     if properties is not None:
         _validate_properties(properties)
+        from alframework.qm_interfaces.hessian_labels import probe_settings
+        probe_settings(QM_config, properties)
     h5_dir = master_config.get("h5_dir")
     if h5_dir and not settings["allow_mixed_labels"]:
         _refuse_mixed_labels(settings, h5_dir)
 
 
 def _validate_properties(properties):
+    from alframework.qm_interfaces.hessian_labels import without_hessian
+
     if "energy" not in properties:
         raise ValueError("Teacher labeling needs an 'energy' entry in properties_list.")
-    for key, spec in properties.items():
+    for key, spec in without_hessian(properties).items():
         if key not in TEACHER_PROPERTIES:
             raise ValueError(f"A teacher labels only {sorted(TEACHER_PROPERTIES)}, not {key!r}.")
         if str(spec[1]).lower() != TEACHER_PROPERTIES[key]:
@@ -207,6 +214,20 @@ class AseTeacher:
             energies.append(float(atoms.get_potential_energy()))
             forces.append(np.asarray(atoms.get_forces(), dtype=float))
         return energies, forces
+
+    def __getattr__(self, name):
+        # hessians() exists only where the calculator can give a Hessian.
+        if name == "hessians" and callable(getattr(self.__dict__.get("calculator"), "get_hessian", None)):
+            return self._hessians
+        raise AttributeError(name)
+
+    def _hessians(self, atoms_list):
+        hessians = []
+        for atoms in atoms_list:
+            atoms = atoms.copy()
+            atoms.calc = self.calculator
+            hessians.append(np.asarray(self.calculator.get_hessian(atoms), dtype=float))
+        return hessians
 
 
 def _torch_dtype(settings):
@@ -306,6 +327,34 @@ def _evaluate(teacher, molecules, batch_error=None):
     return None
 
 
+def _add_hessians(teacher, molecules, properties_list, QM_config):
+    """Store each converged molecule's Hessian labels, in the form ``properties_list`` asks for."""
+    from alframework.qm_interfaces.hessian_labels import labels_from_hessian
+
+    molecules = [molecule for molecule in molecules if molecule.check_convergence()]
+    if not molecules:
+        return
+    if not callable(getattr(teacher, "hessians", None)):
+        for molecule in molecules:
+            _fail(molecule, "This teacher gives no Hessians; label them with "
+                            "alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task")
+        return
+    try:
+        hessians = teacher.hessians([_atoms(molecule, teacher) for molecule in molecules])
+    except Exception as exc:
+        for molecule in molecules:
+            _fail(molecule, f"Teacher Hessian failed: {type(exc).__name__}: {exc}")
+        return
+    for molecule, hessian in zip(molecules, hessians):
+        hessian = np.asarray(hessian, dtype=float)
+        n = 3 * len(molecule.get_atoms())
+        if hessian.size != n * n or not np.isfinite(hessian).all():
+            _fail(molecule, "Teacher returned a non-finite or misshapen Hessian")
+            continue
+        molecule.store_results({**molecule.get_results(), **labels_from_hessian(
+            hessian, properties_list, QM_config, molecule.get_moleculeid())})
+
+
 def _free_memory():
     try:
         import torch
@@ -343,18 +392,27 @@ def label_with_teacher(molecule_objects, QM_config, properties_list=None, gpus_p
                 _fail(molecule, reason)
             else:
                 groups.setdefault(tuple(bool(p) for p in molecule.get_atoms().get_pbc()), []).append(molecule)
+        from alframework.qm_interfaces.hessian_labels import hessian_form
         for group in groups.values():
             _evaluate(teacher, group)
+            if hessian_form(properties_list):
+                _add_hessians(teacher, group, properties_list, QM_config)
     return molecule_objects
 
 
-@alf_task('QM', validate_config=validate_teacher_config)
+def teacher_label_settings(QM_config):
+    """What changes a teacher label's meaning beyond its properties: the Hessian probes."""
+    from alframework.qm_interfaces.hessian_labels import label_settings
+    return label_settings(QM_config)
+
+
+@alf_task('QM', validate_config=validate_teacher_config, label_settings=teacher_label_settings)
 def teacher_task(molecule_object, QM_config, properties_list, gpus_per_node=None, master_directory=None):
     """Label one structure with the configured teacher. Also used by ``"mode": "sequential"`` batching."""
     return label_with_teacher([molecule_object], QM_config, properties_list, gpus_per_node, master_directory)[0]
 
 
-@alf_task('QM', validate_config=validate_teacher_config)
+@alf_task('QM', validate_config=validate_teacher_config, label_settings=teacher_label_settings)
 def teacher_batch_task(molecule_objects, QM_config, properties_list, gpus_per_node=None, master_directory=None):
     """Label a batch with one forward pass of the configured teacher, for ``"mode": "native"`` batching."""
     return label_with_teacher(molecule_objects, QM_config, properties_list, gpus_per_node, master_directory)

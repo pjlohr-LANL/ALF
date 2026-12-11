@@ -30,8 +30,9 @@ def _shard_fingerprint(path):
 
 
 def capture_training_split(database, original_indices, *, species_key, coordinates_key, cell_key,
-                           energy_key, force_key):
-    """Capture the train rows before a distributed trainer can release the split arrays."""
+                           energy_key, force_key, hessian_key=None, hvp_probe_key=None):
+    """Capture the train rows before a distributed trainer can release the split arrays. With Hessian labels,
+    their dataset is recorded too, so a basis fit can add the Hessian rows their frames supervised."""
     train = database.splits["train"]
     selected = np.isin(original_indices, train["indices"].cpu().numpy())
     if selected.sum() != len(train["indices"]) or len(np.unique(original_indices)) != len(original_indices):
@@ -50,6 +51,8 @@ def capture_training_split(database, original_indices, *, species_key, coordinat
 
     keys = {"species": species_key, "coordinates": coordinates_key, "cell": cell_key,
             "energy": energy_key, "forces": force_key}
+    if hessian_key is not None or hvp_probe_key is not None:
+        keys.update(hessian=hessian_key, hvp_probes=hvp_probe_key)
     dtypes = {role: str(train[key].dtype).split(".")[-1] for role, key in keys.items()
               if role in {"coordinates", "cell"} and key is not None}
     sources = [{"path": path, **_shard_fingerprint(path), "groups": groups} for path, groups in files.items()]
@@ -104,7 +107,8 @@ def _training_geometries(manifest, paths):
 
     keys, dtypes = manifest["keys"], manifest["dtypes"]
     species_key, coordinates_key, cell_key = (keys[key] for key in ("species", "coordinates", "cell"))
-    wanted = {species_key, coordinates_key, cell_key} - {None}
+    hessian_key, probe_key = keys.get("hessian"), keys.get("hvp_probes")
+    wanted = {species_key, coordinates_key, cell_key, hessian_key, probe_key} - {None}
     for path, source in zip(paths, manifest["files"]):
         for selection in source["groups"]:
             group = read_group(path, selection["path"], keys=wanted)
@@ -114,8 +118,15 @@ def _training_geometries(manifest, paths):
             for row in selection["rows"]:
                 numbers = species[0 if len(species) == 1 else row]
                 real = numbers > 0
-                yield Atoms(numbers=numbers[real], positions=positions[row, real],
-                            cell=None if cells is None else cells[row], pbc=cells is not None)
+                atoms = Atoms(numbers=numbers[real], positions=positions[row, real],
+                              cell=None if cells is None else cells[row], pbc=cells is not None)
+                if hessian_key is not None:
+                    # Only its presence matters: the fit's randomized scheme estimates the rows it supervised.
+                    atoms.info["hessian"] = np.asarray(group[hessian_key][row])[real][:, :, real].reshape(
+                        3 * int(real.sum()), -1)
+                if probe_key is not None:
+                    atoms.info["hessian_probes"] = np.asarray(group[probe_key][row])[real].transpose(1, 0, 2)
+                yield atoms
 
 
 def _adapter(model, manifest, device, dtype=None):
@@ -124,16 +135,21 @@ def _adapter(model, manifest, device, dtype=None):
     from alframework.ml_interfaces.hippynn.interface import _target
     from alframework.ml_interfaces.hippynn.ntk import HippynnNTKAdapter
 
-    graph = GraphModule(model.input_nodes, [_target(model, manifest["keys"]["energy"])])
+    from alframework.ml_interfaces.hippynn.interface import required_inputs
+
+    energy = _target(model, manifest["keys"]["energy"])
+    graph = GraphModule(required_inputs(model, [energy]), [energy])
     return HippynnNTKAdapter(graph, device=device, dtype=dtype)
 
 
-def prepare_hippynn_ground_state_ntk(model_directory, *, energy_scale, force_scale=None, device="cpu", member=0,
-                                     basis_file=BASIS_FILE, shards=None, sketch_dim=64, seed=0, ridge_factor=1e-3):
+def prepare_hippynn_ground_state_ntk(model_directory, *, energy_scale, force_scale=None, hessian_scale=None,
+                                     device="cpu", member=0, basis_file=BASIS_FILE, shards=None, sketch_dim=64, seed=0,
+                                     ridge_factor=1e-3):
     """Fit one checkpoint's basis or reuse a matching prepared artifact.
 
-    Each training frame adds its energy row, and with ``force_scale`` its force rows. Without ``force_scale``, the
-    basis is energy-only, the AdaptNTK basis.
+    Each training frame adds its energy row, with ``force_scale`` its force rows, and with ``hessian_scale`` (eV/Å²)
+    the Hessian rows its recorded Hessian labels supervised. Without ``force_scale``, the basis is energy-only, the
+    AdaptNTK basis.
     """
     from alframework.ml_interfaces.hippynn.interface import _load_member
     from alframework.ml_interfaces.hippynn.ntk import _matching_basis
@@ -141,9 +157,12 @@ def prepare_hippynn_ground_state_ntk(model_directory, *, energy_scale, force_sca
 
     energy_scale, ridge_factor = float(energy_scale), float(ridge_factor)
     force_scale = None if force_scale is None else float(force_scale)
-    optional = () if force_scale is None else (force_scale,)
+    hessian_scale = None if hessian_scale is None else float(hessian_scale)
+    optional = tuple(value for value in (force_scale, hessian_scale) if value is not None)
     if any(not math.isfinite(value) or value <= 0 for value in (energy_scale, ridge_factor, *optional)):
-        raise ValueError("Energy and force scales and the ridge factor must be positive and finite.")
+        raise ValueError("Energy, force, and Hessian scales and the ridge factor must be positive and finite.")
+    if hessian_scale is not None and force_scale is None:
+        raise ValueError("A basis with Hessian rows needs force rows too: give force_scale.")
     if type(sketch_dim) is not int or sketch_dim < 1:
         raise ValueError("sketch_dim must be a positive integer.")
     directory, manifest = _member_manifest(model_directory, member, forces=force_scale is not None)
@@ -154,7 +173,7 @@ def prepare_hippynn_ground_state_ntk(model_directory, *, energy_scale, force_sca
     expected = {"fit_provenance": provenance, "model": adapter.digest(), "sketch_dim": sketch_dim,
                 "seed": int(seed), "dtype": str(adapter.dtype).split(".")[-1],
                 "training_structure_count": manifest["training_structure_count"],
-                "scales": {"energy": energy_scale, "force": force_scale, "hessian": None}}
+                "scales": {"energy": energy_scale, "force": force_scale, "hessian": hessian_scale}}
     path = directory / basis_file
     path.parent.mkdir(parents=True, exist_ok=True)
     paths = _checked_shards(manifest, shards)
@@ -165,8 +184,11 @@ def prepare_hippynn_ground_state_ntk(model_directory, *, energy_scale, force_sca
             if restored is None:
                 raise ValueError(f"{path} holds a different NTK fit. Choose another --basis-file.")
             return restored
+        if hessian_scale is not None and not (manifest["keys"].get("hessian") or manifest["keys"].get("hvp_probes")):
+            raise ValueError("hessian_scale needs a checkpoint trained on Hessian labels, recorded in its split.")
         estimator = NTKEstimator(adapter, _training_geometries(manifest, paths), energy_scale=energy_scale,
-                                 force_scale=force_scale, sketch_dim=sketch_dim, seed=seed,
+                                 force_scale=force_scale, hessian_scale=hessian_scale, sketch_dim=sketch_dim,
+                                 seed=seed,
                                  ridge_factor=ridge_factor, fit_provenance=provenance)
         if estimator.training_structure_count != manifest["training_structure_count"]:
             raise ValueError("NTK basis frame count does not match the recorded train split.")
@@ -212,7 +234,8 @@ def load_hippynn_ground_state_ntk_estimator(model_directory, device="cpu", *, me
 def load_hippynn_ground_state_ntk(model_directory, device="cuda:0", *, member=0, basis_file=BASIS_FILE,
                                  force_score="projected", force_probes=8, hippynn_kernel="auto",
                                  pair_skin=1.0, neighbor_backend="ase", energy_score=False, ntk_engine="auto",
-                                 pick_force_probes=8):
+                                 pick_force_probes=8, hessian_probes=0,
+                                 pick_hessian_probes=8):
     """Load one HIPPYNN member for packed dynamics and NTK acquisition."""
     from alframework.ml_interfaces.hippynn.interface import HippynnBatchedEnsemble
     from alframework.ml_interfaces.hippynn.ntk import GroundStateNTKPackedEvaluator
@@ -222,7 +245,9 @@ def load_hippynn_ground_state_ntk(model_directory, device="cuda:0", *, member=0,
                                       force_key=keys["forces"], hippynn_kernel=hippynn_kernel,
                                       pair_skin=pair_skin, neighbor_backend=neighbor_backend, _member=model)
     return GroundStateNTKPackedEvaluator(estimator, inference, force_score=force_score, force_probes=force_probes,
-                                        energy_score=energy_score, pick_force_probes=pick_force_probes)
+                                        energy_score=energy_score, pick_force_probes=pick_force_probes,
+                                        hessian_probes=hessian_probes,
+                                        pick_hessian_probes=pick_hessian_probes)
 
 
 def main(argv=None):
@@ -232,6 +257,8 @@ def main(argv=None):
     prepare.add_argument("--member", type=int, default=0)
     prepare.add_argument("--energy-scale", type=float, required=True, help="Energy scale in eV.")
     prepare.add_argument("--force-scale", type=float, help="Force scale in eV/Å. Omit for an energy-only basis.")
+    prepare.add_argument("--hessian-scale", type=float,
+                         help="Hessian scale in eV/Å², for a checkpoint trained on Hessian labels.")
     prepare.add_argument("--device", default="cpu")
     prepare.add_argument("--sketch-dim", type=int, default=64)
     prepare.add_argument("--seed", type=int, default=0)
