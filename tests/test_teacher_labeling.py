@@ -570,6 +570,20 @@ def test_teacher_refuses_an_h5_dir_with_qm_labels(checkpoint, tmp_path, suffix):
     ti.validate_teacher_config(allowed, master(tmp_path, h5_dir=str(h5)))
 
 
+def test_finite_difference_teacher_restart_checks_the_inner_checkpoint(checkpoint, tmp_path):
+    h5 = tmp_path / "h5"
+    h5.mkdir()
+    [molecule] = label(structures(1), config(checkpoint))
+    molecule.metadata["label_source"] = dict(labeler="finite_difference_hessian_task",
+                                              inner_label_source=molecule.metadata["label_source"])
+    shard(h5 / "data-0000.h5", [molecule])
+    ti.validate_teacher_config(config(checkpoint), master(tmp_path, h5_dir=str(h5)))
+    other = tmp_path / "other.model"
+    other.write_bytes(b"other weights")
+    with pytest.raises(ValueError, match="another source"):
+        ti.validate_teacher_config(config(other), master(tmp_path, h5_dir=str(h5)))
+
+
 def test_teacher_refuses_labels_from_another_teacher(checkpoint, tmp_path):
     h5 = tmp_path / "h5"
     h5.mkdir()

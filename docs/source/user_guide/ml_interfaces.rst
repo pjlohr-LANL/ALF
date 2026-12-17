@@ -234,7 +234,8 @@ Important HIPPYNN configuration fields include:
        training; the default, ``null``, trains on energies and forces only. It needs ``cell_key``, every
        training frame must be a fully periodic cell with a stress, and ALF checks at startup that
        ``properties_list`` stores the stress under this name. The model predicts the stress as the strain
-       derivative of its energy, and its forces come from the same derivative. Every cell must be
+       derivative of its energy divided by the cell volume. Forces are the negative energy gradient
+       with respect to atomic positions. Every cell must be
        right-handed (positive determinant) and periodic in all three directions, which ALF checks when it
        reads the shards, naming the shard, group and frame of a stress whose ``pbc`` says otherwise. A member
        trained on stress loads in every ALF loader, and HIPPYNN's ASE calculator reports its stress. The excited-state
@@ -288,6 +289,15 @@ Important HIPPYNN configuration fields include:
    * - ``record_ntk_training_split``
      - Optional. ``true`` records each member's training rows, so that an NTK basis
        can be prepared after training; see :ref:`prepared-ground-state-hippynn-force-ntk`.
+   * - ``hvp_key`` and ``hvp_probe_key``, or ``hessian_key``
+     - Optional. Train on :ref:`Hessian labels <qm-hessian-labels>` as well: products along the stored
+       probes, or along ``hessian_random_probes`` random directions per frame (default 1) for a full Hessian.
+       ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` (default 0.1 each) weight the products' errors.
+       Set ``force_key`` and use a HIPPYNN build with ``HVPNode``, available on its development
+       branch and absent from release 0.1.3. For projected labels, ``hvp_key`` must name the
+       ``hvp`` dataset in ``properties_list`` and ``hvp_probe_key`` must name ``hvp_probes``.
+       The products have units of eV/Å² and the probes are dimensionless. Use the same probe
+       count across training shards and any external test set.
 
 ``HIPNN_ASE_load_ensemble(model_dir, device="cuda:0")`` loads each
 ``model-*`` subdirectory under the current model directory and returns a list
@@ -330,16 +340,16 @@ checkpoint trained with a cell requires fully periodic systems. ``batched_calcul
      - Fully periodic systems only. How that list is built, by one of ALF's batched neighbor searches; every
        one finds the same pairs. (The sampler's and training's distance screens use ``"auto"``.)
 
-       - ``"ase"`` (default) or ``"vesin"``: one system at a time on the CPU. Vesin is usually faster; install it
-         with the ``vesin`` extra (:doc:`../getting_started/installation`).
+       - ``"auto"`` (default): ``"alchemiops"`` when installed, else ``"torch_linked_cell"``; without TorchSim, ASE.
        - ``"torch_linked_cell"`` or ``"torch_n2"`` (all pairs within each system): TorchSim's, on the GPU,
          on NVIDIA and AMD alike.
        - ``"alchemiops"``: ALCHEMI's cell list, on NVIDIA GPUs.
-       - ``"auto"``: ``"alchemiops"`` when installed, else ``"torch_linked_cell"``; without TorchSim, ASE.
+       - ``"ase"`` or ``"vesin"``: one system at a time on the CPU. Vesin is usually faster; install it
+         with the ``vesin`` extra (:doc:`../getting_started/installation`).
 
-       When atoms move enough to rebuild the list often, a search on the GPU, or Vesin, can be much faster
-       than ASE for a large batch. The default is ASE because Vesin's thread pool can hang a forked process
-       at exit, on systems that add exit hooks to every process.
+       For a batch of systems on the GPU, a search on the device is much faster than ASE, which checks one
+       system at a time on the CPU. ``"auto"`` never uses Vesin, whose thread pool can hang a forked process at
+       exit on systems that add exit hooks to every process.
 
 See :ref:`samplers-multi-trajectory`.
 

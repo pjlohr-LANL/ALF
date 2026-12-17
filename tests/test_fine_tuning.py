@@ -430,6 +430,11 @@ def test_mace_training_data_matches_the_shards(tmp_path):
     with pytest.raises(ValueError, match=r"stress/data-0000.h5:H04_O02 frame 0 stores the stress 'sigma' but has pbc "
                                          r"\[False, False, False\]"):
         shard_atoms([str(tmp_path / "stress" / "data-0000.h5")], stress_dataset="sigma")
+    with h5py.File(tmp_path / "stress" / "data-0000.h5", "a") as handle:
+        handle["H04_O02/pbc"][:] = True
+        del handle["H04_O02/cell"]
+    with pytest.raises(ValueError, match="H04_O02 frame 0.*finite nonsingular cell"):
+        shard_atoms([str(tmp_path / "stress" / "data-0000.h5")], stress_dataset="sigma")
 
 
 def stressed_crystals(directory, symbol, lattice, count=6):
@@ -641,6 +646,37 @@ def test_torchsim_ensemble_evaluates_every_copy_on_the_batch():
         MaceBatchedEnsemble("unused", device="cpu", models=[])
 
 
+def test_mace_neighbor_search_defaults_to_alfs_choice(monkeypatch, tmp_path):
+    pytest.importorskip("torch_sim")
+    import inspect
+    import sys
+    import types
+    from alframework.ml_interfaces.fine_tuning import mace
+    from alframework.tools.geometry import neighbor_search
+    assert inspect.signature(mace.load_mace_batched_ensemble).parameters["neighbor_backend"].default == "auto"
+    assert mace.mace_neighbor_list("auto") is neighbor_search("auto")
+    assert mace.mace_neighbor_list("torch_n2") is neighbor_search("torch_n2")
+    assert mace.mace_neighbor_list("torchsim") is None, "None lets MACE's TorchSim model choose"
+    for backend in ("ase", "vesin", "cells"):  # ALF's CPU searches handle fully periodic systems only
+        with pytest.raises(ValueError, match="MACE neighbor_backend must be one of"):
+            mace.mace_neighbor_list(backend)
+
+    built = []
+
+    class FakeMace:
+        def __init__(self, path, **options):
+            built.append(options["neighbor_list_fn"])
+
+    monkeypatch.setitem(sys.modules, "mace.calculators.mace_torchsim", types.SimpleNamespace(MaceTorchSimModel=FakeMace))
+    (tmp_path / "model-00").mkdir()
+    (tmp_path / "model-00" / f"{mace.MODEL_NAME}.model").touch()
+    mace.load_mace_batched_ensemble(str(tmp_path), device="cpu")
+    mace.load_mace_batched_ensemble(str(tmp_path), device="cpu", neighbor_backend="torchsim")
+    assert built == [neighbor_search("auto"), None]
+    with pytest.raises(ValueError, match="MACE neighbor_backend must be one of"):
+        mace.load_mace_batched_ensemble(str(tmp_path), device="cpu", neighbor_backend="ase")
+
+
 def test_mace_example_configuration_is_valid():
     example = Path(__file__).resolve().parents[1] / "examples" / "mace_fine_tuning"
     master = json.loads((example / "master_config.json").read_text())
@@ -721,6 +757,28 @@ def fine_tune_in_process(tmp_path, tuner, member=0, seed=0, count=16, stress=Fal
         settings=tuner.settings))
     assert tuner.member_complete(member_dir)
     return member_dir
+
+
+@pytest.mark.slow
+def test_hippynn_transfer_reads_the_selected_labels_even_when_the_old_columns_remain(tmp_path, pretrained):
+    import h5py
+    from alframework.ml_interfaces.fine_tuning.hippynn import fine_tune_hippynn_member
+    from alframework.ml_interfaces.hippynn.compat import checkpoints
+
+    path = water_labels(tmp_path / "h5") / "data-0000.h5"
+    with h5py.File(path, "a") as handle:
+        for key in ("energy", "forces"):
+            handle["water/" + key + "_cc"] = handle["water/" + key][()]
+            handle["water/" + key][:] = np.nan
+    tuner = hippynn_tuner(pretrained, energy_key="energy_cc", force_key="forces_cc")
+    member = tmp_path / "copy"
+    fine_tune_hippynn_member(dict(source=str(tuner.source(0)), data=tuner.prepare_data([str(path)], member),
+                                  member_dir=str(member), seed=0, device="cpu", settings=tuner.settings))
+    modules = checkpoints().load_saved_tensors(str(member / "experiment_structure.pt"),
+                                               str(member / "best_model.pt"), map_location="cpu")[0]["training_modules"]
+    assert set(modules.evaluator.db_info["targets"]) == {"species", "energy_cc", "forces_cc"}
+    assert {"energy_cc", "forces_cc"} <= {node.db_name for node in modules.model.nodes_to_compute}
+    assert "Training complete" in (member / "training_log.txt").read_text()
 
 
 def state(path):
@@ -1303,9 +1361,10 @@ def test_every_fine_tuner_reads_ntk_rows_the_same_way(tmp_path, name):
     energy = _ntk_tuner(name, tmp_path, {"rows": ["energy"], "energy_scale": 0.02}).settings["ntk"]
     assert energy["rows"] == ["energy"] and energy["force_scale"] is None
     assert "rows" not in ntk_estimator_options(energy) and ntk_estimator_options(energy)["force_scale"] is None
-    for ntk, message in (({"rows": ["energy", "forces", "hessian"]}, r'must be \["energy"\] or'),
-                         ({"rows": ["energy"], "hessian_scale": 1.0}, "takes settings from"),
-                         ({"rows": ["forces"]}, r'must be \["energy"\] or'),
+    for ntk, message in (({"rows": ["energy", "forces", "hessian"], "hessian_scale": 1.0},
+                          "doesn't train on Hessian labels"),
+                         ({"rows": ["energy"], "hessian_scale": 1.0}, "applies only when"),
+                         ({"rows": ["forces"]}, r'must be \["energy"\],'),
                          ({"rows": "energy"}, "list of distinct row kinds"),
                          ({"rows": ["energy"], "force_scale": 0.1}, "applies only when"),
                          ({"rows": ["energy", "forces"], "force_scale": 0}, "force_scale must be a finite positive number")):

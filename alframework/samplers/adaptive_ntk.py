@@ -6,11 +6,17 @@ its energy row, and for a basis with force rows, k Gaussian force projections. E
 z = L⁻¹ r, with its scale s. A selected candidate adds Σ (z/s)(z/s)ᵀ to the whitened information matrix M,
 which starts at I, exactly as its frame would add to a refit of the basis. Its label isn't needed.
 
+A candidate may also carry score-only rows, with no scale: Hessian projections uᵀHw that its labels don't
+supply. They rank candidates by Hessian uncertainty, which falls as picks constrain the same parameters, but a
+pick never adds them.
+
 Scores, each recomputed against M after every pick:
 
 - ``energy``: the energy posterior variance, λ z_Eᵀ M⁻¹ z_E, in eV².
 - ``forces``: the mean force-component posterior variance, λ mean_k(z_kᵀ M⁻¹ z_k) / 3N, in (eV/Å)².
   Gaussian projections v satisfy E[v vᵀ] = I, so the mean over k estimates the trace over 3N components.
+- ``hessian``: the mean Hessian-element posterior variance, λ mean_k(z_kᵀ M⁻¹ z_k) / (3N)², in (eV/Å²)², from
+  Gaussian projections uᵀHw, for which E[(uᵀ δH w)²] = ‖δH‖_F².
 - ``information_gain``: the log-determinant log det(I + Ẑ M⁻¹ Ẑᵀ) over the rows the candidate's pick would add,
   Ẑ = z/s. That is twice the Gaussian mutual information between those rows' labels and the parameters
   (½ log det, in nats); the factor of two doesn't change the ranking.
@@ -24,14 +30,15 @@ import math
 import numpy as np
 
 PAYLOAD = "ntk_rows"
-SCORES = ("energy", "forces", "information_gain")
-KINDS = ("energy", "forces")
+SCORES = ("energy", "forces", "hessian", "information_gain")
+KINDS = ("energy", "forces", "hessian")
 
 
 def ntk_rows(payload):
     """Validate one candidate's payload; return ``(signature, blocks, n_atoms)``.
 
-    ``blocks`` maps each row kind to ``(rows [r, d], scale)``. The signature holds what every candidate of one selection must share: the basis ID, ridge, row kinds, counts, and
+    ``blocks`` maps each row kind to ``(rows [r, d], scale)``; a scale of ``None`` marks score-only rows. The
+    signature holds what every candidate of one selection must share: the basis ID, ridge, row kinds, counts, and
     scales.
     """
     if not isinstance(payload, Mapping):
@@ -46,7 +53,8 @@ def ntk_rows(payload):
         raise ValueError(f"An {PAYLOAD} payload requires a positive atom count.")
     unknown = set(payload) - {"basis_id", "ridge", "n_atoms", *KINDS}
     if unknown or "energy" not in payload:
-        raise ValueError(f"An {PAYLOAD} payload has energy rows, optional force rows, and no {sorted(unknown)}.")
+        raise ValueError(f"An {PAYLOAD} payload has energy rows, optional force and Hessian rows, and no "
+                         f"{sorted(unknown)}.")
     blocks, width = {}, None
     for kind in KINDS:
         if kind not in payload:
@@ -60,10 +68,12 @@ def ntk_rows(payload):
         if (rows.ndim != 2 or not rows.size or not np.isfinite(rows).all()
                 or (width is not None and rows.shape[1] != width) or (kind == "energy" and len(rows) != 1)):
             raise ValueError(f"{PAYLOAD} {kind} rows must be finite, nonempty, and share the sketch width.")
-        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
+        if scale is None and kind == "hessian":
+            pass  # Score-only rows.
+        elif isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
             raise ValueError(f"The {PAYLOAD} {kind} scale must be finite and positive.")
         width = rows.shape[1]
-        blocks[kind] = (rows, float(scale))
+        blocks[kind] = (rows, None if scale is None else float(scale))
     signature = (basis, float(ridge), width, tuple((kind, len(rows), scale) for kind, (rows, scale) in blocks.items()))
     return signature, blocks, int(n_atoms)
 
@@ -114,7 +124,7 @@ def select_ntk_candidates(candidates, k, *, adaptive=True, score="energy"):
         index = int(np.argmax(np.where(selected, -np.inf, scores)))
         output.append({**ordered[index], "adaptive_ntk": {
             "basis_id": basis, "score": score,
-            "pick_rows": {kind: count for kind, count, _ in kinds},
+            "pick_rows": {kind: count for kind, count, scale in kinds if scale is not None},
             "initial_score": float(initial[index]), "selection_score": float(scores[index]),
             "selection_order": rank,
         }})
@@ -134,6 +144,9 @@ def _check_score(score, blocks):
     if score == "forces" and "forces" not in blocks:
         raise ValueError('The adaptive NTK score "forces" needs a basis fitted on forces, whose candidates carry '
                          "force rows.")
+    if score == "hessian" and "hessian" not in blocks:
+        raise ValueError('The adaptive NTK score "hessian" needs candidates with Hessian rows; set hessian_probes '
+                         "in the NTK loader's options.")
 
 
 class _Scorer:
@@ -143,8 +156,10 @@ class _Scorer:
         self.ridge, self.score = ridge, score
         self.energy = np.stack([block["energy"][0][0] for block in blocks])
         self.forces = (np.stack([block["forces"][0] for block in blocks]) if "forces" in blocks[0] else None)
+        self.hessian = (np.stack([block["hessian"][0] for block in blocks]) if "hessian" in blocks[0] else None)
         self.n_atoms = np.asarray(n_atoms, dtype=np.float64)
-        self.scaled = np.stack([np.concatenate([rows / scale for rows, scale in block.values()]) for block in blocks])
+        self.scaled = np.stack([np.concatenate([rows / scale for rows, scale in block.values() if scale is not None])
+                                for block in blocks])
 
     def scores(self, information):
         factor = np.linalg.cholesky(information)
@@ -154,6 +169,8 @@ class _Scorer:
             return self.ridge * np.square(self.energy @ whitener).sum(-1)
         if self.score == "forces":
             return self.ridge * np.square(self.forces @ whitener).sum(-1).mean(-1) / (3 * self.n_atoms)
+        if self.score == "hessian":
+            return self.ridge * np.square(self.hessian @ whitener).sum(-1).mean(-1) / (3 * self.n_atoms) ** 2
         projected = self.scaled @ whitener
         gram = projected @ projected.transpose(0, 2, 1)
         gram += np.eye(gram.shape[-1])

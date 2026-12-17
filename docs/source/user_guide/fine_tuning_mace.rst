@@ -27,6 +27,13 @@ The sampler loads the copies for batched MD, with ``mlmd_trajectories_task`` as 
    "driver": {"strategy": "batched", "engine": "torchsim"},
    "batching": {"batch_size": 16, "partial_policy": "timeout", "max_wait_seconds": 5.0}
 
+``batched_calculator_options`` can also set ``neighbor_backend``, the search MACE runs at every evaluation:
+``"auto"`` (default) uses ALF's choice, ALCHEMI's cell list on NVIDIA GPUs or else TorchSim's linked cell on the
+device; ``"torch_linked_cell"``, ``"torch_n2"`` or ``"alchemiops"`` name one; ``"torchsim"`` leaves the choice
+to TorchSim, which prefers ALCHEMI's all-pairs search on NVIDIA GPUs and otherwise Vesin, one system at a time on
+the CPU, when it is installed. ``"auto"`` is faster for many small systems; ``"torchsim"`` can be faster for a
+few large ones when Vesin is installed.
+
 .. list-table::
    :header-rows: 1
    :widths: 30 70
@@ -73,7 +80,8 @@ The sampler loads the copies for batched MD, with ``mlmd_trajectories_task`` as 
        ``sketch_dim``, ``seed``, ``ridge_factor``, and ``parameters``. Defaults in the block are
        ``["energy", "forces"]``, ``0.05``, ``0.1``, ``64``, ``0``, ``0.001``, and ``"readouts"``.
        ``rows`` chooses what each training frame adds to the basis: ``["energy", "forces"]`` (default) or
-       ``["energy"]``, whose ``force_scale`` is unused; see :ref:`adaptive-ntk-selection`.
+       ``["energy"]``, whose ``force_scale`` is unused; see :ref:`adaptive-ntk-selection`. Hessian rows need
+       a model trained on Hessian labels, which only the HIPPYNN fine-tuner does.
    * - ``mace_options``
      - Other ``mace_run_train`` arguments. By default, MACE's recommended ``ema`` (decay 0.999, or
        0.9999 with replay), ``amsgrad``, ``clip_grad`` 1.0, ``weight_decay`` 0.0, ``energy_weight`` and
