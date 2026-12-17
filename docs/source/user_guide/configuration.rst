@@ -133,7 +133,9 @@ How much work the loop keeps in flight, when it retrains, and when it stops.
        mask on the worker takes precedence over it. See :doc:`parsl`.
    * - ``target_queued_QM``, ``parallel_samplers``, ``minimum_QM``, ``bootstrap_set``
      - Queue-depth controls for the active-learning loop. These count structures,
-       including when tasks are batched. See :doc:`batching`.
+       including when tasks are batched. Finished sampler tasks are collected once
+       more than ``minimum_QM`` have finished, or once every running one has. See
+       :doc:`batching`.
    * - ``retraining``
      - When to retrain: ``{"after": N}`` once N new converged labels are held, or with
        ``"counts": "sampled"``, once N sampled structures are resolved, whether or not
@@ -173,7 +175,11 @@ How much work the loop keeps in flight, when it retrains, and when it stops.
      - Optional limit on structures in the QM queue plus finished labels waiting to
        be stored, converged or not. Failed calculations don't count. ALF stops
        starting builders at this limit until results are stored. By default, there
-       is no limit.
+       is no limit. Labels are stored when a retraining starts, so with the default
+       ``"counts": "labels"`` the limit must be at least ``retraining.after``, which
+       ALF checks at startup and on reload. Unconverged labels count toward the
+       limit but not toward a retraining; if enough of them hold the builders back,
+       ALF prints which settings to change.
    * - ``member_retries``
      - Optional, for the multi-node training tasks. How many more times to run a failed
        ensemble member. The default is ``1``. See :ref:`ml-multinode-training`.
@@ -208,6 +214,9 @@ What the run writes about itself; see :doc:`monitoring`.
        dataset name, for example ``{"energy": "eV", "forces": "eV/Å"}``. New shards
        record them, and training refuses shards that declare different units for
        the same target. It does not change any conversion. See :doc:`units`.
+   * - ``label_references``
+     - Optional. Maps stored dataset names to the methods that produced them.
+       See :ref:`configuration-label-references`.
    * - ``plotting_utility``, ``plot_dir``, ``update_plots_every``
      - Optional progress plots. ``plotting_utility`` is an import string such as
        ``alframework.tools.plotting.analysis_plot``, and ``plot_dir`` is where it
@@ -306,8 +315,8 @@ Property Names
 
 Each ``properties_list`` entry is ``"key": [dataset, scope, factor]``. The key is what the
 labeler computes, and ``dataset`` is the name it gets in the HDF5 shards, which trainers and
-fine-tuning read. The scope is ``system``, ``atomic`` or ``pair_atomic``, and the factor is a
-finite number. ALF checks the list when it starts: energies and gaps (``energy``, ``E0``,
+fine-tuning read. The scope is ``system``, ``atomic``, ``pair_atomic`` or, for a full
+:ref:`Hessian <qm-hessian-labels>`, ``atomic_matrix``. The factor is a finite number. ALF checks the list when it starts: energies and gaps (``energy``, ``E0``,
 ``dE01``) are ``system`` scalars, and forces (``forces``, ``F0``) are ``atomic``, since shards
 sort a frame's atoms and only atomic properties are sorted with them. Only the listed
 properties are checked in each label; other results a labeler returns are left alone.
@@ -316,6 +325,14 @@ Each entry needs its own dataset name, and no entry can use a name the shard wri
 itself: ``species``, ``coordinates``, ``cell``, ``_id``, ``molecule_id``, ``topology_atom_ids``,
 ``nac_pairs``, ``total_charge`` or ``spin_multiplicity``, in any letter case. ALF refuses such
 a list at startup, and the shard writer refuses it too.
+
+The list and ``label_units`` fix how stored labels were converted, so a run records them in
+``alf_label_settings.json`` beside its shards, with the labeler that made them (see
+:doc:`qm_interfaces`). A restart whose list or units differ from the
+record stops before writing labels, and so does one whose list differs from the one a shard
+records, for runs started before the record held it. An edit during a run that would change
+them is refused at reload, and the run keeps its previous configuration. To store labels
+another way, start a separate label directory.
 
 * **Ground-state labelers,** such as ORCA, Q-Chem, VASP through ASE, the teacher, and
   ``pyseqm_task``, use ``energy`` and ``forces``, and ground-state trainers and fine-tuning read
@@ -334,6 +351,42 @@ states those dataset names:
      "E0": ["energy", "system", 1.0],
      "F0": ["forces", "atomic", 1.0]
    }
+
+.. _configuration-label-references:
+
+Training With Multiple Reference Levels
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For transfer learning, keep each method's labels in its own directory or give each method its
+own columns. With separate columns, the labeler must supply every listed property for every
+frame. For example, a custom labeler that returns two sets of energies and forces in eV and
+eV/Å can use this part of the master configuration.
+
+.. code-block:: json
+
+   {
+     "properties_list": {
+       "energy": ["energy_dft", "system", 1.0],
+       "forces": ["forces_dft", "atomic", 1.0],
+       "cc_energy": ["energy_cc", "system", 1.0],
+       "cc_forces": ["forces_cc", "atomic", 1.0]
+     },
+     "label_references": {
+       "energy_dft": "DFT", "forces_dft": "DFT",
+       "energy_cc": "CC", "forces_cc": "CC"
+     }
+   }
+
+Choose one method for all training targets. For example, set ``energy_key`` to ``energy_cc``
+and ``force_key`` to ``forces_cc`` in HIPPYNN's ``fine_tune`` block. MACE and UMA use
+``energy_dataset`` and ``forces_dataset``. With ``label_references``, ``--check_config``
+warns when the directory holds multiple methods and reports which columns the trainer reads.
+Selecting energy and forces from different methods stops the run.
+
+ALF records the mapping in ``alf_label_settings.json``. It does not fill missing labels or
+allow a restart to switch the method writing an existing column. The teacher's explicit
+``allow_mixed_labels`` override permits mixing in the same columns and issues a warning.
+Once mixed there, the trainer cannot select the methods separately.
 
 Path Conventions
 ----------------
@@ -403,7 +456,7 @@ Labels ALF Stores
 A converged label is checked before it's held: finite positions and cell, every
 requested property present, numeric and finite after its multiplier, scalar energies
 and ``(atoms, 3)`` forces. A label that fails is held unconverged, with the reason in
-``labeling_error``, so it never counts toward a label threshold and its batch keeps the
+``qm_error``, so it never counts toward a label threshold and its batch keeps the
 rest. A shard stores fully periodic or nonperiodic frames, and the frames of one group in
 it share a layout: all periodic or all nonperiodic, all with topology atom IDs or all
 without, and one ``nac_pairs`` ordering for ``pair_atomic`` properties. A partly periodic

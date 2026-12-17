@@ -13,12 +13,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+from alframework.ml_interfaces.fine_tuning import NTK_DEFAULTS, run_ntk_fit
+from alframework.tools.config import finite_float, integer
+
 E0_CHOICES = ('foundation', 'average')
 ARGUMENTS = 'fine_tune_args.json'
 LOG = 'fine_tune.log'
 DEFAULTS = dict(learning_rate=1e-4, scheduler_options={}, controller_options={}, stopping_key=None,
                 valid_size=0.1, test_size=0.1, h5_test_dir=None, freeze=[], energy_key='energy',
-                force_key='forces', species_key='species', coordinates_key='coordinates', quadrupole_key=None,
+                force_key='forces', stress_key=None, species_key='species', coordinates_key='coordinates',
+                quadrupole_key=None,
                 remove_high_energy_cut=None, remove_high_energy_std=None, remove_high_forces_cut=None,
                 remove_high_forces_std=None, structure_file='experiment_structure.pt',
                 checkpoint_file='best_checkpoint.pt', lora=False, lora_rank=4, lora_alpha=1.0, lora_targets=None,
@@ -26,7 +30,6 @@ DEFAULTS = dict(learning_rate=1e-4, scheduler_options={}, controller_options={},
                 hessian_random_probes=1, hvp_mae_loss_weight=0.1, hvp_rmse_loss_weight=0.1)
 CONTROLLER_DEFAULTS = dict(batch_size=32, eval_batch_size=64, max_epochs=200, termination_patience=51)
 SCHEDULER_DEFAULTS = dict(max_batch_size=64, patience=20, factor=0.5)
-NTK_DEFAULTS = dict(energy_scale=0.05, force_scale=0.1, sketch_dim=64, seed=0, ridge_factor=1e-3)
 
 
 class HippynnFineTuner:
@@ -44,7 +47,14 @@ class HippynnFineTuner:
     (default 1). ``lora_targets`` names the nodes to adapt; the default is every network node, so the
     energy heads train fully. The saved copy keeps the low-rank form, which ALF's loaders read, and NTK
     linearizes it in exactly what LoRA trained.
+
+    A model trained on stress (``stress_key`` of ALF's HIPPYNN trainer) keeps training on it, and
+    ``stress_key`` names the dataset that holds it, as the model was trained; a model trained without stress
+    can't start.
     """
+
+    #: Settings that name files inside each source member's directory, not paths from the master directory.
+    MODEL_FILES = ('structure_file', 'checkpoint_file')
 
     def __init__(self, settings):
         settings = {**DEFAULTS, **dict(settings)}
@@ -53,9 +63,7 @@ class HippynnFineTuner:
         if settings.get('E0s') not in E0_CHOICES:
             raise ValueError(f"fine_tune.E0s is required for HIPPYNN: one of {E0_CHOICES}. 'foundation' keeps the "
                              "model's atomic energies, and 'average' refits them to the labels.")
-        rate = settings['learning_rate']
-        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate <= 0:
-            raise ValueError(f'fine_tune.learning_rate must be a positive number, not {rate!r}.')
+        finite_float(settings['learning_rate'], 'fine_tune.learning_rate', positive=True)
         from alframework.tools.splits import check_split_fractions
         try:
             check_split_fractions(settings['valid_size'],
@@ -67,11 +75,8 @@ class HippynnFineTuner:
             raise ValueError('fine_tune.freeze must be a list of node names or parameter-name prefixes.')
         if not isinstance(settings['lora'], bool):
             raise ValueError('fine_tune.lora must be true or false.')
-        rank, alpha = settings['lora_rank'], settings['lora_alpha']
-        if isinstance(rank, bool) or not isinstance(rank, int) or rank < 1:
-            raise ValueError('fine_tune.lora_rank must be a positive integer.')
-        if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or alpha <= 0:
-            raise ValueError('fine_tune.lora_alpha must be a positive number.')
+        integer(settings['lora_rank'], 'fine_tune.lora_rank', minimum=1)
+        finite_float(settings['lora_alpha'], 'fine_tune.lora_alpha', positive=True)
         targets = settings['lora_targets']
         if targets is not None and (not isinstance(targets, list) or not all(isinstance(t, str) and t for t in targets)):
             raise ValueError('fine_tune.lora_targets must be a list of node names, or null for every network node.')
@@ -119,12 +124,37 @@ class HippynnFineTuner:
             dataset = self.settings[key]
             if names and dataset is not None and dataset not in names:
                 raise ValueError(f"fine_tune.{key} is {dataset!r}, which properties_list doesn't store.")
+        if names and self.settings['stress_key'] is not None:
+            from alframework.tools.label_validation import require_stored_stress
+            require_stored_stress(master_config['properties_list'], self.settings['stress_key'], 'fine_tune.stress_key')
+        from alframework.tools.label_hdf5 import check_external_test_set, require_ev_labels, validate_test_set_units
+        require_ev_labels(master_config, self.settings['energy_key'], self.settings['force_key'], 'HIPPYNN fine-tuning',
+                          stress_dataset=self.settings['stress_key'])
         test_dir = self.settings['h5_test_dir']
         if test_dir is not None and not Path(test_dir).is_dir():
             raise ValueError(f'fine_tune.h5_test_dir not found: {test_dir}')
+        if test_dir is not None:
+            validate_test_set_units(test_dir, self.settings['energy_key'], self.settings['force_key'],
+                                    self.settings['stress_key'])
         if test_dir is not None and master_config.get('h5_dir') is not None:
-            from alframework.tools.label_hdf5 import check_external_test_set
             check_external_test_set(master_config['h5_dir'], test_dir)
+        from alframework.ml_interfaces.hippynn.hessian import check_checkpoint, validate_targets
+        training, count = validate_targets(self.settings, master_config, test_dir)
+        # Whether a source trained on stress decides fine_tune.stress_key; read each one, as a copy will, before any
+        # copy starts. (load_checkpoint would also reset this process's random state.)
+        from alframework.ml_interfaces.hippynn.compat import checkpoints
+        load_saved_tensors = checkpoints().load_saved_tensors
+        for member in self.sources():
+            files = [member / self.settings[key] for key in ('structure_file', 'checkpoint_file')]
+            try:
+                modules = load_saved_tensors(*map(str, files), map_location='cpu')[0]['training_modules']
+            except Exception as exc:
+                raise ValueError(f"{member} doesn't hold a HIPPYNN checkpoint ALF can read in "
+                                 f"{files[0].name} and {files[1].name} (fine_tune.structure_file and "
+                                 f'checkpoint_file): {type(exc).__name__}: {exc}') from exc
+            check_stress_key(modules.model, self.settings)
+            check_checkpoint(modules, training, count)
+            bind_reference_targets(modules, self.settings)
 
     def fingerprint(self):
         from alframework.tools.files import cached_sha256
@@ -166,19 +196,12 @@ class HippynnFineTuner:
             tail = source.read_text(errors='replace').strip().splitlines()[-3:]
             raise RuntimeError(f'HIPPYNN fine-tuning in {member_dir} exited with {finished.returncode}: ' + ' | '.join(tail))
         if self.settings['ntk'] is not None:
-            fit_device = 'cuda:0' if device == 'cuda' else device
             command = [sys.executable, '-m', 'alframework.ml_interfaces.hippynn.ntk_basis', 'prepare',
-                       str(Path(member_dir).resolve()), '--device', fit_device]
+                       str(Path(member_dir).resolve())]
             for key, value in self.settings['ntk'].items():
                 if key != 'rows' and value is not None:  # Without force rows, prepare omits --force-scale.
                     command.extend((f'--{key.replace("_", "-")}', str(value)))
-            log = Path(member_dir) / 'ntk_fit.log'
-            with log.open('w') as handle:
-                finished = subprocess.run(command, cwd=member_dir, env=environment, stdout=handle,
-                                          stderr=subprocess.STDOUT)
-            if finished.returncode:
-                tail = log.read_text(errors='replace').strip().splitlines()[-5:]
-                raise RuntimeError(f'HIPPYNN NTK preparation in {member_dir} failed: ' + ' | '.join(tail))
+            run_ntk_fit('HIPPYNN', [*command, '--device'], member_dir, device, environment)
 
     def member_complete(self, member_dir):
         member_dir = Path(member_dir)
@@ -215,9 +238,64 @@ def frozen_parameters(model, entries):
     return sorted(selected)
 
 
-def clean_arrays(database, db_info, settings, prepare=None):
-    """Give the shards the form the model trains on, as ALF's HIPPYNN trainer does. ``prepare(arrays)`` runs after
-    the float conversion, before columns the model doesn't read are dropped."""
+def bind_reference_targets(modules, settings):
+    """Bind an ALF checkpoint's energy and force losses to the selected shard columns.
+
+    The loss consumes targets by position. Keep their order and update the model's output names too, so a
+    saved copy and its NTK manifest identify the same reference that supplied its targets.
+    """
+    from hippynn.graphs.nodes.physics import GradientNode, StressForceNode
+    from hippynn.graphs.nodes.targets import HEnergyNode
+
+    targets = modules.evaluator.db_info['targets']
+    outputs = [node for node in modules.model.nodes_to_compute if node.db_name in targets]
+    energies = [node.db_name for node in outputs if node.db_name and
+                (node.db_name + 'peratom' in targets or (node.parents and isinstance(node.parents[0], HEnergyNode)))]
+    forces = [node.db_name for node in outputs if isinstance(node, GradientNode) or
+              (node.parents and isinstance(node.parents[0], StressForceNode) and node is node.parents[0].forces)]
+    mapping = {}
+    for key, names in (('energy_key', energies), ('force_key', forces)):
+        selected = settings[key]
+        if len(names) == 1 and selected is not None:
+            mapping[names[0]] = selected
+            if key == 'energy_key':
+                mapping[names[0] + 'peratom'] = selected + 'peratom'
+        elif ((names and selected not in names)
+              or (key == 'energy_key' and not names and selected not in targets)):
+            raise ValueError(f'Cannot identify one checkpoint target for fine_tune.{key} = {selected!r} '
+                             f'among {targets}. Use a single ground-state checkpoint with matching outputs.')
+    renamed = [mapping.get(key, key) for key in targets]
+    if len(set(renamed)) != len(set(targets)):
+        raise ValueError(f'The selected energy and force columns overlap another checkpoint target: {renamed}.')
+    modules.evaluator.db_info['targets'] = renamed
+    for node in outputs:
+        if node.db_name in mapping:
+            node.db_name = mapping[node.db_name]
+
+
+def trained_stress_key(model):
+    """The dataset a HIPPYNN model was trained to predict as stress, or None if it wasn't trained on stress."""
+    from hippynn.graphs.nodes.physics import StressForceNode
+
+    keys = [node.db_name for node in model.nodes_to_compute
+            if node.parents and isinstance(node.parents[0], StressForceNode) and node is node.parents[0].stress]
+    return keys[0] if keys else None
+
+
+def check_stress_key(model, settings):
+    """Refuse a ``stress_key`` that doesn't name the stress ``model`` was trained on, if any."""
+    trained, requested = trained_stress_key(model), settings['stress_key']
+    if trained != requested:
+        if trained is None:
+            raise ValueError(f'fine_tune.stress_key is {requested!r}, but this HIPPYNN model was trained without '
+                             'stress, and fine-tuning keeps its training targets; remove fine_tune.stress_key, or '
+                             'start from a model trained with stress_key.')
+        raise ValueError(f'This HIPPYNN model was trained on stress stored as {trained!r}, and fine-tuning keeps its '
+                         f'training targets; set fine_tune.stress_key to {trained!r}, not {requested!r}.')
+
+
+def clean_arrays(database, db_info, settings, cell_key=None, prepare=None):
+    """Give the shards the form the model trains on, as ALF's HIPPYNN trainer does."""
     import torch
     arrays = database.arr_dict
     species, energy = settings['species_key'], settings['energy_key']
@@ -236,6 +314,9 @@ def clean_arrays(database, db_info, settings, prepare=None):
     missing = [key for key in set(db_info['inputs']) | set(db_info['targets']) if key not in arrays]
     if missing:
         raise ValueError(f'The model needs {sorted(missing)}, which the shards lack. It reads {db_info}.')
+    if settings['stress_key'] is not None:
+        from alframework.ml_interfaces.hippynn.interface import full_stress_targets
+        full_stress_targets(arrays, settings['stress_key'], cell_key)
     for key in list(arrays):
         if key not in db_info['inputs'] and key not in db_info['targets'] and key != 'indices':
             del arrays[key]
@@ -312,19 +393,24 @@ def fine_tune_hippynn_member(arguments):
             bundle = load_checkpoint(str(source / settings['structure_file']), str(source / settings['checkpoint_file']),
                                      restart_db=False, map_location='cpu')
             training_modules = bundle['training_modules']
+            bind_reference_targets(training_modules, settings)
             from alframework.ml_interfaces.hippynn import hessian as hessian_labels
             hessian_training = hessian_labels.hessian_training(settings)
-            probe_count = None
-            if hessian_training is not None:
-                if hessian_training['form'] == 'projected':
-                    data_files = [Path(arguments['data']['directory']) / name for name in arguments['data']['files']]
-                    probe_count = hessian_labels.stored_probe_count(data_files, settings['hvp_key'])
+            data_files = [Path(arguments['data']['directory']) / name for name in arguments['data']['files']]
+            probe_count = hessian_labels.check_shards(hessian_training, data_files, settings['h5_test_dir'],
+                                                       settings['coordinates_key'])
+            if hessian_training is None:
+                hessian_labels.check_checkpoint(training_modules, None, None)
+            else:
                 training_modules, _ = hessian_labels.with_hessian_losses(training_modules, hessian_training,
                                                                          probe_count, settings['force_key'])
 
             def prepare(arrays):
                 hessian_labels.prepare_arrays(arrays, hessian_training, probe_count)
             db_info = training_modules.evaluator.db_info
+            check_stress_key(training_modules.model, settings)
+            cell_key = next((node.db_name for node in training_modules.model.input_nodes
+                             if isinstance(node, CellNode)), None)
             if record_split and settings['force_key'] not in db_info['targets']:
                 raise ValueError('Recording a force NTK split requires a model trained on the configured force key.')
             stopping_key = settings['stopping_key'] or bundle['controller'].stopping_key
@@ -335,14 +421,15 @@ def fine_tune_hippynn_member(arguments):
             schema = dict(species_key=settings['species_key'], coordinates_key=settings['coordinates_key'],
                           atom_keys=(settings['coordinates_key'], settings['force_key']),
                           read_workers=settings.get('h5_read_workers'),
-                          max_inflight_bytes=settings.get('h5_read_max_inflight_bytes'))
+                          max_inflight_bytes=settings.get('h5_read_max_inflight_bytes'),
+                          stress_key=settings['stress_key'], cell_key=cell_key)
             data = arguments['data']
             database = ALFPyAniDirectoryDB(directory=data['directory'], files=data['files'], allow_unfound=True,
                                            quiet=False, seed=seed, inputs=None, targets=None,
                                            record_frame_groups=record_split, **schema)
             if record_split:
                 original_indices = database.arr_dict['indices'].cpu().numpy().copy()
-            clean_arrays(database, db_info, settings, prepare)
+            clean_arrays(database, db_info, settings, cell_key, prepare)
             print('Array Shapes After Cleaning')
             print_arrays(database.arr_dict)
             separate_test = settings['h5_test_dir'] is not None
@@ -354,15 +441,14 @@ def fine_tune_hippynn_member(arguments):
                                  test_size=0 if separate_test else settings['test_size'], seed=seed)
             if separate_test:
                 use_separate_test_set(database, settings['h5_test_dir'], db_info, schema, settings['species_key'],
-                                      settings['energy_key'], settings['quadrupole_key'], prepare=prepare)
+                                      settings['energy_key'], settings['quadrupole_key'], settings['stress_key'],
+                                      cell_key, prepare=prepare)
             else:
                 database.split_the_rest('train')
 
             if record_split:
                 from alframework.ml_interfaces.hippynn.ntk_basis import capture_training_split, write_training_split
 
-                cell_key = next((node.db_name for node in training_modules.model.input_nodes
-                                 if isinstance(node, CellNode)), None)
                 split = capture_training_split(database, original_indices, species_key=settings['species_key'],
                                                coordinates_key=settings['coordinates_key'], cell_key=cell_key,
                                                energy_key=settings['energy_key'], force_key=settings['force_key'],

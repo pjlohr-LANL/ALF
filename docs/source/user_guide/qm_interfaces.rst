@@ -147,6 +147,33 @@ with an ``alf_QM_executor`` configuration that requests the matching nodes,
 tasks, walltime, modules, and launcher behavior. See :doc:`parsl` for
 practical resource examples.
 
+.. _qm-stress-labels:
+
+Stress Labels
+-------------
+
+To store the stress of periodic cells, add it to ``properties_list``:
+
+.. code-block:: json
+
+   "properties_list": {"energy": ["energy", "system", 1.0],
+                       "forces": ["forces", "atomic", 1.0],
+                       "stress": ["stress", "system", 1.0]}
+
+ALF uses ASE's convention for every labeler: ``(1/V) dE/dε`` in eV/Å³, a positive value for a cell under
+tension, stored as six values in Voigt order xx, yy, zz, yz, xz, xy. ASE calculators, PySCF and the
+foundation-model teachers report it this way, so the multiplier is ``1.0``. The scope must be ``system``,
+which ALF checks at startup.
+
+Stress is defined only for cells periodic in all three directions. A run that requests it should build
+only such cells: a label of a molecule, cluster or slab with a stress, or a stress of any other shape than
+six values, is stored as a failed label, with the reason in ``qm_error``. Adding ``stress`` to the
+``properties_list`` of an existing run changes the recorded ``label_properties``, so ALF stops before
+writing labels next to shards that lack it.
+
+The ML trainers read the stress only when asked to: see ``stress_key`` in :doc:`ml_interfaces` and
+``stress_dataset`` in :doc:`fine_tuning`.
+
 .. _qm-ase-calculators:
 
 ASE Calculators
@@ -205,6 +232,29 @@ versions, the functional, the basis (or a periodic cell's ``periodic`` settings)
 integration grid and number of excited states, and the energy offset and its source; GPU4PySCF also
 records its ground-state grid response and solvent settings. See :doc:`teacher_student` for how a
 teacher uses these sources.
+
+Every run records which labeler made its labels in ``alf_label_settings.json``, beside the shards.
+``ase_calculator_task`` adds ``ase_method``: the ``ASE_calculator``, its options,
+``initial_magnetic_moments`` and ``kpoint_spacing_A_inv``. Options that set only how a code runs are
+left out: Q-Chem's ``np`` and ``nt``; ORCA's ``label`` and the ``%pal`` and ``%maxcore`` entries of
+``orcablocks``; Quantum ESPRESSO's ``outdir``, ``prefix``, ``pseudo_dir``, ``wfcdir``, ``verbosity``,
+``disk_io``, ``max_seconds``, ``iprint`` and ``title``; and every calculator's ``QM_run_command`` and
+``profile``. A calculator of your own records all its options. ``ase_workflow_task`` records the same
+for each stage, with its result mode and agreement tolerances. ``VASP_ase_calculator_task`` records its
+``input`` tags as ``vasp_method``, except those that set parallelization, start-up and output
+(``ncore``, ``npar``, ``kpar``, ``lplane``, ``nsim``, ``nblock``, ``kblock``, ``lscalapack``,
+``lscalu``, ``istart``, ``lwave``, ``lcharg``, ``lvtot``, ``lvhar``, ``laechg``, ``lelf``, ``lorbit``,
+``nwrite``) and the spin and charge tags it records separately. ``pyscf_task`` adds its functional, basis, density fitting, auxiliary basis, grid level and
+``periodic`` settings; ``gpu4pyscf_excited_state_task`` its functional, basis, charge, multiplicity,
+density fitting, auxiliary basis, grid level, ground-state grid response and solvent; and the PySEQM
+tasks their method and ``pyseqm_parameters``, without the SCF convergence settings. The PySCF tasks
+and the PySEQM excited-state tasks also record ``energy_offset_eV``, the energy in eV subtracted from
+every stored energy; leaving it out and setting its default, ``0``, record the same value. A restart
+or a reloaded configuration that changes any of these is refused, so one label directory holds one
+reference level and one energy reference. For a run recorded before ALF recorded the offset, the
+offset in its shards' label sources is checked instead. A labeler's one-structure and batch tasks count as the
+same labeler, so a change of batching mode is accepted. To label another way, start a separate
+label directory.
 
 Scratch directories are kept by default. With ``"remove_scratch_on_success": true``, ALF deletes a
 molecule's scratch directory once its label has passed every check, with any earlier attempts at it that
@@ -303,13 +353,19 @@ Q-Chem
    command form of the legacy Q-Chem task, so its wrappers can't be reused unchanged. ``jobtype`` may be
    ``SP`` or ``FORCE``; leave it out and ASE chooses ``FORCE`` when forces are requested. Other ``$rem``
    values follow ASE's conventions, usually strings. For other Q-Chem blocks and properties, use the legacy
-   task.
+   task. ASE reads the SCF energy and the SCF gradient, so ``method``, ``exchange`` and ``correlation``
+   must give a Hartree-Fock or DFT energy: MP2 and its variants, coupled cluster, configuration
+   interaction beyond CIS, ADC, EOM, RPA, CASSCF, double hybrids and an excited state's gradient
+   (``cis_state_deriv``) stop at startup. The legacy task refuses the same methods in ``rem``.
 
 Charge, spin and units
    ALF copies the molecule's ``charge`` and ``mult`` metadata into the atoms given to the calculator; the
    configured ``charge`` and ``mult`` (``multiplicity`` for Q-Chem) apply when a molecule has none, and
-   otherwise 0 and 1. Both must be integers, and the multiplicity positive. The label's metadata records
-   the charge and multiplicity used, so the shard stores the same state as the calculation.
+   otherwise 0 and 1. Both must be integers, and the multiplicity positive. The multiplicity must also suit
+   the electrons, the atomic numbers' sum minus the charge: ``mult - 1`` unpaired electrons, no more than
+   there are and of the same parity. The PySCF and coupled-cluster labelers, the teacher and the defect
+   builders apply the same check. The label's metadata records the charge and multiplicity used, so the
+   shard stores the same state as the calculation.
 
    Quantum ESPRESSO applies the charge and multiplicity too (see its section), and so does
    ``VASP_ase_calculator_task``. ASE's other calculators ignore ``atoms.info``, so they refuse a structure
@@ -461,6 +517,13 @@ and the stored structure keeps its own periodicity. It needs a full cell with
 vacuum on every side; a structure periodic in only some directions is refused
 before VASP starts.
 
+To label stress (see :ref:`qm-stress-labels`), VASP must compute the full stress tensor, which it does
+for ``isif`` 2 or more; ``isif`` 1 gives only its trace. ``isif`` defaults to 0 with ``ibrion`` 0 or
+``lhfcalc`` (hybrid functionals), and to 2 otherwise. With stress in ``properties_list``, ALF stops at
+startup when ``input`` sets ``isif`` below 2, or leaves it unset with ``ibrion`` 0 or ``lhfcalc``. A
+run that labels stress should build only bulk cells: VASP reports a stress for slabs and molecules in a
+box too, and ALF stores those labels as failed.
+
 Structures that are periodic in no direction, molecules and quantum dots in a
 box, are corrected for their periodic images by default. For each such structure the
 task sets ``LDIPOL``, ``IDIPOL=4`` and ``DIPOL`` at the middle of the cell,
@@ -475,7 +538,8 @@ its own ``ldipol``, ``idipol`` or ``dipol`` turns it off too, and setting
 ``molecule_dipole_correction: true`` beside those tags is an error.
 
 Because these settings change the labels, ALF records the molecule correction,
-the slab correction and the k-point spacing option with its value in
+the slab correction, the k-point spacing option with its value, and the ``ispin``,
+``nupdown``, ``nelect``, ``charge`` and ``magmom`` tags of ``input`` in
 ``alf_label_settings.json``, beside the label shards. It refuses to start or
 restart a run whose settings differ from the record, and a configuration
 edited during a run that would change them is refused at reload, so the run
@@ -496,7 +560,17 @@ quantum dot builder, is labeled with that charge ahead of a configured
 set ``nelect`` or the deprecated ``net_charge``. A multiplicity other than
 1 in its metadata sets ``ISPIN=2`` and ``NUPDOWN`` to the number of
 unpaired electrons, and can't be combined with ``ispin: 1`` or another
-``nupdown``; a multiplicity of 1 leaves the configured spin settings alone. A quantum dot also needs a
+``nupdown``; a multiplicity of 1 leaves the configured spin settings alone, but
+can't be combined with a nonzero ``nupdown``. A structure's charge must be an integer.
+
+A structure without its own charge or multiplicity is labeled with the state
+``input`` sets, and its label stores that state, as ORCA and Q-Chem labels do:
+the charge from ``charge``, or from ``nelect`` against the POTCARs' neutral
+electron count, and the multiplicity ``nupdown`` + 1. ``input.charge`` must be
+an integer and ``nupdown`` a nonnegative whole number. ``ispin: 2`` without
+``nupdown`` fixes no multiplicity, so none is stored, and shards read the
+default of 1. The slab dipole correction is recorded in the provenance of the
+labels it applied to: slabs from the surface builder. A quantum dot also needs a
 Γ-only mesh: leave ``kpts`` at ``[1, 1, 1]`` or unset, and don't set
 ``kspacing``, the slab spacing or the slab dipole options.
 
@@ -591,7 +665,15 @@ For each structure, ALF adds:
 * a Γ-centered mesh from ``kpoint_spacing_A_inv``, as for VASP: one point along each axis the builder
   lists in ``vacuum_axes``, and enough along the others to meet the spacing;
 * the structure's own ``charge`` and multiplicity, when the builder gives them, as ``tot_charge``, and
-  ``nspin: 2`` with ``tot_magnetization``. ``input_data`` can't set these to other values.
+  ``nspin: 2`` with ``tot_magnetization``. ``input_data`` can't set these to other values. A
+  structure without its own is labeled with the ``tot_charge`` and ``tot_magnetization`` that
+  ``input_data`` sets, which must be whole numbers, and its label stores that charge and the
+  multiplicity ``tot_magnetization`` + 1.
+
+After each run, ALF reads ``pw.x``'s output and fails the label unless the run printed ``JOB DONE``,
+holds exactly one SCF, which converged, and printed the structure ALF sent: the same elements in the
+same order, the same cell, and the same positions modulo the cell. ASE would otherwise read the last
+energy printed, converged or not.
 
 A structure that is periodic in no direction is a molecule in a box: ``pw.x`` is still periodic, so its
 cell must hold enough vacuum, and ALF uses the Γ point alone. Without ``kpoint_spacing_A_inv``, give
@@ -927,9 +1009,12 @@ must select ``"mode": "native"``:
 
 PySEQM reports energies in eV and forces in eV/Angstrom. It doesn't support
 periodic systems, and a molecule's ``charge`` and ``mult`` come from its metadata.
-A batch holding an open-shell molecule (``mult`` other than 1) runs unrestricted,
-with PySEQM's ``UHF``, unless ``pyseqm_parameters`` sets ``UHF`` itself; without it
-PySEQM ignores ``mult``. A molecule whose SCF doesn't converge, or that can't be
+Open-shell molecules (``mult`` other than 1) run unrestricted, with PySEQM's ``UHF``,
+and singlets restricted, in separate solves, so a molecule's method doesn't depend on
+its batch. A ``UHF`` that ``pyseqm_parameters`` sets applies to every molecule; since
+PySEQM ignores ``mult`` without it, an open-shell molecule under ``UHF: false`` is
+marked unconverged with the reason, as is one whose charge and multiplicity its
+electrons can't have. A molecule whose SCF doesn't converge, or that can't be
 labeled at all, such as a periodic one, is marked unconverged, and the rest of the
 batch is kept.
 
@@ -954,6 +1039,12 @@ the mean. A structure counts as converged only if both runs converge and agree
 within the ``Ediff`` and ``Fdiff`` values in the QM config. The workflow task's
 ``mean_if_agree`` does the same through ASE; see :ref:`qm-ase-workflows`.
 
+The ORCA tasks label nonperiodic molecules only. Each run first deletes the
+``.log``, ``.engrad`` and ``_property.txt`` files an earlier attempt left in its
+scratch directory, and counts as converged only if ORCA exits with status 0,
+its log reports a converged SCF and a normal end, and every requested property
+can be read. ``SCF_energy`` is the ``SCF Energy`` line of the property file.
+
 Q-Chem Task
 ~~~~~~~~~~~
 
@@ -962,7 +1053,9 @@ last argument, from ``<scratch>/<prefix>/`` beside ``<prefix>.in``; the command 
 print Q-Chem's output. ``qchem_env_file``, if set, is sourced with Bash first. A command
 or environment that fails, or output missing a requested property or holding a nonfinite
 value, gives an unconverged label with the reason in ``error``. With ``store_path`` set,
-the output and error streams are kept there.
+the output and error streams are kept there. The task reads the SCF energy and gradient,
+so it refuses the methods the ASE Q-Chem labeler refuses, and it labels nonperiodic
+molecules only.
 
 .. _qm-hessian-labels:
 
@@ -997,24 +1090,40 @@ computed Hessian.
 
 - ``pyscf_task``: analytic ground-state Hessians of molecules on the CPU, and with ``backend: "gpu"`` through
   GPU4PySCF, for restricted and unrestricted Kohn–Sham, with or without density fitting. Excited states and
-  periodic cells have no Hessians.
+  periodic cells are outside this labeler's analytic Hessian support. Its stress labels require
+  periodic cells, so a PySCF run cannot request both stress and analytic Hessians.
 - ``teacher_task`` and ``teacher_batch_task``: from a teacher that has ``hessians(atoms_list)``, such as an ASE
-  teacher whose calculator has ``get_hessian``.
+  teacher whose calculator has ``get_hessian``. Return one finite matrix per structure, either
+  ``[3N, 3N]`` or ``[N, 3, N, 3]``, in eV/Å². For the MACE and UMA teacher loaders, use finite
+  differences with the teacher as ``inner_task``.
 
 For labelers that give only forces, ``finite_difference_hessian_task`` computes Hessian labels by central
-differences of their forces. ``inner_task`` names the force labeler, and the other settings go to it:
+differences of their forces. For example, set ``QM_task`` in the master configuration to
+``alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task``.
+In the file named by ``QM_config_path``, set ``inner_task`` to the force labeler and include
+its settings alongside the displacement and probe settings.
 
 .. code-block:: json
 
    {
-     "QM_task": "alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task",
-     "QM_config": {
-       "inner_task": "alframework.qm_interfaces.pyscf.pyscf_task",
-       "finite_difference": {"step": 0.005},
-       "hessian_probes": {"count": 8, "seed": 0},
-       "basis": "def2-svp",
-       "xc": "pbe0"
-     }
+     "inner_task": "alframework.qm_interfaces.pyscf.pyscf_task",
+     "finite_difference": {"step": 0.005},
+     "hessian_probes": {"count": 8, "seed": 0},
+     "basis": "def2-svp",
+     "xc": "pbe0"
+   }
+
+Use the following ``properties_list`` in the master configuration for these projected labels.
+In the ML configuration, set ``energy_key``, ``force_key``, ``hvp_key`` and ``hvp_probe_key``
+to ``energy``, ``forces``, ``hvp`` and ``hvp_probes``, respectively.
+
+.. code-block:: json
+
+   {
+     "E0": ["energy", "system", 1.0],
+     "F0": ["forces", "atomic", 1.0],
+     "hvp": ["hvp", "atomic", 1.0],
+     "hvp_probes": ["hvp_probes", "atomic", 1.0]
    }
 
 - **Projected form:** each probe costs two force calculations, at x ± εv, so a frame costs 2k + 1.
@@ -1025,8 +1134,8 @@ differences of their forces. ``inner_task`` names the force labeler, and the oth
   the SCF convergence tolerance limits how small ε can usefully be.
 - **Failures:** a failed displaced calculation fails the frame, and ``qm_failed_stage`` names its displacement.
 
-The probe count and seed, and the step, are recorded with the run's labels, so a run doesn't mix labels made with
-different ones.
+ALF records the inner task, its label settings, the step, and any probe count and seed with the labels.
+Use a separate label directory to change these settings.
 
 .. _qm-interfaces-layout:
 

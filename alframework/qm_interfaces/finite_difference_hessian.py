@@ -49,7 +49,13 @@ def _inner(QM_config):
     if not isinstance(path, str) or not path:
         raise ValueError('finite_difference_hessian_task needs QM_config.inner_task, the labeler that gives forces.')
     task = load_module_from_string(path)
-    return path, task, getattr(task, 'func', task)
+    function = getattr(task, 'func', task)
+    if task is finite_difference_hessian_task:
+        raise ValueError('inner_task cannot be finite_difference_hessian_task itself.')
+    parameters = inspect.signature(function).parameters
+    if len({'molecule_objects', 'molecule_object'} & parameters.keys()) != 1:
+        raise ValueError(f'inner_task {path} must accept either molecule_object or molecule_objects.')
+    return path, task, function
 
 
 def _step(QM_config):
@@ -72,7 +78,12 @@ def validate_finite_difference_config(QM_config, master_config=None):
     from alframework.tools.capabilities import validate_task_config
 
     _step(QM_config)
-    _, task, _ = _inner(QM_config)
+    path, task, function = _inner(QM_config)
+    try:
+        inspect.signature(function).bind(**_arguments(function, [], QM_config, {}, dict(
+            QM_scratch_dir=None, sampler_config=None, gpus_per_node=None, master_directory=None)))
+    except TypeError as exc:
+        raise ValueError(f'Cannot call inner_task {path}: {exc}') from exc
     properties = (master_config or {}).get('properties_list')
     if properties is not None:
         if hessian_form(properties) is None:
@@ -88,16 +99,19 @@ def validate_finite_difference_config(QM_config, master_config=None):
     validate_task_config(task, inner_config(QM_config), inner_master)
 
 
-def finite_difference_label_settings(QM_config):
+def finite_difference_label_settings(QM_config, master_config=None):
     """The settings that change a label's meaning: the step, the probes, and the inner labeler's own."""
     from alframework.tools.capabilities import task_label_settings
 
-    _, task, _ = _inner(QM_config)
-    settings, explicit = task_label_settings(task, inner_config(QM_config))
-    own = {'finite_difference_step': _step(QM_config)}
-    if isinstance((QM_config or {}).get(PROBES), dict):
-        block = QM_config[PROBES]
-        own[PROBES] = {'count': block.get('count'), 'seed': block.get('seed', 0)}
+    from alframework.qm_interfaces.hessian_labels import label_settings
+
+    path, task, _ = _inner(QM_config)
+    inner_master = dict(master_config or {})
+    if 'properties_list' in inner_master:
+        inner_master['properties_list'] = without_hessian(inner_master['properties_list'])
+    settings, explicit = task_label_settings(task, inner_config(QM_config), inner_master)
+    probes, _ = label_settings(QM_config)
+    own = {'finite_difference_step': _step(QM_config), 'finite_difference_inner_task': path, **probes}
     return {**settings, **own}, set(explicit) | set(own)
 
 
@@ -116,13 +130,37 @@ def displacements(n_atoms, form, step, directions=None):
             for name, direction in axes for sign, sign_value in (('+', 1.0), ('-', -1.0))]
 
 
-def _call(function, molecules, QM_config, properties_list, task_inputs):
+def _arguments(function, molecules, QM_config, properties_list, task_inputs):
     parameters = inspect.signature(function).parameters
-    inputs = {key: value for key, value in task_inputs.items() if key in parameters and value is not None}
-    inputs.update(QM_config=inner_config(QM_config), properties_list=properties_list)
+    kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    inputs = {key: value for key, value in task_inputs.items() if key in parameters}
+    if 'QM_config' in parameters or kwargs:
+        inputs['QM_config'] = inner_config(QM_config)
+    if 'properties_list' in parameters or kwargs:
+        inputs['properties_list'] = properties_list
     if 'molecule_objects' in parameters:
-        return list(function(molecule_objects=molecules, **inputs))
-    return [function(molecule_object=molecule, **inputs) for molecule in molecules]
+        inputs['molecule_objects'] = molecules
+    else:
+        inputs['molecule_object'] = None
+    return inputs
+
+
+def _call(function, molecules, QM_config, properties_list, task_inputs):
+    from parsl.app.errors import RemoteExceptionWrapper
+
+    def evaluate(**inputs):
+        output = function(**inputs)
+        if isinstance(output, RemoteExceptionWrapper):
+            output.reraise()
+        return output
+
+    inputs = _arguments(function, molecules, QM_config, properties_list, task_inputs)
+    if 'molecule_objects' in inputs:
+        results = list(evaluate(**inputs))
+        if len(results) != len(molecules):
+            raise ValueError(f'inner_task returned {len(results)} results for {len(molecules)} structures.')
+        return results
+    return [evaluate(**dict(inputs, molecule_object=molecule)) for molecule in molecules]
 
 
 def label_with_finite_differences(molecule_object, QM_config, properties_list, **task_inputs):
@@ -160,7 +198,10 @@ def label_with_finite_differences(molecule_object, QM_config, properties_list, *
                                                  ('qm_error', 'qm_error_type', 'labeling_error') if key in
                                                  result.metadata})
                 raise RuntimeError(f'The {name} calculation failed.')
+            stage = name
             forces[name] = np.asarray(result.get_results()[force_key], dtype=float)
+            if forces[name].shape != (len(atoms), 3) or not np.isfinite(forces[name]).all():
+                raise ValueError(f'Expected finite forces of shape ({len(atoms)}, 3) for {name}.')
         stage = 'differences'
         center = labeled[0]
         if form == 'projected':

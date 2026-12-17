@@ -11,6 +11,8 @@ from alframework.tools.molecules import MoleculesObject
 # gaps between states (dE01, or dE0_10 once a state is above 9).
 ENERGY_NAME = re.compile(r'(?:energy|free_energy|E\d+|dE\d+|dE\d+_\d+)')
 FORCE_NAME = re.compile(r'(?:forces|F\d+)')
+# Stress is ASE's: a periodic cell's (1/V) dE/dε in Voigt order xx, yy, zz, yz, xz, xy, as ASE calculators give it.
+STRESS_NAME = re.compile(r'stress')
 SCOPES = ('system', 'atomic', 'pair_atomic', 'atomic_matrix')
 # Hessian labels: the full Hessian, [N, 3, N, 3] (scope atomic_matrix), or its products H·v_j along k probes v_j,
 # 'hvp' [N, k, 3] with the probes 'hvp_probes' [N, k, 3] (scope atomic). One form per run.
@@ -37,6 +39,9 @@ def _property_scope(key, schema):
     required = {HESSIAN_KEY: 'atomic_matrix', HVP_KEY: 'atomic', HVP_PROBES_KEY: 'atomic'}.get(key)
     if required is not None and scope != required:
         raise ValueError(f'properties_list[{key!r}] is a Hessian label, so its scope is {required}, not {scope}.')
+    if STRESS_NAME.fullmatch(key) and scope != 'system':
+        raise ValueError(f'properties_list[{key!r}] holds a stress, one per periodic cell, so its scope is system, '
+                         f'not {scope}.')
     return scope
 
 
@@ -73,8 +78,8 @@ def check_hessian_properties(properties):
 
 def check_properties_list(properties):
     """Raise ``ValueError`` unless ``properties_list`` can be stored: each entry ``[dataset name, scope,
-    multiplier]``, energies and gaps of scope system, forces atomic, and gaps spelled as ALF computes them. Checked
-    when ALF starts, so a typo stops the run rather than rejecting every label."""
+    multiplier]``, energies, gaps and stress of scope system, forces atomic, and gaps spelled as ALF computes them.
+    Checked when ALF starts, so a typo stops the run rather than rejecting every label."""
     from alframework.tools.excited_state_schema import parse_gap_key
     if not isinstance(properties, dict) or not properties:
         raise ValueError('properties_list must be a nonempty dictionary.')
@@ -93,6 +98,15 @@ def check_properties_list(properties):
         destinations[name] = key
 
     check_hessian_properties(properties)
+
+
+def require_stored_stress(properties, dataset, setting):
+    """Raise ``ValueError`` unless ``properties_list`` stores the ``stress`` result as ``dataset``, which the setting
+    named ``setting`` asks a trainer to read."""
+    if not any(schema[0] == dataset and STRESS_NAME.fullmatch(key) for key, schema in (properties or {}).items()):
+        raise ValueError(f'{setting} is {dataset!r}, but properties_list stores no stress under that name; add '
+                         f'"stress": ["{dataset}", "system", 1.0] to properties_list, or set {setting} to the dataset '
+                         'that holds the stress.')
 
 
 def reserved_datasets():
@@ -143,6 +157,13 @@ def validate_label(molecule, properties):
             raise ValueError(f'Energy property {key!r} must be a scalar; received shape {array.shape}.')
         if FORCE_NAME.fullmatch(key) and array.shape != (len(atoms), 3):
             raise ValueError(f'Force property {key!r} must have shape (atoms, 3).')
+        if STRESS_NAME.fullmatch(key) and array.shape != (6,):
+            raise ValueError(f'Stress property {key!r} must have shape (6,), in ASE\'s Voigt order xx, yy, zz, yz, '
+                             f'xz, xy; received shape {array.shape}.')
+        if STRESS_NAME.fullmatch(key) and not atoms.pbc.all():
+            raise ValueError(f'Stress property {key!r} is defined for fully periodic cells, and this structure has '
+                             f'pbc {atoms.pbc.tolist()}; label only periodic structures, or drop {key!r} from '
+                             'properties_list.')
         if scope == 'atomic' and (array.ndim < 1 or array.shape[0] != len(atoms)):
             raise ValueError(f'Label property {key!r} has an invalid atom axis.')
         if scope == 'pair_atomic' and (array.ndim != 3 or array.shape[1:] != (len(atoms), 3)):
@@ -195,7 +216,7 @@ def validated_pair_index(molecule, properties):
 
 
 def screen_labels(molecules, properties):
-    """Mark converged labels that can't be stored unconverged, with the reason in ``labeling_error``.
+    """Mark converged labels that can't be stored unconverged, with the reason in ``qm_error``.
 
     This runs before converged labels are counted, so an invalid label never satisfies a label threshold, and its
     batch siblings are kept.
@@ -212,7 +233,7 @@ def screen_labels(molecules, properties):
 def reject_label(molecule, reason):
     """Mark one label unconverged, recording why."""
     molecule.set_converged_flag(False)
-    molecule.update_metadata({'labeling_error': f'Invalid label: {reason}'})
+    molecule.update_metadata({'qm_error': f'Invalid label: {reason}'})
 
 
 def system_checker(system, kill_on_fail=True, print_error=True):

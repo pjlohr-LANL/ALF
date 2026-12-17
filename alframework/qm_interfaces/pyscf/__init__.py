@@ -52,6 +52,9 @@ def validate_pyscf_properties(properties_list, *, nroots):
         if nroots:
             raise ValueError("pyscf_task gives Hessians for ground states only; TDA Hessians aren't available. Drop "
                              "the Hessian from properties_list or set nroots to 0.")
+        if STRESS_KEY in properties_list:
+            raise ValueError("PySCF analytic Hessians require molecules and stress requires periodic cells. "
+                             "Choose one for properties_list or use finite_difference_hessian_task.")
         known |= set(HESSIAN_PROPERTIES)
     if STRESS_KEY in properties_list:
         if str(properties_list[STRESS_KEY][1]).lower() != "system":
@@ -85,7 +88,28 @@ def validate_pyscf_config(QM_config, master_config=None):
     if properties is not None:
         validate_pyscf_properties(properties, nroots=options["nroots"])
         probe_settings(QM_config, properties)
+        df = options["periodic"]["df"]
+        if STRESS_KEY in properties and options["backend"] == "cpu" and df != "fftdf":
+            raise ValueError(f"properties_list asks for stress, which PySCF gives on the CPU only with periodic.df "
+                             f"'fftdf', not {df!r}; set periodic.df to 'fftdf', use backend 'gpu', or drop stress "
+                             "from properties_list.")
     return options
+
+
+def pyscf_label_settings(QM_config):
+    """The method settings and energy offset that set what a ``pyscf_task`` label means, for
+    :mod:`alframework.tools.label_settings`: a restart or a reload can't change them within one run. Their defaults have never changed, so they count as
+    given explicitly."""
+    from alframework.qm_interfaces.pyscf.calculator import validate_pyscf_settings
+
+    options = validate_pyscf_settings(_settings(QM_config))
+    method = {key: options[key] for key in ("xc", "basis", "density_fit", "auxbasis", "grids_level", "periodic")}
+    # The coordinator gives QM tasks no sampler configuration, so the offset is the QM configuration's or 0.
+    offset, _ = _offset(QM_config, None)
+    from alframework.qm_interfaces.hessian_labels import label_settings
+    probes, _ = label_settings(QM_config)
+    record = {"pyscf_method": method, "energy_offset_eV": offset, **probes}
+    return record, set(record)
 
 
 def pyscf_label_source(labeler, options, *, basis, offset, offset_source, **settings):
@@ -143,7 +167,7 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
         metadata = molecule_object.get_metadata()
         for key in ("charge", "mult"):
             if key in metadata:
-                atoms.info[key] = int(metadata[key])
+                atoms.info[key] = metadata[key]
         if options["backend"] == "gpu":
             device = select_gpu4pyscf_device(gpus_per_node)
         calculator = PySCFCalculator(**options)
@@ -190,12 +214,6 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
         **({"qm_device": device["label"], "cuda_visible_devices": device["cuda_visible_devices"]} if device else {}),
     })
     return molecule_object
-
-
-def pyscf_label_settings(QM_config):
-    """What changes the meaning of a ``pyscf_task`` label beyond its properties: the Hessian probes."""
-    from alframework.qm_interfaces.hessian_labels import label_settings
-    return label_settings(QM_config)
 
 
 @alf_task('QM', validate_config=validate_pyscf_config, label_settings=pyscf_label_settings)

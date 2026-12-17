@@ -46,6 +46,7 @@ class ParslTaskQueue:
         self.task_list = []
         # The tasks the last get_task_results counted as failed.
         self.last_failed = []
+        self.trajectory_counts = None  # QM queues for samplers that can select multiple frames per trajectory.
         self._lock = threading.Lock()
         self._finished = {}  # id(task) -> final state, for tracked tasks not harvested yet
         self._sums = {'final': 0, 'exec_done': 0, 'failed': 0}  # weights of the finished tracked tasks, by state
@@ -123,6 +124,9 @@ class ParslTaskQueue:
                         self._sums['failed'] -= weight
                 self._untracked.pop(id(task), None)
                 self._may_run.pop(id(task), None)
+        if self.trajectory_counts is not None:
+            for task, _ in taken:
+                self.trajectory_counts.harvested(task)
         return taken
 
     def get_completed_number(self):
@@ -140,6 +144,13 @@ class ParslTaskQueue:
         """Get the the number of tasks in the task list.
         """
         return len(self.task_list)
+
+    def every_task_finished(self):
+        """Whether at least one task was submitted and every submitted task has finished, so nothing more will
+        finish before these are harvested. Structures waiting in a partial batch aren't submitted."""
+        completed = self.get_completed_number()
+        waiting = getattr(self, 'get_waiting_number', lambda: 0)()
+        return completed > 0 and completed == self.get_number() - waiting
 
     def get_queued_number(self):
         """Get the number of queued tasks.

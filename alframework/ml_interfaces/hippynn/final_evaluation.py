@@ -31,10 +31,6 @@ def _index_state(node):
         return getattr(node, '_index_state', None)
 
 
-def _operations(graph):
-    return [(node, graph.get_module(node)) for node in graph.forward_output_list]
-
-
 def _run(operations, values):
     for node, module in operations:
         values[node] = module(*(values[parent] for parent in node.parents))
@@ -68,7 +64,8 @@ class FinalEvaluation:
         scalar = {node for node in graph.input_nodes if _index_state(node) is IdxType.Scalar}
         rows = set(graph.input_nodes) - scalar
         row_ops, reductions, scalar_ops = [], [], []
-        for node, module in _operations(graph):
+        for node in graph.forward_output_list:
+            module = graph.get_module(node)
             parents = set(node.parents)
             if type(node) in ROW_NODES and parents <= rows:
                 row_ops.append((node, module))
@@ -148,7 +145,9 @@ class FinalEvaluation:
 
         from matplotlib import pyplot as plt
 
-        location = Path(maker.make_full_location(os.path.join(when, name)))
+        # The directory HIPPYNN 0.1.3's PlotMaker.make_full_location made; its development branch removed it.
+        location = Path(maker.save_dir, when, name)
+        location.mkdir(parents=True, exist_ok=True)
         print(f'Making plots. Saved location: {location}')
         histograms = iter(zip(edges, counts))
         for plot in maker.plotters:

@@ -80,6 +80,12 @@ copies' input and output tensor precision; selecting ``float64`` does not increa
    * - ``energy_dataset``, ``forces_dataset``
      - The HDF5 datasets read from each shard. Defaults: ``energy`` and ``forces``, which must match
        ``properties_list``.
+   * - ``stress_dataset``, ``stress_coefficient``
+     - Optional. The HDF5 dataset of reference stress, in eV/Å³, which adds a stress task, as in fairchem's
+       energy, force and stress template, and turns on ``regress_stress``; the default, ``null``, leaves it
+       off. ``stress_coefficient`` scales the task's mean absolute error, in eV/Å³, in the loss. Its
+       default, 1, is the template's. ``omol`` was trained on nonperiodic structures, which have no
+       stress, so ALF refuses ``stress_dataset`` with it at startup.
    * - ``keep_training_checkpoints``
      - ``false`` by default: after training, fairchem's resume checkpoints, which hold optimizer state
        and several copies of the weights, are removed, keeping the copy itself.
@@ -163,7 +169,10 @@ Charge And Spin
 ``charge`` or ``mult``, as the teacher and some builders set them, ALF stores them in the shard as
 ``total_charge`` and ``spin_multiplicity``, and fine-tuning reads them; structures without them are
 neutral singlets. The multi-trajectory sampler doesn't pass charge or spin per structure, so the sampler's
-``charge`` and ``spin`` apply to every structure sampled in a run. They default to 0 and 1.
+``charge`` and ``spin`` apply to every structure sampled in a run. They default to 0 and 1. The
+sampler stops before dynamics when a seed's metadata records a ``charge`` or ``mult`` other than
+these, since that structure would be sampled at one state and labeled at another; sample each state
+in its own sampler run. Seeds without ``charge`` or ``mult`` in their metadata aren't checked.
 
 The other tasks were pretrained at charge 0 and spin 0, and ALF samples them that way. Fine-tuning
 uses the same values for them, whatever the shard records, because UMA's charge and spin embeddings

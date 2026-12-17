@@ -185,12 +185,17 @@ ensembles during the ALF loop. A typical master configuration uses:
 ``train_HIPPYNN_ensemble_task`` trains each ground-state member in its own new process,
 one member at a time on each visible GPU (one at a time in all on CPU). A member whose
 process raises an error or dies is reported failed, and ALF doesn't promote an ensemble
-with a failed member. A ``device_string`` listing GPUs numbers them within the devices the
+with a failed member. So is a member whose trained parameters aren't all finite: HIPPYNN
+keeps a first epoch whose loss is NaN as the best one and still reports training complete. A ``device_string`` listing GPUs numbers them within the devices the
 scheduler made visible to the worker; ALF doesn't change those masks. The task's
 ``h5_test_dir`` reaches every member, and an ``h5_test_dir`` in ``ML_config`` that differs
-from it is an error. The test set must hold data training never reads: ALF refuses, at startup and
+from it is an error, as is an ``h5_test_dir`` that doesn't exist when ALF starts. The test set must hold
+data training never reads: ALF refuses, at startup and
 again before training, an ``h5_test_dir`` that is, contains or lies inside ``h5_dir``, or that holds
-a link to a training shard. ``remove_existing=True`` isn't supported for ensemble training: give
+a link to a training shard or a training frame, one with a training frame's ``_id`` and coordinates,
+as a copied shard does. Comparing frames reads every shard's ``_id`` column, so its cost grows with
+the number of frames. A structure built from a test shard and labeled again gets a new ``_id``,
+so don't list test shards among a builder's ``sources``. ``remove_existing=True`` isn't supported for ensemble training: give
 each training a new model directory.
 
 The sampler usually loads the trained ensemble with:
@@ -224,6 +229,29 @@ Important HIPPYNN configuration fields include:
        options.
    * - ``cell_key``
      - HDF5 cell key for periodic training. Use ``null`` for nonperiodic data.
+   * - ``stress_key``
+     - Optional. The HDF5 dataset holding the stress (see :ref:`qm-stress-labels`), which turns on stress
+       training; the default, ``null``, trains on energies and forces only. It needs ``cell_key``, every
+       training frame must be a fully periodic cell with a stress, and ALF checks at startup that
+       ``properties_list`` stores the stress under this name. The model predicts the stress as the strain
+       derivative of its energy divided by the cell volume. Forces are the negative energy gradient
+       with respect to atomic positions. Every cell must be
+       right-handed (positive determinant) and periodic in all three directions, which ALF checks when it
+       reads the shards, naming the shard, group and frame of a stress whose ``pbc`` says otherwise. A member
+       trained on stress loads in every ALF loader, and HIPPYNN's ASE calculator reports its stress. The excited-state
+       trainer takes only nonperiodic data, and refuses ``stress_key``.
+   * - ``stress_mae_loss_weight``, ``stress_rmse_loss_weight``
+     - Weights of the stress's mean absolute and root-mean-square errors in the loss, which are in eV/Å³.
+       The default for both, ``100``, matches the per-atom energy weights, so a stress error of 1 GPa
+       (about 0.0062 eV/Å³) costs as much as a per-atom energy error of 6.2 meV. Used only with
+       ``stress_key``.
+   * - ``first_is_interacting``
+     - The energy head always has a per-species reference energy, in eV, fitted by linear regression on
+       the training split and then frozen, so the network learns only what the references leave and
+       every loader predicts total energies. HIPPYNN shrinks the interacting layers' readouts at
+       initialization; ``true`` keeps them at their initial scale. The default is ``false``. A member
+       that an older ALF trained with ``true`` predicts energies without its references; loading one
+       warns, and retraining fixes it.
    * - ``*_loss_weight``
      - Relative weights for energy, force, regularization, and optional
        physics terms.
@@ -265,7 +293,11 @@ Important HIPPYNN configuration fields include:
      - Optional. Train on :ref:`Hessian labels <qm-hessian-labels>` as well: products along the stored
        probes, or along ``hessian_random_probes`` random directions per frame (default 1) for a full Hessian.
        ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` (default 0.1 each) weight the products' errors.
-       This needs HIPPYNN's development branch, which has ``HVPNode``; release 0.1.3 doesn't.
+       Set ``force_key`` and use a HIPPYNN build with ``HVPNode``, available on its development
+       branch and absent from release 0.1.3. For projected labels, ``hvp_key`` must name the
+       ``hvp`` dataset in ``properties_list`` and ``hvp_probe_key`` must name ``hvp_probes``.
+       The products have units of eV/Å² and the probes are dimensionless. Use the same probe
+       count across training shards and any external test set.
 
 ``HIPNN_ASE_load_ensemble(model_dir, device="cuda:0")`` loads each
 ``model-*`` subdirectory under the current model directory and returns a list

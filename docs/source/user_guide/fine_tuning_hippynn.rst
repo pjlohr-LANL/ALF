@@ -35,8 +35,8 @@ or the batched ``load_hippynn_batched_ensemble``; see :doc:`ml_interfaces`.
      - ``foundation`` keeps the energy head's atomic energies, for labels at the pretrained model's
        level of theory. ``average`` shifts them, before fine-tuning, by a least-squares fit of the
        training labels' offset from the pretrained model's energies, for labels at another level of
-       theory; the rest of the energy head keeps its pretrained weights. A model without atomic energies
-       (``first_is_interacting``) takes ``foundation`` only. See
+       theory; the rest of the energy head keeps its pretrained weights. A model without atomic energies,
+       such as an excited-state head trained with ``first_is_interacting``, takes ``foundation`` only. See
        `Another Level Of Theory`_.
    * - ``learning_rate``
      - Adam's learning rate. The default, 1e-4, is low, to adapt rather than retrain.
@@ -67,19 +67,29 @@ or the batched ``load_hippynn_batched_ensemble``; see :doc:`ml_interfaces`.
    * - ``h5_test_dir``
      - Optional. A directory of shards to test on instead of a random test split, such as a fixed
        QM-labeled set. It must hold data training never reads: ALF refuses the training directory,
-       a directory inside it or containing it, and links to training shards.
+       a directory inside it or containing it, links to training shards, and shards holding
+       training frames, such as copies.
    * - ``remove_high_energy_cut``, ``remove_high_energy_std``, ``remove_high_forces_cut``,
        ``remove_high_forces_std``
      - Leave out structures with extreme energies or forces, as in ALF's HIPPYNN trainer.
    * - ``energy_key``, ``force_key``, ``species_key``, ``coordinates_key``, ``quadrupole_key``
      - Dataset names in the shards. Defaults: ``energy``, ``forces``, ``species``, ``coordinates``, and
        none.
+   * - ``stress_key``
+     - The dataset holding the stress, in eV/Å³, for a model trained on it with ``stress_key`` in
+       :doc:`ml_interfaces`; the default is none. A copy trains on what its source was trained on, so ALF
+       loads each source at startup and refuses a ``stress_key`` for a model trained without stress, and a
+       model trained on stress without its ``stress_key``.
    * - ``structure_file``, ``checkpoint_file``
-     - The source files. Defaults: ``experiment_structure.pt`` and ``best_checkpoint.pt``.
+     - The source files' names inside the model directory, or inside each ``model-*`` member. Defaults:
+       ``experiment_structure.pt`` and ``best_checkpoint.pt``. ALF loads both for each source at startup,
+       and stops if they don't load, naming the source.
    * - ``hvp_key`` and ``hvp_probe_key``, or ``hessian_key``
      - Optional. Also train on :ref:`Hessian labels <qm-hessian-labels>`, with ``hessian_random_probes``,
-       ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` as in :doc:`ml_interfaces`. The fine-tuned copy
-       adds this loss to the source model's own. It needs HIPPYNN's development branch.
+       ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` as in :doc:`ml_interfaces`. Use a HIPPYNN
+       build with ``HVPNode``. A copy adds the loss if the source was trained without it. A source that
+       already has this loss keeps its weights, form, dataset names and probe count. Match these
+       settings to the checkpoint or start from a checkpoint trained without Hessians.
    * - ``ntk``
      - Optional post-training basis fit for one-member acquisition. Its settings are ``rows``,
        ``energy_scale`` (eV), ``force_scale`` (eV/Å), ``hessian_scale`` (eV/Å²), ``sketch_dim``, ``seed``,
@@ -131,7 +141,12 @@ Another Level Of Theory
 -----------------------
 
 To move a model trained on DFT to a higher level of theory, such as coupled cluster, fine-tune the DFT ensemble
-on labels at the new level only, kept in their own ``h5_path``, with ``"E0s": "average"``. Each level of
+on labels at the new level only, with ``"E0s": "average"``. Keep those labels in their own
+``h5_path`` or select their columns as in :ref:`configuration-label-references`. For a single
+ground-state ALF checkpoint, ``energy_key`` and ``force_key`` select the new training targets even
+when the original columns are still present. The saved copy uses the selected names.
+
+Each level of
 theory has its own atomic energies, so they are shifted by the new labels' offset from the DFT model's energies,
 while the network and the rest of its energy head start from what the DFT model learned. This is transfer learning as in ANI-1ccx (Smith et al.,
 `Nat. Commun. 2019, 10, 2903 <https://doi.org/10.1038/s41467-019-10827-4>`__), which retrained each of

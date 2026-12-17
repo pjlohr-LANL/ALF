@@ -64,14 +64,18 @@ def stored_products(products, directions):
             HVP_PROBES_KEY: np.ascontiguousarray(np.transpose(directions, (1, 0, 2)))}
 
 
-def labels_from_hessian(hessian, properties_list, QM_config, molecule_id):
+def labels_from_hessian(hessian, properties_list, QM_config, molecule_id, n_atoms=None):
     """The results to store for a computed Hessian ``[atoms, 3, atoms, 3]`` (or ``[3N, 3N]``), in the form the
     run asks for: the full matrix, or its exact products along the frame's probes."""
     form = hessian_form(properties_list)
     if form is None:
         return {}
     matrix = np.asarray(hessian, dtype=float)
-    n_atoms = int(round(np.sqrt(matrix.size / 9)))
+    if n_atoms is None:
+        n_atoms = matrix.shape[0] // 3 if matrix.ndim == 2 else (matrix.shape[0] if matrix.ndim else 0)
+    if (not n_atoms or matrix.shape not in ((3 * n_atoms, 3 * n_atoms), (n_atoms, 3, n_atoms, 3))
+            or not np.isfinite(matrix).all()):
+        raise ValueError(f'Expected a finite Hessian [3N, 3N] or [N, 3, N, 3] for {n_atoms} atoms, got {matrix.shape}.')
     matrix = matrix.reshape(3 * n_atoms, 3 * n_atoms)
     matrix = (matrix + matrix.T) / 2
     if form == 'full':

@@ -6,6 +6,7 @@ on CPU.
 """
 
 import hashlib
+import inspect
 import json
 import shutil
 import os
@@ -74,9 +75,10 @@ def _write_group(
                 dtype=float,
             ).reshape(count, len(species), 3),
             "E0": np.linspace(-2.0, -1.0, count),
-            "F0": np.zeros((count, len(species), 3)),
+            # Forces differ on every frame, atom, axis and state.
+            "F0": 0.01 * np.arange(count * len(species) * 3, dtype=float).reshape(count, len(species), 3),
             "E1": np.linspace(-1.5, -0.5, count),
-            "F1": np.ones((count, len(species), 3)),
+            "F1": 1.0 + 0.01 * np.arange(count * len(species) * 3, dtype=float).reshape(count, len(species), 3),
             "dE01": np.full(count, 0.5),
         }
         if nonfinite is not None:
@@ -90,6 +92,7 @@ def _write_group(
 # ---- Deferred imports and checkpoint loading ----
 
 
+@pytest.mark.slow
 def test_importing_the_interface_defers_hippynn():
     subprocess.run(
         [
@@ -110,30 +113,37 @@ import alframework.ml_interfaces.hippynn.interface
     )
 
 
-def test_trained_hippynn_checkpoints_reload_through_alf(tmp_path):
-    pytest.importorskip("hippynn")
+@pytest.mark.science
+@pytest.mark.slow
+def test_trained_hippynn_checkpoints_reload_through_alf(trained_ensemble):
+    """Each saved member reloads through HIPPYNN's checkpoint loader, ALF's ASE calculators and ALF's batched
+    evaluator, and the two ALF loaders give that member's own predictions."""
+    import torch
+
     from alframework.ml_interfaces.hippynn.compat import checkpoints
-    load_checkpoint = checkpoints().load_checkpoint
 
-    from tests.helpers.hippynn import train_cpu_ensemble
-
-    reports = train_cpu_ensemble(tmp_path / "ensemble")
-    assert len(reports) == 2 and all(r["epochs"] >= 2 for r in reports)
-    for directory in sorted((tmp_path / "ensemble").glob("model-*")):
-        bundle = load_checkpoint(
-            str(directory / "experiment_structure.pt"),
-            str(directory / "best_checkpoint.pt"),
-            restart_db=True,
-            map_location="cpu",
-        )
+    members = sorted(trained_ensemble.glob("model-*"))
+    assert [m.name for m in members] == ["model-00", "model-01"]
+    for directory in members:
+        bundle = checkpoints().load_checkpoint(str(directory / "experiment_structure.pt"),
+                                               str(directory / "best_checkpoint.pt"), restart_db=True,
+                                               map_location="cpu")
         assert bundle["database"].coordinates_key == "coordinates"
-    for calculator in HIPNN_ASE_load_ensemble(str(tmp_path / "ensemble"), device="cpu"):
-        atoms = WATER.copy()
+    calculators = HIPNN_ASE_load_ensemble(str(trained_ensemble), device="cpu")
+    assert len(calculators) == len(members)
+    atoms = WATER.copy()
+    inputs = (torch.as_tensor(atoms.numbers), torch.as_tensor(atoms.positions, dtype=torch.float32),
+              torch.zeros(1, 3, 3), torch.zeros(3, dtype=torch.bool), [len(atoms)])
+    energies, forces = ml.load_hippynn_batched_ensemble(str(trained_ensemble), device="cpu").evaluate(*inputs)
+    assert tuple(energies.shape) == (len(members), 1)
+    for index, calculator in enumerate(calculators):
         atoms.calc = calculator
-        assert np.isfinite(atoms.get_potential_energy())
-        assert np.isfinite(atoms.get_forces()).all()
+        assert atoms.get_potential_energy() == pytest.approx(float(energies[index, 0]), abs=1e-4)
+        np.testing.assert_allclose(atoms.get_forces(), forces[index].numpy(), atol=1e-4)
+    assert float(energies[0, 0]) != pytest.approx(float(energies[1, 0]), abs=1e-6), "members were trained apart"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("hipnn_order", ["scalar", "vector", "hiphop"])
 def test_ground_state_training_builds_each_hipnn_order(tmp_path, hipnn_order):
     pytest.importorskip("hippynn")
@@ -144,13 +154,96 @@ def test_ground_state_training_builds_each_hipnn_order(tmp_path, hipnn_order):
     atoms = WATER.copy()
     atoms.calc = calculator
     assert np.isfinite(atoms.get_potential_energy()) and np.isfinite(atoms.get_forces()).all()
-    network = {"scalar": "Hipnn(", "vector": "HipnnVec(", "hiphop": "HipHopNNModule("}[hipnn_order]
-    assert network in repr(calculator.module)
+    network = {"scalar": "Hipnn(", "vector": "HipnnVec(", "hiphop": "HipHopnnModule("}[hipnn_order]
+    # HIPPYNN 0.1.3 spells the HIP-HOP-NN module HipHopNNModule; its development branch, HipHopnnModule.
+    assert network.lower() in repr(calculator.module).lower()
     # valid_size and test_size 0.25 are fractions of all 16 frames.
     summary = json.loads((member / "training_summary.json").read_text())
     assert summary["split_counts"] == {"train": 8, "valid": 4, "test": 4}
 
 
+@pytest.mark.slow
+def test_a_ground_state_member_with_nonfinite_parameters_fails_though_hippynn_reports_it_complete(
+        tmp_path, monkeypatch):
+    """HIPPYNN keeps a first epoch whose loss is NaN as the best one, and still logs that training completed."""
+    pytest.importorskip("hippynn")
+    import hippynn.experiment
+    import torch
+
+    from tests.helpers.hippynn import train_tiny_member
+
+    setup_and_train = hippynn.experiment.setup_and_train
+
+    def diverged(**kwargs):
+        tracker = setup_and_train(**kwargs)
+        with torch.no_grad():
+            next(p for p in kwargs["training_modules"].model.parameters() if p.is_floating_point()).fill_(float("nan"))
+        return tracker
+
+    monkeypatch.setattr(hippynn.experiment, "setup_and_train", diverged)
+    with pytest.raises(RuntimeError, match="nonfinite model parameters"):
+        train_tiny_member(tmp_path, epochs=1)
+    assert "Training complete" in (tmp_path / "model-00" / "training_log.txt").read_text()
+
+
+@pytest.fixture(scope="module")
+def first_is_interacting_members(tmp_path_factory):
+    """Two tiny members trained with ``first_is_interacting``, on the same data shifted by 0 and -1000 eV."""
+    pytest.importorskip("hippynn")
+    import torch
+
+    from tests.helpers.hippynn import train_tiny_member
+
+    members = {}
+    for shift in (0.0, -1000.0):
+        torch.manual_seed(5)
+        np.random.seed(5)
+        directory = tmp_path_factory.mktemp(f"shift{shift:+.0f}")
+        members[shift] = train_tiny_member(directory, energy_shift=shift, first_is_interacting=True)
+    return members
+
+
+@pytest.mark.science
+@pytest.mark.slow
+def test_a_hippynn_member_trained_with_first_is_interacting_predicts_total_energies(first_is_interacting_members):
+    """The per-species reference energies fitted for ``first_is_interacting`` stay in the saved model, so shifting
+    every training energy shifts what the reloaded member predicts by the same amount and leaves forces alone."""
+    import torch
+    from ase.build import molecule
+
+    water = molecule("H2O")
+    inputs = (torch.as_tensor(water.numbers), torch.as_tensor(water.positions, dtype=torch.float32),
+              torch.zeros(1, 3, 3), torch.zeros(3, dtype=torch.bool), [len(water)])
+    predictions = {}
+    for shift, member in first_is_interacting_members.items():
+        water.calc = HIPNN_ASE_calculator(str(member), device="cpu")
+        energies, forces = ml.load_hippynn_batched_ensemble(str(member.parent), device="cpu").evaluate(*inputs)
+        # The same model through two loaders: float32 rounding at energies near 1000 eV, not training noise.
+        assert float(energies[0, 0]) == pytest.approx(water.get_potential_energy(), abs=1e-3)
+        predictions[shift] = water.get_potential_energy(), water.get_forces()
+    assert predictions[-1000.0][0] - predictions[0.0][0] == pytest.approx(-1000.0, abs=0.5)
+    np.testing.assert_allclose(predictions[-1000.0][1], predictions[0.0][1], atol=0.05)
+
+
+@pytest.mark.slow
+def test_loading_a_hippynn_member_trained_without_its_reference_energies_warns(first_is_interacting_members):
+    """Members an older ALF trained with ``first_is_interacting`` have an energy head without the per-species term."""
+    import warnings
+
+    from hippynn.graphs import get_subgraph
+
+    member = first_is_interacting_members[0.0]
+    model = ml.load_hippynn_checkpoint_model(member)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ml.warn_without_reference_energy(model, member)
+    head = next(node for node in get_subgraph(model.nodes_to_compute) if node.name == "node_HEnergy")
+    head.torch_module.first_is_interacting = True
+    with pytest.warns(UserWarning, match="dropped its per-species reference energies"):
+        ml.warn_without_reference_energy(model, member)
+
+
+@pytest.mark.slow
 def test_ground_state_training_reads_any_energy_key(tmp_path):
     pytest.importorskip("hippynn")
     from tests.helpers.hippynn import train_tiny_member
@@ -174,6 +267,175 @@ def test_ground_state_training_reads_any_energy_key(tmp_path):
     # A member without the named force output gets the gradient of its energy.
     _, gradient = ml.load_hippynn_batched_ensemble(str(tmp_path), device="cpu", force_key="no_forces").evaluate(*inputs)
     np.testing.assert_allclose(gradient.numpy(), forces.numpy(), atol=1e-5)
+
+
+def test_hippynn_ground_state_training_refuses_labels_declared_in_units_other_than_ev(tmp_path):
+    """ALF's HIPPYNN calculators and engines take the model's energies as eV and forces as eV/Å, in the run's labels
+    and in an external test set's."""
+    from alframework.tools.data_shards import store_current_data
+    from tests.helpers.labels import PROPERTIES, labeled_h2
+
+    master = {"properties_list": {"energy": ["energy", "system", 1.0], "forces": ["forces", "atomic", 1.0]}}
+    ml.validate_ground_state_training_config({}, {**master, "label_units": {"energy": "eV", "forces": "eV/A"}})
+    ml.validate_ground_state_training_config({}, master)
+    with pytest.raises(ValueError, match="label_units\\['energy'\\] is 'kcal/mol'"):
+        ml.validate_ground_state_training_config({}, {**master, "label_units": {"energy": "kcal/mol"}})
+    store_current_data(str(tmp_path / "data-0000.h5"), [labeled_h2("a")], PROPERTIES, label_units={"energy": "Hartree"})
+    with pytest.raises(ValueError, match="data-0000.h5: 'energy' declares units 'Hartree', but the trainer works in eV"):
+        ml.validate_ground_state_training_config({"h5_test_dir": str(tmp_path)}, master)
+
+
+STRESS_MASTER = {"properties_list": {"energy": ["energy", "system", 1.0], "forces": ["forces", "atomic", 1.0],
+                                     "stress": ["sigma", "system", 1.0]}}
+
+
+@pytest.mark.parametrize("ML_config, master, message", [
+    ({"stress_key": "sigma"}, STRESS_MASTER, "stress_key is 'sigma', but cell_key is not set"),
+    ({"stress_key": "stress", "cell_key": "cell"}, STRESS_MASTER,
+     "properties_list stores no stress under that name; add \"stress\": \\[\"stress\", \"system\", 1.0\\]"),
+    ({"stress_key": "sigma", "cell_key": "cell"},
+     {**STRESS_MASTER, "label_units": {"sigma": "GPa"}}, "label_units\\['sigma'\\] is 'GPa'.*eV/Å³"),
+], ids=["no_cell", "not_a_stored_stress", "gpa"])
+def test_hippynn_stress_training_is_checked_at_startup(ML_config, master, message):
+    ml.validate_ground_state_training_config({"stress_key": "sigma", "cell_key": "cell"},
+                                             {**STRESS_MASTER, "label_units": {"sigma": "eV/Å^3"}})
+    with pytest.raises(ValueError, match=message):
+        ml.validate_ground_state_training_config(ML_config, master)
+
+
+def test_train_hipnn_model_takes_its_stress_settings_by_keyword_only():
+    """The stress settings came after positional ones such as hipnn_order; a positional call must keep its meaning."""
+    parameters = inspect.signature(ml.train_HIPNN_model).parameters
+    stress = [name for name in parameters if "stress" in name]
+    assert stress == ["stress_key", "stress_mae_loss_weight", "stress_rmse_loss_weight"]
+    assert all(parameters[name].kind is inspect.Parameter.KEYWORD_ONLY for name in stress)
+    assert list(parameters).index("hipnn_order") == 13
+
+
+def test_hippynn_stress_targets_are_full_tensors_of_right_handed_cells():
+    """HIPPYNN predicts a 3x3 stress, and divides by det(cell), so a left-handed cell would flip its sign."""
+    torch = pytest.importorskip("torch")
+    cells = torch.stack([torch.eye(3) * 5.0, torch.tensor([[5.0, 0, 0], [1.0, 6.0, 0], [0, 0, 7.0]])])
+    arrays = {"stress": torch.tensor([[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [-1.0, -2.0, -3.0, -4.0, -5.0, -6.0]]),
+              "cell": cells}
+    ml.full_stress_targets(arrays, "stress", "cell")
+    # ASE's Voigt order is xx, yy, zz, yz, xz, xy.
+    expected = np.array([[1.0, 6.0, 5.0], [6.0, 2.0, 4.0], [5.0, 4.0, 3.0]])
+    np.testing.assert_array_equal(arrays["stress"].numpy(), np.stack([expected, -expected]))
+    assert arrays["stress"].dtype == torch.float32
+    left = {"stress": torch.zeros(2, 6), "cell": cells[:, [1, 0, 2]]}
+    with pytest.raises(ValueError, match="2 of 2 frames have a left-handed or singular 'cell'"):
+        ml.full_stress_targets(left, "stress", "cell")
+    with pytest.raises(ValueError, match=r"stored as \(frames, 6\).*shape \(2, 3, 3\)"):
+        ml.full_stress_targets({"stress": torch.zeros(2, 3, 3), "cell": cells}, "stress", "cell")
+
+
+@pytest.fixture(scope="module", params=[False, True], ids=["short_range", "electrostatics"])
+def stress_member(tmp_path_factory, request):
+    """One tiny periodic water member trained on energies, forces and stress, built through each of the trainer's two
+    energy graphs: short range alone, and with predicted charges and their Coulomb energy."""
+    pytest.importorskip("hippynn")
+    import torch
+
+    from tests.helpers.hippynn import train_tiny_member
+
+    torch.manual_seed(11)
+    np.random.seed(11)
+    return train_tiny_member(tmp_path_factory.mktemp("stress"), cell=6.0, stress=True, epochs=2,
+                             electrostatics=request.param)
+
+
+def _dense_triclinic_water():
+    """A water in a skewed cell small enough that it interacts with its periodic images."""
+    atoms = WATER.copy()
+    atoms.set_cell([[3.2, 0.3, 0.0], [0.2, 3.0, 0.1], [0.0, 0.4, 3.3]])
+    atoms.pbc = True
+    atoms.positions += [1.1, 1.3, 1.5]
+    return atoms
+
+
+def _trained_energy_and_stress(member, dtype):
+    """A function of structures and a deformation giving the energies and Voigt stresses of ``member``'s trained graph,
+    the outputs training fits, for the structures as one batch, with positions and cell both multiplied by the
+    deformation. Given one structure, it gives one energy and one stress."""
+    import torch
+    from ase.stress import full_3x3_to_voigt_6_stress
+    from hippynn.graphs import GraphModule
+
+    from alframework.ml_interfaces.hippynn.compat import checkpoints
+
+    model = checkpoints().load_checkpoint(str(member / "experiment_structure.pt"),
+                                          str(member / "best_checkpoint.pt"), map_location="cpu")[
+        "training_modules"].model
+    [energy] = [node for node in model.nodes_to_compute if node.db_name == "energy"]
+    [stress] = [node for node in model.nodes_to_compute if node.db_name == "stress"]
+    graph = GraphModule(model.input_nodes, [energy, stress]).to(dtype)
+
+    def evaluate(structures, deformation=np.eye(3)):
+        batch = [structures] if isinstance(structures, Atoms) else structures
+        values = {"species": torch.as_tensor(np.stack([atoms.numbers for atoms in batch])),
+                  "coordinates": torch.as_tensor(np.stack([atoms.positions @ deformation for atoms in batch]),
+                                                 dtype=dtype),
+                  "cell": torch.as_tensor(np.stack([atoms.cell.array @ deformation for atoms in batch]), dtype=dtype)}
+        energies, stresses = graph(*(values[node.db_name] for node in model.input_nodes))
+        energies = energies.detach().numpy().reshape(-1)
+        stresses = full_3x3_to_voigt_6_stress(stresses.detach().numpy())
+        return (float(energies[0]), stresses[0]) if batch is not structures else (energies, stresses)
+
+    return evaluate
+
+
+@pytest.mark.science
+@pytest.mark.slow
+def test_a_hippynn_member_trained_on_stress_fits_the_strain_derivative_of_its_energy(stress_member):
+    """The stress output that training fits to the labels is (1/V) dE/dε of the member's own energy, with positions
+    and cell scaled together as ASE scales them, in ASE's Voigt order and sign."""
+    import torch
+    from ase.stress import full_3x3_to_voigt_6_stress
+
+    evaluate = _trained_energy_and_stress(stress_member, torch.float64)
+    atoms = _dense_triclinic_water()
+    predicted = evaluate(atoms)[1]
+    step, derivative = 1e-5, np.zeros((3, 3))
+    for i in range(3):
+        for j in range(3):
+            strain = np.zeros((3, 3))
+            strain[i, j] = step
+            plus, minus = (evaluate(atoms, np.eye(3) + sign * strain)[0] for sign in (1, -1))
+            derivative[i, j] = (plus - minus) / (2 * step) / atoms.cell.volume
+    expected = full_3x3_to_voigt_6_stress(0.5 * (derivative + derivative.T))
+    assert np.abs(expected).max() > 1e-5, "the images must interact for the stress to test anything"
+    np.testing.assert_allclose(predicted, expected, rtol=1e-6, atol=1e-10)
+    # Training batches frames of different cells; each frame's stress is its own, as when it is alone.
+    other = atoms.copy()
+    other.set_cell(atoms.cell.array @ [[1.07, 0.05, 0.0], [0.0, 1.04, 0.0], [0.03, 0.0, 0.97]], scale_atoms=True)
+    alone = np.stack([evaluate(atoms)[1], evaluate(other)[1]])
+    assert np.abs(alone[0] - alone[1]).max() > 1e-6
+    np.testing.assert_allclose(evaluate([atoms, other])[1], alone, rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.slow
+def test_alfs_hippynn_evaluators_load_a_member_trained_on_stress(stress_member):
+    """Stress training scales the inputs by a strain only training differentiates. The ASE calculator, the batched
+    evaluator and the NTK adapter each load the member and give the same energy and forces, and the ASE calculator's
+    stress is the trained stress output."""
+    import torch
+
+    from alframework.ml_interfaces.hippynn.ntk_basis import _adapter
+
+    atoms = _dense_triclinic_water()
+    atoms.calc = HIPNN_ASE_calculator(str(stress_member), device="cpu")
+    energy, forces, stress = atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress()
+    inputs = (torch.as_tensor(atoms.numbers), torch.as_tensor(atoms.positions, dtype=torch.float32),
+              torch.as_tensor(atoms.cell.array, dtype=torch.float32)[None], torch.ones(3, dtype=torch.bool),
+              [len(atoms)])
+    batched = ml.load_hippynn_batched_ensemble(str(stress_member.parent), device="cpu").evaluate(*inputs)
+    ntk = _adapter(ml._load_member(str(stress_member), "cpu"), {"keys": {"energy": "energy"}}, "cpu")
+    for name, (energies, member_forces) in {"batched": batched, "ntk": ntk.predict_batch(*inputs)[:2]}.items():
+        assert float(energies.reshape(-1)[0]) == pytest.approx(energy, abs=1e-5), name
+        np.testing.assert_allclose(np.asarray(member_forces).reshape(-1, 3), forces, atol=1e-5, err_msg=name)
+    assert np.abs(stress).max() > 1e-5
+    np.testing.assert_allclose(stress, _trained_energy_and_stress(stress_member, torch.float32)(atoms)[1], atol=1e-7)
 
 
 def test_trained_energy_key_refuses_a_model_it_cant_read():
@@ -278,6 +540,7 @@ def test_members_load_concurrently_without_changing_directory(tmp_path, monkeypa
     assert Path.cwd() == directory
 
 
+@pytest.mark.slow
 def test_concurrent_loading_matches_legacy_predictions(monkeypatch, trained_ensemble):
     import torch
     from alframework.ml_interfaces.hippynn.compat import checkpoints, node_from_name
@@ -320,7 +583,7 @@ def test_concurrent_loading_matches_legacy_predictions(monkeypatch, trained_ense
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         predictions = list(pool.map(predict, [0, 1, 1, 0]))
-    for index, (energy, forces) in zip([0, 1, 1, 0], predictions):
+    for index, (energy, forces) in zip([0, 1, 1, 0], predictions, strict=True):
         np.testing.assert_allclose(energy, expected[index][0], rtol=1e-5, atol=1e-5)
         np.testing.assert_allclose(forces, expected[index][1], rtol=1e-5, atol=1e-5)
     assert Path.cwd() == before
@@ -340,6 +603,11 @@ def readers():
     return ALFPyAniDirectoryDB, PyAniDirectoryDB
 
 
+def group_forces(index, size):
+    """Forces for group ``index`` of :func:`write_dataset`, different on every frame, atom and axis."""
+    return 0.01 * np.arange(2 * size * 3).reshape(2, size, 3) + index + 1.0
+
+
 def write_dataset(path, sizes=(3, 6), custom=False):
     coordinates, forces, species = ("xyz", "grad", "Z") if custom else ("coordinates", "forces", "species")
     with h5py.File(path, "w") as handle:
@@ -347,11 +615,11 @@ def write_dataset(path, sizes=(3, 6), custom=False):
             group = handle.create_group(f"group-{index}")
             group[species] = np.array(["H"] * size, dtype="S")
             group[coordinates] = np.arange(2 * size * 3, dtype=float).reshape(2, size, 3) + 100 * index
-            group[forces] = np.full((2, size, 3), index + 1.0)
+            group[forces] = group_forces(index, size)
             group["energy"] = [index + 1.0, index + 2.0]
             group["cell"] = np.repeat((np.eye(3) * 10)[None], 2, axis=0)
-            group["dipole"] = np.full((2, 3), 7.0)
-            group["quadrupole"] = np.full((2, 3, 3), 9.0)
+            group["dipole"] = np.array([[1.0, -2.0, 3.0], [4.0, -5.0, 6.0]]) + 10.0 * index
+            group["quadrupole"] = np.arange(18.0).reshape(2, 3, 3) + 100.0 * index
     return dict(coordinates_key=coordinates, atom_keys=(coordinates, forces), species_key=species)
 
 
@@ -371,16 +639,17 @@ def test_small_molecules_are_padded_correctly(tmp_path, sizes, readers):
     assert arrays["quadrupole"].shape == (2 * len(sizes), 3, 3)
     for index, size in enumerate(sizes):
         frames = slice(2 * index, 2 * index + 2)
-        np.testing.assert_array_equal(arrays["forces"][frames, :size], index + 1.0)
+        np.testing.assert_allclose(arrays["forces"][frames, :size], group_forces(index, size), rtol=1e-6)  # float32
         np.testing.assert_array_equal(arrays["forces"][frames, size:], 0.0)
         np.testing.assert_array_equal(arrays["species"][frames, :size], 1)
         np.testing.assert_array_equal(arrays["species"][frames, size:], 0)
         expected = np.arange(2 * size * 3).reshape(2, size, 3) + 100 * index
         np.testing.assert_array_equal(arrays["coordinates"][frames, :size], expected)
-    np.testing.assert_array_equal(arrays["dipole"], 7.0)
-    np.testing.assert_array_equal(arrays["quadrupole"], 9.0)
+        np.testing.assert_array_equal(arrays["dipole"][frames], np.array([[1.0, -2.0, 3.0], [4.0, -5.0, 6.0]]) + 10.0 * index)
+        np.testing.assert_array_equal(arrays["quadrupole"][frames], np.arange(18.0).reshape(2, 3, 3) + 100.0 * index)
 
 
+@pytest.mark.slow
 def test_custom_dataset_names_survive_restart(tmp_path, readers):
     ALFPyAniDirectoryDB, PyAniDirectoryDB = readers
     schema = write_dataset(tmp_path / "data.h5", custom=True)
@@ -421,6 +690,33 @@ def test_larger_molecules_match_upstream_hippynn_reader(tmp_path, readers):
     assert set(actual.arr_dict) == set(expected.arr_dict)
     for key, value in expected.arr_dict.items():
         np.testing.assert_array_equal(actual.arr_dict[key].numpy(), value.numpy())
+
+
+def test_alfs_hippynn_reader_refuses_a_stress_on_a_frame_that_isnt_periodic(tmp_path, readers):
+    """Shards from elsewhere may store a stress for a frame whose pbc marks it nonperiodic, inside a valid box."""
+    ALFPyAniDirectoryDB, _ = readers
+    schema = write_dataset(tmp_path / "data.h5", sizes=(3, 6))
+    with h5py.File(tmp_path / "data.h5", "a") as handle:
+        for name in ("group-0", "group-1"):
+            handle[name]["stress"] = np.full((2, 6), 1e-3)
+            handle[name]["pbc"] = np.ones((2, 3), dtype=bool)
+        handle["group-1"]["pbc"][1] = [True, True, False]
+    options = dict(inputs=None, targets=None, allow_unfound=True, quiet=True, seed=1, stress_key="stress", **schema)
+    with pytest.raises(ValueError, match=r"data.h5:group-1 frame 1 stores the stress 'stress' but has pbc "
+                                         r"\[True, True, False\]"):
+        ALFPyAniDirectoryDB(str(tmp_path), **options)
+    with h5py.File(tmp_path / "data.h5", "a") as handle:
+        handle["group-1"]["pbc"][1] = True
+    assert ALFPyAniDirectoryDB(str(tmp_path), **options).restarter.kwargs["stress_key"] == "stress"
+    with h5py.File(tmp_path / "data.h5", "a") as handle:
+        for group in handle.values():
+            group.move("cell", "lattice")
+    options["cell_key"] = "lattice"
+    assert ALFPyAniDirectoryDB(str(tmp_path), **options).restarter.kwargs["cell_key"] == "lattice"
+    with h5py.File(tmp_path / "data.h5", "a") as handle:
+        handle["group-0/stress"][1, 0] = np.nan
+    with pytest.raises(ValueError, match="group-0 frame 1 has nonfinite stress"):
+        ALFPyAniDirectoryDB(str(tmp_path), **options)
 
 
 def test_unknown_property_is_rejected_not_guessed(tmp_path, readers):
@@ -491,13 +787,15 @@ def two_state_ensemble(request, tmp_path_factory):
             model_dir=str(directory / f"model-{index:02d}"),
             h5_train_dir=str(data),
             properties_list=_properties(with_gap=True),
-            ML_config=config,
+            # Only the first member's plots are checked, and plotting is most of the training time.
+            ML_config=config if index == 0 else {**config, "exports": {"pdf": False, "png": False, "csv": False}},
         )
     return SimpleNamespace(
         directory=directory, data=data, member=directory / "model-00", coordinates=coordinates, config=config
     )
 
 
+@pytest.mark.slow
 def test_excited_state_plots_keep_their_epoch_and_split_directories(two_state_ensemble):
     plots = two_state_ensemble.member / "plots"
     written = sorted(path.relative_to(plots) for path in plots.rglob("E0.pdf"))
@@ -539,6 +837,7 @@ def _load_evaluator(ensemble, properties=None):
     return ml.load_hippynn_excited_state_ensemble(ensemble.directory, "cpu", properties or _properties(with_gap=True))
 
 
+@pytest.mark.slow
 def test_training_records_what_it_did(two_state_ensemble):
     member = two_state_ensemble.member
     summary = json.loads((member / "training_summary.json").read_text())
@@ -556,6 +855,7 @@ def test_training_records_what_it_did(two_state_ensemble):
     assert sorted(i for split in manifest["splits"].values() for i in split) == list(range(11))
 
 
+@pytest.mark.slow
 def test_training_summary_keeps_its_full_record(two_state_ensemble):
     summary = json.loads((two_state_ensemble.member / "training_summary.json").read_text())
     assert len(summary["data"]["frames"]) == 12 and summary["data"]["files"]
@@ -563,6 +863,7 @@ def test_training_summary_keeps_its_full_record(two_state_ensemble):
     assert {"seed", "device", "state_table", "gap_table", "metric", "split_counts"} <= set(summary)
 
 
+@pytest.mark.slow
 def test_training_writes_a_small_composition_file(two_state_ensemble):
     written = json.loads((two_state_ensemble.member / "member_composition.json").read_text())
     assert written == {"atomic_numbers": [8, 1, 1]}
@@ -574,21 +875,28 @@ def _copied_ensemble(ensemble, tmp_path):
     return SimpleNamespace(directory=copy)
 
 
+@pytest.mark.slow
 def test_evaluator_does_not_need_the_training_summary(two_state_ensemble, tmp_path):
     """Each sampler task loads every member, and a summary can reach hundreds of MB."""
     copy = _copied_ensemble(two_state_ensemble, tmp_path)
-    for summary in copy.directory.glob("model-*/training_summary.json"):
+    summaries = list(copy.directory.glob("model-*/training_summary.json"))
+    assert len(summaries) == 2
+    for summary in summaries:
         summary.unlink()
     assert _load_evaluator(copy).n_models == 2
 
 
+@pytest.mark.slow
 def test_evaluator_loads_models_trained_before_the_composition_file(two_state_ensemble, tmp_path):
     copy = _copied_ensemble(two_state_ensemble, tmp_path)
-    for composition in copy.directory.glob("model-*/member_composition.json"):
+    compositions = list(copy.directory.glob("model-*/member_composition.json"))
+    assert len(compositions) == 2
+    for composition in compositions:
         composition.unlink()
     assert _load_evaluator(copy).n_models == 2
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("file_name", ["member_composition.json", "training_summary.json"], ids=["small_file", "summary"])
 def test_evaluator_rejects_members_with_different_compositions(two_state_ensemble, tmp_path, file_name):
     copy = _copied_ensemble(two_state_ensemble, tmp_path)
@@ -605,6 +913,7 @@ def test_evaluator_rejects_members_with_different_compositions(two_state_ensembl
         _load_evaluator(copy)
 
 
+@pytest.mark.slow
 def test_checkpoint_restores_the_training_database(two_state_ensemble):
     manifest = json.loads((two_state_ensemble.member / "training_input_manifest.json").read_text())
     database = _reload_checkpoint(two_state_ensemble)["database"]
@@ -612,6 +921,7 @@ def test_checkpoint_restores_the_training_database(two_state_ensemble):
     assert {key: values["indices"].tolist() for key, values in database.splits.items()} == manifest["splits"]
 
 
+@pytest.mark.slow
 def test_predicted_gap_is_the_state_difference(two_state_ensemble):
     import torch
 
@@ -621,6 +931,8 @@ def test_predicted_gap_is_the_state_difference(two_state_ensemble):
     torch.testing.assert_close(gap, e1 - e0)
 
 
+@pytest.mark.science
+@pytest.mark.slow
 def test_model_forces_match_numerical_derivative(two_state_ensemble):
     import torch
 
@@ -637,6 +949,7 @@ def test_model_forces_match_numerical_derivative(two_state_ensemble):
     assert abs(-(shifted[0] - shifted[1]).item() / (2 * step) - force) < 1e-3
 
 
+@pytest.mark.slow
 def test_training_refuses_to_overwrite_a_member(two_state_ensemble):
     with pytest.raises(FileExistsError):
         ml.train_single_excited_state_model(
@@ -648,6 +961,8 @@ def test_training_refuses_to_overwrite_a_member(two_state_ensemble):
         )
 
 
+@pytest.mark.science
+@pytest.mark.slow
 def test_evaluator_gives_same_answer_batched(two_state_ensemble):
     evaluator = _load_evaluator(two_state_ensemble)
     atoms = _molecule_from(two_state_ensemble)
@@ -664,6 +979,7 @@ def test_evaluator_gives_same_answer_batched(two_state_ensemble):
         np.testing.assert_allclose(single["state_forces"][0], packed["state_forces"][index], rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.slow
 def test_evaluator_undoes_atom_reordering(two_state_ensemble):
     evaluator = _load_evaluator(two_state_ensemble)
     atoms = _molecule_from(two_state_ensemble)
@@ -676,6 +992,7 @@ def test_evaluator_undoes_atom_reordering(two_state_ensemble):
     )
 
 
+@pytest.mark.slow
 def test_evaluator_applies_property_scales(two_state_ensemble):
     atoms = _molecule_from(two_state_ensemble)
     reference = _load_evaluator(two_state_ensemble).predict_states([atoms])
@@ -685,6 +1002,8 @@ def test_evaluator_applies_property_scales(two_state_ensemble):
     np.testing.assert_allclose(scaled["state_forces"][0] * 2, reference["state_forces"][0], rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.science
+@pytest.mark.slow
 def test_evaluator_forces_match_numerical_derivative(two_state_ensemble):
     import torch
 
@@ -715,6 +1034,7 @@ def _duplicate_atom_ids(atoms):
     atoms.arrays["topology_atom_ids"][:] = 0
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "corrupt, reason",
     [
@@ -790,6 +1110,7 @@ def _fake_excited_member(params):
     return ml._excited_state_member_complete(_read_training_shards_in_member(params))
 
 
+@pytest.mark.slow
 def test_isolated_members_can_read_shards_in_parallel_and_report_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(ml, '_excited_state_member_child', _fake_excited_member)
     _write_group(tmp_path / 'seed.h5', 'HO')
@@ -871,7 +1192,12 @@ def test_h5_loader_reads_two_states(tmp_path):
     assert arrays["species"].shape == (4, 2)
     assert arrays["species"].dtype == np.int64
     assert arrays["E0"].dtype == np.float32
-    assert arrays["F1"].shape == (4, 2, 3)
+    forces = 0.01 * np.arange(24.0).reshape(4, 2, 3)
+    np.testing.assert_allclose(arrays["E0"], np.linspace(-2.0, -1.0, 4), rtol=1e-6)  # float32
+    np.testing.assert_allclose(arrays["E1"], np.linspace(-1.5, -0.5, 4), rtol=1e-6)
+    np.testing.assert_allclose(arrays["F0"], forces, rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(arrays["F1"], 1.0 + forces, rtol=1e-6)
+    np.testing.assert_allclose(arrays["coordinates"], np.arange(24.0).reshape(4, 2, 3))
     assert summary["n_structures"] == 4
     assert summary["n_atoms"] == 2
     assert summary["atomic_numbers"] == [1, 8]
@@ -1025,6 +1351,7 @@ def test_too_few_structures_after_filtering_is_rejected(count):
         ({"exports": {"csv": True}}, "CSV"),
         ({"remove_high_energy_cut": -1.0}, "remove_high_energy_cut"),
         ({"remove_high_forces_std": np.inf}, "remove_high_forces_std"),
+        ({"stress_key": "stress"}, "stress_key is 'stress'.*no stress"),
     ],
     ids=[
         "periodic_cell",
@@ -1036,14 +1363,18 @@ def test_too_few_structures_after_filtering_is_rejected(count):
         "csv_export",
         "negative_energy_cut",
         "infinite_force_std",
+        "stress",
     ],
 )
-def test_unsupported_training_settings_are_rejected(override, message):
+@pytest.mark.parametrize("task", ["train_excited_state_HIPPYNN_ensemble_task",
+                                  "train_excited_state_HIPPYNN_ensemble_multinode_task"])
+def test_unsupported_training_settings_are_rejected(override, message, task):
+    """Each excited-state training task refuses these at startup, as --check_config runs it."""
+    from alframework.tools.capabilities import validate_task_config
+
+    validate_task_config(getattr(ml, task), _config(), {"properties_list": _properties()})
     with pytest.raises((ValueError, TypeError), match=message):
-        ml.validate_excited_state_training_config(
-            _config(**override),
-            _properties(),
-        )
+        validate_task_config(getattr(ml, task), _config(**override), {"properties_list": _properties()})
 
 
 def test_training_properties_must_be_well_formed():
@@ -1591,6 +1922,7 @@ def test_separate_test_set_matches_the_training_arrays_and_leaves_them_alone(tmp
     assert len(train["energy"]) + len(database.splits["valid"]["energy"]) == 4
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("periodic", [False, True], ids=["internal-test-molecules", "external-test-periodic"])
 def test_ground_state_ntk_uses_exact_training_rows_and_scores_at_checks(tmp_path, monkeypatch, periodic):
     torch = pytest.importorskip("torch")
@@ -1644,7 +1976,7 @@ def test_ground_state_ntk_uses_exact_training_rows_and_scores_at_checks(tmp_path
     ml.train_HIPNN_model(str(member), str(data), energy_key="energy", coordinates_key="coordinates",
                          species_key="species", force_key="forces", cell_key="cell" if periodic else None,
                          network_params=dict(TINY_NETWORK), device_string="cpu", valid_size=0.25, test_size=0.25,
-                         controller_options=dict(batch_size=4, eval_batch_size=4, max_epochs=2,
+                         controller_options=dict(batch_size=4, eval_batch_size=4, max_epochs=1,
                                                  termination_patience=10, fraction_train_eval=1.0),
                          plot_every=1000, h5_test_dir=None if heldout is None else str(heldout),
                          record_ntk_training_split=True)
@@ -1665,7 +1997,7 @@ def test_ground_state_ntk_uses_exact_training_rows_and_scores_at_checks(tmp_path
     split = observed["train"]
     training = [Atoms(numbers=numbers[numbers > 0], positions=positions[numbers > 0],
                       cell=split["cell"][i] if periodic else None, pbc=periodic)
-                for i, (numbers, positions) in enumerate(zip(split["species"], split["coordinates"]))]
+                for i, (numbers, positions) in enumerate(zip(split["species"], split["coordinates"], strict=True))]
     assert {len(atoms) for atoms in training} == {2, 3}
     assert prepared.training_structure_count == len(training)
     assert len(observed["valid"]["indices"]) and len(observed["test"]["indices"])
@@ -1713,7 +2045,7 @@ def test_ground_state_ntk_uses_exact_training_rows_and_scores_at_checks(tmp_path
     assert not requests
     state = engine.state
     tensors = (state.atomic_numbers, state.positions, state.cell.transpose(-1, -2), state.pbc, [2, 3])
-    for actual, baseline in zip(projected.evaluate(*tensors), reference.evaluate(*tensors)):
+    for actual, baseline in zip(projected.evaluate(*tensors), reference.evaluate(*tensors), strict=True):
         torch.testing.assert_close(actual, baseline[:1])
     if periodic:
         assert projected.inference.pairs.builds == 1
@@ -1788,6 +2120,7 @@ def test_ground_state_ntk_uses_exact_training_rows_and_scores_at_checks(tmp_path
         weights_path.write_bytes(original_weights)
 
 
+@pytest.mark.slow
 def test_excited_state_ntk_predicts_like_the_ensemble_and_caches_its_basis(two_state_ensemble, monkeypatch):
     import torch
     from alframework.ml_interfaces.hippynn.ntk import (NTK_BASIS_FILE, load_hippynn_excited_state_ntk,
@@ -1800,7 +2133,7 @@ def test_excited_state_ntk_predicts_like_the_ensemble_and_caches_its_basis(two_s
     split = _reload_checkpoint(two_state_ensemble)["database"].splits["train"]
     assert split["indices"].tolist() == indices
     training = [Atoms(numbers=numbers.numpy(), positions=positions.numpy())
-                for numbers, positions in zip(split["species"], split["coordinates"])]
+                for numbers, positions in zip(split["species"], split["coordinates"], strict=True)]
 
     def unexpected_shard_read(*args, **kwargs):
         pytest.fail("A matching NTK basis should load without rereading the training shards")
@@ -1836,6 +2169,7 @@ def test_excited_state_ntk_predicts_like_the_ensemble_and_caches_its_basis(two_s
     assert NTK_BASIS_FILE == "ntk_basis.npz"
 
 
+@pytest.mark.slow
 def test_excited_state_ntk_refits_on_split_or_fit_changes(two_state_ensemble, tmp_path):
     from alframework.ml_interfaces.hippynn.ntk import (NTK_BASIS_FILE, excited_state_ntk_adapter,
                                                       load_hippynn_excited_state_ntk_estimator)
@@ -1874,9 +2208,11 @@ def test_excited_state_ntk_refits_on_split_or_fit_changes(two_state_ensemble, tm
         load_hippynn_excited_state_ntk_estimator(copy.directory, properties, shards=[relocated], sketch_dim=8)
 
 
+@pytest.mark.slow
 def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, tmp_path):
+    # Only the split matters here: one epoch, no plots.
     config = dict(two_state_ensemble.config, split={"method": "gap_stratified", "bins": 2, "pairs": [[0, 1]]},
-                  valid_size=0.2, test_size=0.2)
+                  valid_size=0.2, test_size=0.2, max_epochs=1, exports={"pdf": False, "png": False, "csv": False})
     member = tmp_path / "model-00"
     ml.train_single_excited_state_model(model_id=0, model_dir=str(member), h5_train_dir=str(two_state_ensemble.data),
                                         properties_list=_properties(with_gap=True), ML_config=config)
@@ -1914,6 +2250,8 @@ def test_the_training_screen_without_a_cell_keeps_what_hippynn_kept():
         np.testing.assert_array_equal((ours > soft_min).numpy(), (theirs > soft_min).numpy())
 
 
+@pytest.mark.science
+@pytest.mark.slow
 def test_a_periodic_electrostatic_model_is_unchanged_by_moving_an_atom_a_lattice_vector(tmp_path):
     """The Coulomb term's pairs include periodic images, as the short-range network's do: the same structure, one
     atom moved by a lattice vector, gives the same energy and forces from the trained graph."""
@@ -1968,14 +2306,61 @@ def test_an_external_test_set_that_shares_training_data_is_refused(tmp_path, lay
         ml.validate_ground_state_training_config({"h5_test_dir": str(test)}, {"h5_dir": str(train)})
 
 
+def test_hippynn_ground_state_training_refuses_a_missing_external_test_set_at_startup(tmp_path):
+    """As HIPPYNN fine-tuning does, rather than when the first member reads it."""
+    with pytest.raises(ValueError, match="h5_test_dir not found: .*benchmark"):
+        ml.validate_ground_state_training_config({"h5_test_dir": str(tmp_path / "benchmark")},
+                                                 {"h5_dir": str(tmp_path / "h5")})
+
+
 def test_a_separate_external_test_set_passes(tmp_path):
     from alframework.tools.label_hdf5 import check_external_test_set
 
-    train = _shard_directory(tmp_path / "h5", "data-0000.h5")
-    test = _shard_directory(tmp_path / "benchmark", "data-0000.h5")
+    train, test = tmp_path / "h5", tmp_path / "benchmark"
+    _labeled_shard(train / "data-0000.h5", ["train-0"])
+    _labeled_shard(test / "data-0000.h5", ["test-0"], offset=1.0)
     check_external_test_set(train, test)
     check_external_test_set([str(train / "data-0000.h5")], test)
     ml.validate_ground_state_training_config({"h5_test_dir": str(test)}, {"h5_dir": str(train)})
+
+
+def _labeled_shard(path, ids, offset=0.0):
+    from alframework.tools import data_shards
+    from alframework.tools.molecules import MoleculesObject
+
+    molecules = []
+    for index, frame_id in enumerate(ids):
+        atoms = WATER.copy()
+        atoms.positions += offset + 0.01 * index
+        molecule = MoleculesObject(atoms, frame_id)
+        molecule.store_results({"energy": -1.0, "forces": np.zeros((3, 3))})
+        molecule.set_converged_flag(True)
+        molecules.append(molecule)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data_shards.store_current_data(str(path), molecules, {"energy": ["energy", "system", 1.0],
+                                                          "forces": ["forces", "atomic", 1.0]})
+
+
+def test_an_external_test_set_holding_a_copy_of_a_training_shard_is_refused(tmp_path):
+    """A copy is another file, so only its frames show it holds training data."""
+    from alframework.tools.label_hdf5 import check_external_test_set
+
+    _labeled_shard(tmp_path / "h5" / "data-0000.h5", ["mol-0000-0000000001", "mol-0000-0000000002"])
+    (tmp_path / "test").mkdir()
+    shutil.copy(tmp_path / "h5" / "data-0000.h5", tmp_path / "test" / "benchmark.h5")
+    with pytest.raises(ValueError, match="holds training frames, such as mol-0000-0000000001"):
+        check_external_test_set(tmp_path / "h5", tmp_path / "test")
+    with pytest.raises(ValueError, match="holds training frames"):
+        check_external_test_set([str(tmp_path / "h5" / "data-0000.h5")], tmp_path / "test")
+
+
+def test_an_external_test_set_from_another_run_may_reuse_frame_ids(tmp_path):
+    """Runs name frames the same way, so an ID alone doesn't make a test frame a training frame."""
+    from alframework.tools.label_hdf5 import check_external_test_set
+
+    _labeled_shard(tmp_path / "h5" / "data-0000.h5", ["mol-0000-0000000001"])
+    _labeled_shard(tmp_path / "test" / "data-0000.h5", ["mol-0000-0000000001"], offset=0.5)
+    check_external_test_set(tmp_path / "h5", tmp_path / "test")
 
 
 def test_training_refuses_a_test_set_holding_its_shards_before_reading_it(tmp_path):

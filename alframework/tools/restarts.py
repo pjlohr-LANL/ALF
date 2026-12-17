@@ -12,6 +12,7 @@ from pathlib import Path
 
 import h5py
 
+from alframework.tools.config import integer
 from alframework.tools.files import write_bytes_atomic, write_json_atomic
 from alframework.tools.label_hdf5 import split_group_by, validate_label_parts
 from alframework.tools.label_validation import reject_label
@@ -50,11 +51,10 @@ def label_h5_options(master_config):
     if compression not in ('gzip', 'lzf', None):
         raise ValueError("label_h5_layout compression must be 'gzip', 'lzf' or null.")
     level = layout.get('level', 6)
-    if compression == 'gzip' and (isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= 9):
-        raise ValueError('label_h5_layout level must be an integer from 0 to 9 for gzip.')
-    chunk = layout.get('frame_chunk')
-    if chunk is not None and (isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 1):
-        raise ValueError('label_h5_layout frame_chunk must be a positive integer.')
+    if compression == 'gzip':
+        integer(level, 'label_h5_layout level (for gzip)', 0, 9)
+    if layout.get('frame_chunk') is not None:
+        integer(layout['frame_chunk'], 'label_h5_layout frame_chunk', minimum=1)
     if not isinstance(layout.get('shuffle', False), bool):
         raise ValueError('label_h5_layout shuffle must be true or false.')
     if 'group_by' in layout:
@@ -72,9 +72,7 @@ def check_label_grouping_for_ml(h5_options, ml_task):
 
 def label_storage_batch_size(master_config):
     size = master_config.get('label_storage_batch_size')
-    if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 1):
-        raise ValueError('label_storage_batch_size must be a positive integer.')
-    return size
+    return None if size is None else integer(size, 'label_storage_batch_size', minimum=1)
 
 
 def open_held_labels(master_config, current_h5_id):
@@ -305,6 +303,9 @@ def reconcile_status(status, master_config, held):
         frames = held.recover_snapshot(shard)
         status['lifetime_stored_labels'] = status.get('lifetime_stored_labels', 0) + frames
         status['current_h5_id'] += 1
+        from alframework.tools.retraining import MULTI_FRAME, SAMPLED_WITHOUT_LABEL
+        status[SAMPLED_WITHOUT_LABEL] = 0
+        status.pop(MULTI_FRAME, None)
         changes.append(f'{os.path.basename(shard)} was stored before the crash ({frames} labels); continuing after it')
     first_training = status['current_training_id']
     while os.path.exists(master_config['model_path'].format(status['current_training_id'])):

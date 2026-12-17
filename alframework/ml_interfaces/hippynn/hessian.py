@@ -29,12 +29,16 @@ def hessian_training(settings):
     """
     merged = {**DEFAULTS, **{key: settings[key] for key in DEFAULTS if settings.get(key) is not None}}
     full, product, probe = merged['hessian_key'], merged['hvp_key'], merged['hvp_probe_key']
-    if not (full or product or probe):
+    if full is None and product is None and probe is None:
         return None
-    if full and (product or probe):
+    if full is not None and (product is not None or probe is not None):
         raise ValueError('Train on one Hessian form: hessian_key, or hvp_key with hvp_probe_key.')
-    if not full and not (product and probe):
+    if full is None and (product is None or probe is None):
         raise ValueError('Projected Hessian training needs both hvp_key and hvp_probe_key.')
+    if any(not isinstance(key, str) or not key.strip() for key in (full, product, probe) if key is not None):
+        raise ValueError('Hessian dataset names must be nonempty strings.')
+    if product and product == probe:
+        raise ValueError('hvp_key and hvp_probe_key must name distinct datasets.')
     if not settings.get('force_key'):
         raise ValueError('Hessian training needs force_key: its products are derivatives of the model forces.')
     count = merged['hessian_random_probes']
@@ -55,21 +59,95 @@ def target_keys(training):
     return (training['hessian_key'],) if training['form'] == 'full' else (training['hvp_key'], training['hvp_probe_key'])
 
 
-def stored_probe_count(files, dataset):
-    """k, the probes per frame in ``dataset`` (``[frames, atoms, k, 3]``), which must be the same everywhere."""
-    import h5py
+def _check_roles(training, properties, source):
+    """Products and probes have identical shapes, so compare their declared roles."""
+    if properties is None:
+        return
+    for role, key in (('hessian', 'hessian_key'), ('hvp', 'hvp_key'), ('hvp_probes', 'hvp_probe_key')):
+        dataset = training[key]
+        if dataset is not None and (role not in properties or properties[role][0] != dataset):
+            raise ValueError(f"{source}: {key} = {dataset!r} must name the dataset stored for "
+                             f"properties_list[{role!r}], got {properties.get(role)!r}.")
 
+
+def _units(training):
+    from alframework.tools.label_hdf5 import EV_PER_ANGSTROM
+    allowed = {unit + power for unit in EV_PER_ANGSTROM for power in ('^2', '2', '**2', '²')}
+    rules = {training['hessian_key'] or training['hvp_key']: (allowed, 'eV/Å²')}
+    if training['hvp_probe_key']:
+        rules[training['hvp_probe_key']] = ({'1', 'dimensionless', 'unitless'}, 'dimensionless')
+    return rules
+
+
+def validate_targets(settings, master, test_dir=None):
+    """Check the configured columns, units and any available data before launching a training round."""
+    from alframework.tools.label_hdf5 import discover_label_shards
+    training = hessian_training(settings)
+    if training is None:
+        return None, None
+    master = master or {}
+    _check_roles(training, master.get('properties_list'), 'master configuration')
+    for key, (allowed, unit) in _units(training).items():
+        declared = (master.get('label_units') or {}).get(key)
+        if declared is not None and str(declared).lower().replace(' ', '') not in allowed:
+            raise ValueError(f'label_units[{key!r}] is {declared!r}, expected {unit}.')
+    files = discover_label_shards(master['h5_dir']) if master.get('h5_dir') else []
+    return training, check_shards(training, files, test_dir, settings.get('coordinates_key', 'coordinates'))
+
+
+def check_shards(training, files, test_dir=None, coordinates_key='coordinates'):
+    """Validate Hessian datasets in training and test shards and return their common projected probe count."""
+    import json
+    import h5py
+    from alframework.tools.h5_parallel import _structure_groups
+    from alframework.tools.label_hdf5 import PROPERTY_SCHEMA, discover_label_shards, validate_training_units
+
+    if training is None:
+        return None
+    files = list(files) + (discover_label_shards(test_dir) if test_dir else [])
+    validate_training_units(files, target_keys(training), _units(training))
     counts = set()
     for file in files:
         with h5py.File(file, 'r') as handle:
-            def visit(_, item):
-                if isinstance(item, h5py.Dataset) and item.name.rsplit('/', 1)[-1] == dataset and item.ndim == 4:
-                    counts.add(int(item.shape[2]))
-            handle.visititems(visit)
-    if len(counts) != 1:
-        raise ValueError(f'The shards hold {dataset!r} with {sorted(counts) or "no"} probe counts; Hessian training '
-                         'needs one.')
-    return counts.pop()
+            if PROPERTY_SCHEMA in handle.attrs:
+                _check_roles(training, json.loads(handle.attrs[PROPERTY_SCHEMA]), file)
+            for _, group in _structure_groups(handle, group_keys={coordinates_key}):
+                frames, atoms, _ = group[coordinates_key].shape
+                for key in target_keys(training):
+                    if key not in group:
+                        raise ValueError(f'{file}:{group.name} is missing Hessian dataset {key!r}.')
+                    shape = group[key].shape
+                    if training['form'] == 'full':
+                        if shape != (frames, atoms, 3, atoms, 3):
+                            raise ValueError(f'{file}:{group.name}/{key} has invalid Hessian shape {shape}.')
+                    else:
+                        if len(shape) != 4 or shape[:2] != (frames, atoms) or shape[2] < 1 or shape[3] != 3:
+                            raise ValueError(f'{file}:{group.name}/{key} has invalid projected shape {shape}.')
+                        counts.add(shape[2])
+    if len(counts) > 1:
+        raise ValueError(f'Hessian products and probes need one probe count across all shards, got {sorted(counts)}.')
+    return next(iter(counts), None)
+
+
+def check_checkpoint(modules, training, count):
+    """An existing HVP loss fixes the input columns and number of directions in the saved graph."""
+    if 'HVPMAE' not in modules.evaluator.loss_names:
+        return
+    if training is None:
+        raise ValueError('This checkpoint has a Hessian loss. Supply its hessian_key or hvp_key and hvp_probe_key.')
+    from hippynn.graphs import get_subgraph
+    hvp_node = compat.hessian_nodes()[0]
+    actual = sum(isinstance(node, hvp_node) for node in get_subgraph(modules.model.nodes_to_compute))
+    info = modules.evaluator.db_info
+    if training['form'] == 'full':
+        matches = training['hessian_key'] in info['inputs'] and training['hessian_random_probes'] == actual
+    else:
+        matches = (count is None or count == actual) and all(
+            column(training['hvp_probe_key'], i) in info['inputs'] and column(training['hvp_key'], i) in info['targets']
+            for i in range(actual))
+    if not actual or not matches:
+        raise ValueError(f"Checkpoint Hessian loss uses {actual} probes, inputs {info['inputs']} and targets "
+                         f"{info['targets']}. Match its form, keys and probe count or use a source without that loss.")
 
 
 def column(key, index):
@@ -84,10 +162,14 @@ def prepare_arrays(arrays, training, count):
     if training['form'] == 'full':
         key = training['hessian_key']
         hessian = arrays[key]
+        if hessian.ndim != 5 or hessian.shape[2:] != (3, hessian.shape[1], 3):
+            raise ValueError(f'Invalid full Hessian shape {hessian.shape}.')
         arrays[key] = hessian.reshape(len(hessian), 3 * hessian.shape[1], 3 * hessian.shape[1])
         return
     for key in (training['hvp_key'], training['hvp_probe_key']):
         values = arrays.pop(key)
+        if values.ndim != 4 or values.shape[-1] != 3:
+            raise ValueError(f'Invalid projected Hessian shape {values.shape} for {key!r}.')
         if values.shape[2] != count:
             raise ValueError(f'{key!r} holds {values.shape[2]} probes per frame, not {count}.')
         for index in range(count):
@@ -134,6 +216,7 @@ def with_hessian_losses(training_modules, training, count, force_key):
 
     evaluator = training_modules.evaluator
     if 'HVPMAE' in evaluator.loss_names:
+        check_checkpoint(training_modules, training, count)
         return training_modules, evaluator.db_info
     model = training_modules.model
     forces = [node for node in model.nodes_to_compute if getattr(node, 'db_name', None) == force_key]

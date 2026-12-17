@@ -100,6 +100,39 @@ def test_labels_from_hessian_stores_the_matrix_or_its_exact_products():
     assert not np.allclose(other["hvp_probes"], projected["hvp_probes"])
 
 
+@pytest.mark.parametrize("bad", [np.zeros((2, 2, 3, 3)), np.zeros(36), np.full((6, 6), np.nan)])
+def test_hessian_shape_is_checked_before_reshaping(bad):
+    with pytest.raises(ValueError, match="finite Hessian"):
+        hessian_labels.labels_from_hessian(bad, FULL, {}, "mol-1")
+
+
+def test_teacher_requires_one_valid_hessian_per_structure():
+    from types import SimpleNamespace
+    from alframework.qm_interfaces.teacher_interface import _add_hessians
+    for returned in ([], [np.eye(6)], [np.eye(9), np.eye(9)]):
+        molecule = labeled({})
+        _add_hessians(SimpleNamespace(hessians=lambda atoms: returned), [molecule], FULL, {})
+        assert not molecule.check_convergence()
+        assert "Hessian" in molecule.get_metadata()["qm_error"]
+
+
+def test_teacher_and_pyscf_keep_provenance_with_probes(tmp_path):
+    from alframework.qm_interfaces import teacher_interface as teacher, pyscf
+    checkpoint = tmp_path / "weights"
+    checkpoint.write_bytes(b"test")
+    config = {"teacher": {"checkpoint": str(checkpoint), "loader": teacher.load_mace_teacher.__module__ +
+                          ".load_mace_teacher"}, "hessian_probes": PROBES}
+    record, _ = teacher.teacher_label_settings(config)
+    assert record["teacher"]["checkpoint_sha256"] and record["hessian_probes"] == PROBES
+    with pytest.raises(ValueError, match="finite_difference"):
+        teacher.validate_teacher_config(config, {"properties_list": PROJECTED})
+    record, _ = pyscf.pyscf_label_settings({"backend": "cpu", "energy_offset_eV": 2, "hessian_probes": PROBES})
+    assert record["pyscf_method"] and record["energy_offset_eV"] == 2 and record["hessian_probes"] == PROBES
+    with pytest.raises(ValueError, match="stress requires periodic"):
+        pyscf.validate_pyscf_properties(dict(E0=GROUND["energy"], F0=GROUND["forces"], hessian=FULL["hessian"],
+                                             stress=["stress", "system", 1.0]), nroots=0)
+
+
 def test_probe_settings_are_required_for_products_and_refused_otherwise():
     assert hessian_labels.probe_settings({"hessian_probes": {"count": 4}}, PROJECTED) == {"count": 4, "seed": 0}
     with pytest.raises(ValueError, match="need QM_config.hessian_probes"):
@@ -122,7 +155,7 @@ def test_teacher_hessians_come_from_an_ase_calculator_that_has_them():
     np.testing.assert_allclose(molecule.get_results()["hessian"], symmetric(3))
     plain = labeled({})
     _add_hessians(AseTeacher(object(), "stand-in"), [plain], FULL, {})
-    assert not plain.check_convergence() and "finite_difference" in plain.get_metadata()["labeling_error"]
+    assert not plain.check_convergence() and "finite_difference" in plain.get_metadata()["qm_error"]
 
 
 # --- Finite differences -------------------------------------------------------------------------------------
@@ -160,6 +193,43 @@ def test_finite_differences_along_probes_give_exact_products():
     np.testing.assert_allclose(results["hvp"], expected, atol=1e-9)
     assert quadratic_labeler.batch_task.sizes == [1 + 2 * 3]
     np.testing.assert_allclose(results["forces"], 0.0, atol=1e-12)
+
+
+def test_finite_differences_accept_a_batch_task_without_properties_list(monkeypatch):
+    from alframework.qm_interfaces import pyseqm_interface
+    from alframework.qm_interfaces.finite_difference_hessian import finite_difference_label_settings
+
+    def batch(molecule_objects, QM_config):
+        assert QM_config == {"method": "test"}
+        return quadratic_labeler.batch_task(molecule_objects, QM_config, GROUND)
+
+    monkeypatch.setattr(pyseqm_interface, "pyseqm_task", batch)
+    config = dict(fd_config("batch_task"), inner_task="alframework.qm_interfaces.pyseqm_interface.pyseqm_task",
+                  method="test")
+    validate_finite_difference_config(config, {"properties_list": FULL})
+    record, _ = finite_difference_label_settings(config)
+    assert record["finite_difference_inner_task"] == config["inner_task"]
+    result = label_with_finite_differences(MoleculesObject(WATER.copy(), "mol-test"), config, FULL)
+    assert result.check_convergence(), result.get_metadata()
+    np.testing.assert_allclose(result.get_results()["hessian"].reshape(9, 9), quadratic_labeler.stiffness(3))
+
+
+def test_finite_differences_reject_short_batches_and_expose_the_original_exception():
+    from alframework.qm_interfaces.finite_difference_hessian import _call
+    from parsl.app.errors import wrap_error
+
+    def batch(molecule_objects):
+        return []
+
+    with pytest.raises(ValueError, match="0 results"):
+        _call(batch, [object()], {}, {}, {})
+
+    @wrap_error
+    def fails(molecule_objects):
+        raise ValueError("bad force calculation")
+
+    with pytest.raises(ValueError, match="bad force calculation"):
+        _call(fails, [object()], {}, {}, {})
 
 
 def test_a_failed_displacement_fails_the_label_and_names_it():

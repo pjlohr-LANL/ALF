@@ -13,6 +13,7 @@ from alframework.ml_interfaces.ntk.adapter import gaussian_probes
 from alframework.ml_interfaces.ntk.posterior import Posterior
 from alframework.ml_interfaces.ntk.rows import RowRequest, compute_rows
 from alframework.ml_interfaces.ntk.sketch import Sketch
+from alframework.tools.config import finite_float, integer
 from alframework.tools.excited_state_schema import gap_key_for_pair
 
 BASIS_VERSION = 2
@@ -24,21 +25,6 @@ def read_basis_metadata(path):
     """The provenance recorded in a saved NTK basis, for example its precision."""
     with np.load(path, allow_pickle=False) as saved:
         return json.loads(saved["metadata"].item())
-
-
-def _positive(name, value):
-    if value is None:
-        return None
-    value = float(value)
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be finite and positive.")
-    return value
-
-
-def _count(name, value):
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a nonnegative integer.")
-    return value
 
 
 def _gap_pairs(pairs, n_states):
@@ -79,17 +65,17 @@ class NTKEstimator:
                  ridge_factor=1e-3, engine="auto", probe_seed=0, sketch_store=None, fit_provenance=None,
                  direction_batch=None):
         self.adapter = adapter
-        if direction_batch is not None and (type(direction_batch) is not int or direction_batch < 1):
-            raise ValueError("direction_batch must be a positive integer or None.")
         # Forward-mode rows push this many sketch directions at once; fewer lowers peak memory, not the result.
-        self.direction_batch = direction_batch
+        self.direction_batch = (None if direction_batch is None
+                                else integer(direction_batch, "direction_batch", minimum=1))
         self._fit_provenance = deepcopy(fit_provenance)
-        self.energy_scale = _positive("energy_scale", energy_scale)
-        if self.energy_scale is None:
+        if energy_scale is None:
             raise ValueError("Give energy_scale: every NTK fit has energy rows.")
-        self.force_scale = _positive("force_scale", force_scale)
-        self.hessian_scale = _positive("hessian_scale", hessian_scale)
-        self.hessian_fit_probes = _count("hessian_fit_probes", hessian_fit_probes)
+        self.energy_scale = finite_float(energy_scale, "energy_scale", positive=True)
+        self.force_scale = None if force_scale is None else finite_float(force_scale, "force_scale", positive=True)
+        self.hessian_scale = (None if hessian_scale is None
+                              else finite_float(hessian_scale, "hessian_scale", positive=True))
+        self.hessian_fit_probes = integer(hessian_fit_probes, "hessian_fit_probes", minimum=0)
         self.engine, self.probe_seed, self.seed = engine, int(probe_seed), int(seed)
         self.sketch = Sketch(adapter.parameter_shapes(), sketch_dim, seed, device=adapter.device,
                              dtype=adapter.dtype, store=sketch_store)
@@ -277,7 +263,7 @@ class NTKEstimator:
         Hessian rows, ``pick_hessian_probes`` Hessian projections a pick adds; otherwise the ``hessian_probes``
         projections, score-only.
         """
-        count = _count("force_probes", force_probes)
+        count = integer(force_probes, "force_probes", minimum=0)
         n_atoms = structure.n_atoms
         if atom_indices is not None:
             atom_indices = tuple(atom_indices)
@@ -291,7 +277,7 @@ class NTKEstimator:
             n_atoms = len(atom_indices)
         picks = pick_force_probes is not None
         pick_count = self._pick_force_count(pick_force_probes) if picks else 0
-        hessian = _count("hessian_probes", hessian_probes)
+        hessian = integer(hessian_probes, "hessian_probes", minimum=0)
         payload_hessian = self._payload_hessian_count(pick_hessian_probes, hessian) if picks else 0
         probes = [p for p in (self._probes(_FORCE_PROBES, count, structure.n_atoms),
                               self._probes(_PICK_PROBES, pick_count, structure.n_atoms)) if p is not None]
@@ -325,7 +311,7 @@ class NTKEstimator:
         rows, score-only."""
         if "hessian" not in self.pick_kinds:
             return score_count
-        count = _count("pick_hessian_probes", 8 if pick_hessian_probes is None else pick_hessian_probes)
+        count = integer(8 if pick_hessian_probes is None else pick_hessian_probes, "pick_hessian_probes", minimum=0)
         if not count:
             raise ValueError("A basis with Hessian rows needs pick_hessian_probes of at least 1.")
         return count
@@ -354,7 +340,7 @@ class NTKEstimator:
         n = structure.n_atoms
         if gap_pairs is not None:
             gap_pairs = _gap_pairs(gap_pairs, len(self.state_names))
-        k_f, k_h, k_v = (_count(name, value) for name, value in
+        k_f, k_h, k_v = (integer(value, name, minimum=0) for name, value in
                          (("force_probes", force_probes), ("hessian_probes", hessian_probes),
                           ("hvp_probes", hvp_probes)))
 
@@ -409,7 +395,7 @@ class NTKEstimator:
         carry no Hessian.
         """
         count = self._pick_force_count(force_probes)
-        hessian = _count("hessian_probes", hessian_probes)
+        hessian = integer(hessian_probes, "hessian_probes", minimum=0)
         if "hessian" in self.pick_kinds and not hessian:
             raise ValueError("A basis with Hessian rows needs hessian_probes of at least 1 for its picks.")
         structure = self.adapter.structure(numbers, positions, cell, pbc)
@@ -428,7 +414,7 @@ class NTKEstimator:
                              "version of ALF for adaptive selection.")
         if "forces" not in kinds:
             return 0
-        count = _count("pick_force_probes", force_probes)
+        count = integer(force_probes, "pick_force_probes", minimum=0)
         if not count:
             raise ValueError("A basis fitted on forces needs pick_force_probes of at least 1.")
         return count
@@ -648,12 +634,12 @@ class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):
     def __init__(self, estimator, inference=None, *, force_score="projected", force_probes=8, energy_score=False,
                  pick_force_probes=8, hessian_probes=0, pick_hessian_probes=8):
         super().__init__(estimator)
-        self.hessian_probes = _count("hessian_probes", hessian_probes)
-        self.pick_hessian_probes = _count("pick_hessian_probes", pick_hessian_probes)
+        self.hessian_probes = integer(hessian_probes, "hessian_probes", minimum=0)
+        self.pick_hessian_probes = integer(pick_hessian_probes, "pick_hessian_probes", minimum=0)
         if "hessian" in estimator.pick_kinds and not self.pick_hessian_probes:
             raise ValueError("A basis with Hessian rows needs pick_hessian_probes of at least 1.")
         if "forces" in estimator.pick_kinds:
-            _count("pick_force_probes", pick_force_probes)
+            integer(pick_force_probes, "pick_force_probes", minimum=0)
             if not pick_force_probes:
                 raise ValueError("pick_force_probes must be a positive integer.")
         self.pick_force_probes = pick_force_probes

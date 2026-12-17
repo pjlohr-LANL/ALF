@@ -123,6 +123,7 @@ def with_fake_scf(monkeypatch, scf):
     monkeypatch.setattr(PySCFCalculator, "_build", lambda self, kind, charge, mult, pyscf: scf)
 
 
+@pytest.mark.science
 def test_energy_and_forces_are_converted_to_ev_and_ev_per_angstrom(monkeypatch):
     gradient = np.arange(9.0).reshape(3, 3) - 4.0
     with_fake_scf(monkeypatch, FakeSCF(gradient=gradient))
@@ -132,6 +133,7 @@ def test_energy_and_forces_are_converted_to_ev_and_ev_per_angstrom(monkeypatch):
     np.testing.assert_allclose(atoms.get_forces(), -gradient * 27.0 / 0.5)
 
 
+@pytest.mark.science
 def test_stress_is_symmetrized_converted_and_in_voigt_order(monkeypatch):
     sigma = np.arange(1.0, 10.0).reshape(3, 3)  # Not symmetric, so the average shows.
     with_fake_scf(monkeypatch, FakeSCF(gradient=np.zeros((2, 3)), stress=sigma))
@@ -242,6 +244,7 @@ def test_gpu_calculation_does_not_write_inherited_cpu_checkpoint(monkeypatch):
     assert inherited and inherited[0]
 
 
+@pytest.mark.slow
 @needs_pyscf
 def test_gpu_backend_switches_on_multigrid_after_the_move(monkeypatch):
     """PySCF's CPU multigrid integrator has no GPU counterpart, so GPU4PySCF's own is switched on after to_gpu."""
@@ -324,6 +327,7 @@ def test_task_labels_a_periodic_cell_with_its_stress(tmp_path):
         assert {"energy", "forces", "stress", "cell"} <= set(group)
 
 
+@pytest.mark.slow
 @needs_pyscf
 def test_task_labels_excited_states_and_gaps():
     properties = {"E0": ["E0", "system", 1.0], "E1": ["E1", "system", 1.0], "F0": ["F0", "atomic", 1.0],
@@ -401,6 +405,8 @@ def test_periodic_cell_is_set_up_with_fermi_smearing():
     assert method.sigma == pytest.approx(2.0 / HARTREE2EV) and method.smearing_method == "fermi"
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 @needs_pyscf
 @pytest.mark.parametrize("batching", [{"mode": "sequential", "batch_size": 2, "max_wait_seconds": 0.05}, None],
                          ids=["sequential", "unbatched"])
@@ -442,14 +448,15 @@ def test_pyscf_task_labels_through_the_real_coordinator(tmp_path, monkeypatch, b
                 assert {"energy", "forces"} <= set(group) and np.isfinite(group["energy"][()]).all()
 
 
-@pytest.mark.parametrize("settings,message", [
-    ({"auxbasis": "def2-universal-jkfit", "density_fit": False}, "auxbasis requires density_fit"),
-    ({"nroots": 1, "multiplicity": 3, "density_fit": False}, "singlets only"),
-    pytest.param(dict(PERIODIC, xc="b3lyp"), "pure functionals only", marks=needs_pyscf),
-], ids=["auxbasis", "triplet_excited", "hybrid_multigrid"])
-def test_settings_that_would_fail_every_task_are_refused_at_startup(settings, message):
+@pytest.mark.parametrize("settings,properties,message", [
+    ({"auxbasis": "def2-universal-jkfit", "density_fit": False}, None, "auxbasis requires density_fit"),
+    ({"nroots": 1, "multiplicity": 3, "density_fit": False}, None, "singlets only"),
+    pytest.param(dict(PERIODIC, xc="b3lyp"), None, "pure functionals only", marks=needs_pyscf),
+    (PERIODIC, dict(GROUND, stress=["stress", "system", 1.0]), "only with periodic.df 'fftdf', not 'multigrid'"),
+], ids=["auxbasis", "triplet_excited", "hybrid_multigrid", "multigrid_stress"])
+def test_settings_that_would_fail_every_task_are_refused_at_startup(settings, properties, message):
     with pytest.raises(ValueError, match=message):
-        pi.validate_pyscf_config(settings)
+        pi.validate_pyscf_config(settings, {"properties_list": properties} if properties else None)
 
 
 def test_a_molecular_hybrid_is_not_refused_for_the_periodic_defaults():

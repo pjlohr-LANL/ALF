@@ -203,7 +203,8 @@ sections below add each family's own:
    * - ``foundation_model``
      - The pretrained model every round starts from: a checkpoint file for MACE and UMA, a directory
        for HIPPYNN. A relative path is taken from the master directory, as are other settings ending
-       in ``_file``.
+       in ``_file``, except names of files inside the model directory, such as HIPPYNN's
+       ``structure_file``.
    * - ``n_models``
      - Copies per round. The default is 4. Their disagreement chooses frames, so a run needs two or more
        unless it chooses them by the model's own uncertainty (see :ref:`acquisition-own-uncertainty`).
@@ -219,9 +220,22 @@ sections below add each family's own:
 ALF checks the ``fine_tune`` block at startup, before anything is labeled.
 
 **Units.** Labels must be in the units the pretrained model uses, which for ALF's samplers is eV and
-eV/Å. ``properties_list`` converts QM output to those units; see :doc:`units`. Fine-tuning reads the
-``energy`` and ``forces`` datasets. For ground-state DFT on a GPU, use GPU4PySCF with ``nroots: 0`` and
+eV/Å. ``properties_list`` converts QM output to those units; see :doc:`units`. By default, fine-tuning reads the
+``energy`` and ``forces`` datasets. For other columns, see :ref:`configuration-label-references`. For ground-state DFT on a GPU, use GPU4PySCF with ``nroots: 0`` and
 store ``E0`` and ``F0`` under those names; see :ref:`configuration-property-names`.
+
+**Stress.** Every family can also fine-tune on the stress of periodic cells, in eV/Å³ (see
+:ref:`qm-stress-labels`). It is off by default. MACE and UMA turn it on with ``stress_dataset``, the
+shard dataset that holds the stress; a HIPPYNN model trained on stress keeps training on it, named by
+``stress_key``. Every frame in the training shards and any external test set needs a finite,
+nonsingular cell, periodic in all three directions, and six finite stress components in ASE
+Voigt order (``xx, yy, zz, yz, xz, xy``). HIPPYNN also requires a right-handed cell. Stress does
+not add rows to the NTK basis.
+
+**Hessians.** The ground-state :doc:`HIPPYNN fine-tuner <fine_tuning_hippynn>` can add a loss
+on :ref:`Hessian labels <qm-hessian-labels>` and include those directions in the NTK basis.
+To score Hessian uncertainty using a model trained on energies and forces alone, see
+:ref:`adaptive-ntk-selection`.
 
 Model Families
 --------------

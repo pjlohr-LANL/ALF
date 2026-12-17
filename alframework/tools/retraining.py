@@ -23,6 +23,8 @@ the run keeps its previous settings.
 import math
 import numbers
 
+from alframework.tools.config import integer
+
 RETRAINING = 'retraining'
 OLDER_THRESHOLD = 'save_h5_threshold'
 COUNTS = ('labels', 'sampled')
@@ -46,7 +48,7 @@ def retraining_settings(master_config, *, required=True):
             raise ValueError(MISSING)
         if isinstance(threshold, bool) or not isinstance(threshold, numbers.Real):
             raise ValueError(f'{OLDER_THRESHOLD} must be a number; received {threshold!r}.')
-        return {'after': math.floor(threshold) + 1, 'counts': 'labels'}
+        return _checked_limit(master_config, {'after': math.floor(threshold) + 1, 'counts': 'labels'})
     if threshold is not None:
         raise ValueError(f'Give {RETRAINING} or {OLDER_THRESHOLD}, not both. {RETRAINING}.after N retrains once N new '
                          f'labels are held, as {OLDER_THRESHOLD} N - 1 did.')
@@ -55,13 +57,82 @@ def retraining_settings(master_config, *, required=True):
     unknown = sorted(set(block) - set(RETRAINING_KEYS))
     if unknown:
         raise ValueError(f'Unknown {RETRAINING} keys {unknown}; it takes {list(RETRAINING_KEYS)}.')
-    after = block.get('after')
-    if isinstance(after, bool) or not isinstance(after, int) or after < 1:
-        raise ValueError(f'{RETRAINING}.after must be a positive integer; received {after!r}.')
+    after = integer(block.get('after'), f'{RETRAINING}.after', minimum=1)
     counts = block.get('counts', 'labels')
     if counts not in COUNTS:
         raise ValueError(f'{RETRAINING}.counts must be one of {list(COUNTS)}; received {counts!r}.')
-    return {'after': after, 'counts': counts}
+    return _checked_limit(master_config, {'after': after, 'counts': counts})
+
+
+def _checked_limit(master_config, settings):
+    """``settings``, unless ``maximum_completed_QM`` would stop the builders before a retraining counting labels
+    could start: the limit counts held labels, which are stored only when a retraining starts."""
+    limit = master_config.get('maximum_completed_QM')
+    if settings['counts'] == 'labels' and limit is not None and limit < settings['after']:
+        raise ValueError(f'maximum_completed_QM ({limit!r}) is below the {settings["after"]} new labels that start a '
+                         f'retraining ({RETRAINING}.after, or {OLDER_THRESHOLD} + 1), so builders would stop before '
+                         'a retraining could start. Raise maximum_completed_QM to at least that, or lower the '
+                         'retraining count.')
+    return settings
+
+
+# Only trajectories with several selected frames need a record. The status file keeps their IDs
+# until publication, so a restart can match them against the durable results of either storage mode.
+MULTI_FRAME = 'multiple_frames_since_store'
+
+
+class TrajectoryCounts:
+    """Count one trajectory when its last selected frame finishes, including failed QM tasks.
+
+    Every harvested frame already contributes one to held.finished(). Discount all but the last
+    completion for a multi-frame pick, even when its tasks straddle two stores. On restart, only
+    complete groups of durable results count. Unfinished work was lost and cannot resolve later.
+    """
+
+    def __init__(self, status, held):
+        self.status = status
+        self.pending = {}
+        self.tasks = {}
+        self.discount = 0
+        groups = status.get(MULTI_FRAME, [])
+        if groups:
+            durable = held.molecule_ids()
+            for group in groups:
+                count = sum(key in durable for key in group)
+                self.discount += count - int(count == len(group))
+
+    def register(self, frames):
+        """Remember cohort selections before QM can finish. Return whether status needs a checkpoint."""
+        groups = {}
+        for frame in frames:
+            groups.setdefault(frame.get_metadata()['trajectory_id'], []).append(frame.get_moleculeid())
+        multiple = [ids for ids in groups.values() if len(ids) > 1]
+        if multiple:
+            self.status.setdefault(MULTI_FRAME, []).extend(multiple)
+            for ids in multiple:
+                remaining = set(ids)
+                self.pending.update(dict.fromkeys(ids, remaining))
+        return bool(multiple)
+
+    def submitted(self, task, frames):
+        if self.pending:
+            keys = [frame.get_moleculeid() for frame in frames if frame.get_moleculeid() in self.pending]
+            if keys:
+                self.tasks[id(task)] = keys
+
+    def harvested(self, task):
+        for key in self.tasks.pop(id(task), ()):
+            remaining = self.pending.pop(key)
+            remaining.remove(key)
+            if remaining:
+                self.discount += 1
+
+    def stored(self):
+        self.discount = 0
+        groups = self.status.pop(MULTI_FRAME, ())
+        pending = [[key for key in group if key in self.pending] for group in groups]
+        if self.pending:
+            self.status[MULTI_FRAME] = [ids for ids in pending if ids]
 
 
 def resolved(settings, *, converged, finished, sampled_without_label):

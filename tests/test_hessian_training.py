@@ -72,6 +72,31 @@ def test_prepare_arrays_splits_probes_and_flattens_hessians():
     assert full["hessian"].shape == (2, 9, 9)
 
 
+def test_projected_targets_follow_declared_roles_and_units(tmp_path, monkeypatch):
+    from alframework.ml_interfaces.hippynn.interface import validate_ground_state_training_config
+    monkeypatch.setattr(compat, "hessian_nodes", lambda: None)
+    settings = dict(hvp_key="hvp", hvp_probe_key="hvp_probes", force_key="forces")
+    master = dict(properties_list=PROJECTED)
+    validate_ground_state_training_config(settings, master)
+    with pytest.raises(ValueError, match="properties_list"):
+        validate_ground_state_training_config(dict(settings, hvp_key="hvp_probes", hvp_probe_key="hvp"), master)
+    with pytest.raises(ValueError, match="distinct"):
+        validate_ground_state_training_config(dict(settings, hvp_key="hvp_probes"), master)
+    for name in ("hvp", "hvp_probes"):
+        with pytest.raises(ValueError, match="label_units"):
+            validate_ground_state_training_config(settings, dict(master, label_units={name: "eV"}))
+
+    write_shards(tmp_path / "data", PROJECTED)
+    swapped = dict(settings, hvp_key="hvp_probes", hvp_probe_key="hvp")
+    with pytest.raises(ValueError, match="properties_list"):
+        hessian.validate_targets(swapped, {}, tmp_path / "data")
+    import h5py
+    with h5py.File(tmp_path / "data" / "data-0000.h5", "a") as handle:
+        handle.attrs["alf_label_units"] = '{"hvp": "eV"}'
+    with pytest.raises(ValueError, match="eV/Å²"):
+        hessian.validate_targets(settings, {}, tmp_path / "data")
+
+
 def quadratic_frames(count, seed=0):
     """Water and H2 frames labeled by E = ½ xᵀKx, with K their exact Hessian."""
     rng = np.random.default_rng(seed)
@@ -87,11 +112,11 @@ def quadratic_frames(count, seed=0):
     return frames
 
 
-def write_shards(directory, properties, count=16):
+def write_shards(directory, properties, count=16, seed=0):
     directory.mkdir()
     molecules = []
-    for index, (atoms, energy, forces, K) in enumerate(quadratic_frames(count)):
-        molecule = MoleculesObject(atoms, f"mol-0000-{index:010d}")
+    for index, (atoms, energy, forces, K) in enumerate(quadratic_frames(count, seed)):
+        molecule = MoleculesObject(atoms, f"mol-{seed:04d}-{index:010d}")
         molecule.store_results({"energy": energy, "forces": forces, **hessian_labels.labels_from_hessian(
             K, properties, {"hessian_probes": {"count": 2, "seed": 1}}, molecule.get_moleculeid())})
         molecule.set_converged_flag(True)
@@ -108,6 +133,9 @@ def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
     write_shards(tmp_path / "data", properties)
     keys = (dict(hvp_key="hvp", hvp_probe_key="hvp_probes") if form == "projected" else
             dict(hessian_key="hessian", hessian_random_probes=2))
+    if form == "projected":
+        write_shards(tmp_path / "test", properties, count=4, seed=8)
+        keys["h5_test_dir"] = str(tmp_path / "test")
     member = tmp_path / "model-00"
     member.mkdir()
     ml.train_HIPNN_model(str(member), str(tmp_path / "data"), energy_key="energy", coordinates_key="coordinates",
@@ -115,6 +143,14 @@ def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
                          device_string="cpu", valid_size=0.25, test_size=0.25, plot_every=1000,
                          controller_options=dict(batch_size=4, eval_batch_size=4, max_epochs=2,
                                                  termination_patience=10, fraction_train_eval=1.0), **keys)
+    modules = compat.checkpoints().load_saved_tensors(str(member / "experiment_structure.pt"),
+                                                      str(member / "best_model.pt"),
+                                                      map_location="cpu")[0]["training_modules"]
+    training = hessian.hessian_training(dict(keys, force_key="forces"))
+    hessian.check_checkpoint(modules, training, 2)
+    if form == "full":
+        with pytest.raises(ValueError, match="probe count"):
+            hessian.check_checkpoint(modules, dict(training, hessian_random_probes=1), None)
     log = (member / "training_log.txt").read_text()
     assert "HVPMAE" in log and "HVPRMSE" in log
 
@@ -138,6 +174,15 @@ def test_fine_tuning_adds_the_hessian_loss_to_a_checkpoint_without_one(tmp_path)
     assert fine_tuning.fine_tune_member(tuner.settings, [str(tmp_path / "data" / "data-0000.h5")], member, 0, "cpu")
     log = (member / "training_log.txt").read_text()
     assert "HVPMAE" in log and "hvp_probe_0" in log
+    modules = compat.checkpoints().load_saved_tensors(str(member / "experiment_structure.pt"),
+                                                      str(member / "best_model.pt"),
+                                                      map_location="cpu")[0]["training_modules"]
+    training = hessian.hessian_training(tuner.settings)
+    hessian.check_checkpoint(modules, training, 2)
+    with pytest.raises(ValueError, match="probe count"):
+        hessian.with_hessian_losses(modules, training, 3, "forces")
+    with pytest.raises(ValueError, match="Hessian loss"):
+        hessian.check_checkpoint(modules, None, None)
     # The basis fit adds the Hessian rows the recorded training frames supervised, and picks add them too.
     from alframework.ml_interfaces.hippynn.ntk_basis import load_hippynn_ground_state_ntk
 

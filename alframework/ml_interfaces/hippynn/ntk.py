@@ -7,22 +7,20 @@ and derivatives of any order. The previously active kernels, Triton for example,
 so MD forces keep using them.
 """
 
-from contextlib import contextmanager
 from copy import deepcopy
 import fcntl
 import hashlib
 import json
 import math
 from pathlib import Path
-import warnings
 
 import numpy as np
 import torch
 from torch.func import functional_call
 
-from hippynn import custom_kernels
 from hippynn.graphs import inputs as hippynn_inputs
 
+from alframework.ml_interfaces.hippynn import compat
 from alframework.ml_interfaces.ntk.adapter import (NTKAdapter, resolve_device_dtype, select_parameters,
                                                   update_state_digest)
 from alframework.ml_interfaces.ntk.estimator import (GroundStateNTKPackedEvaluator, NTKASECalculator,
@@ -31,28 +29,6 @@ from alframework.ml_interfaces.ntk.estimator import (GroundStateNTKPackedEvaluat
 
 # NTKASECalculator and NTKPackedEvaluator are imported for convenience; they are documented in the core.
 __all__ = ["HippynnNTKAdapter", "EnergyForceNTK", "EnergyNTK"]
-
-SCORING_KERNELS = "_pytorch_raw"
-
-
-@contextmanager
-def scoring_kernels(name=SCORING_KERNELS):
-    """Select HIPPYNN's message-passing kernels for a block, then restore the previous ones."""
-    previous = custom_kernels.CUSTOM_KERNELS_ACTIVE
-    if previous == name:
-        yield
-        return
-    # HIPPYNN warns on every switch to the plain-PyTorch kernels, which scoring chooses deliberately. Only these two
-    # calls ignore it; remove the filters if HIPPYNN stops warning on an explicit choice.
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message="Using non-standard custom kernel implementation")
-        custom_kernels.set_custom_kernels(name)
-    try:
-        yield
-    finally:
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", message="Using non-standard custom kernel implementation")
-            custom_kernels.set_custom_kernels(previous)
 
 
 class _Functional(torch.nn.Module):
@@ -123,12 +99,6 @@ class HippynnNTKAdapter(NTKAdapter):
             raise ValueError("The energy graph has no trainable parameters.") from None
         self._digest = _graph_digest(graph) + ("" if energy_scales is None else repr(scales))
 
-    def live_parameters(self):
-        return self._parameters
-
-    def digest(self):
-        return self._digest
-
     def prepare(self, structure):
         periodic = bool(structure.pbc.any())
         if periodic and not self.periodic:
@@ -155,10 +125,10 @@ class HippynnNTKAdapter(NTKAdapter):
         return self._stack_outputs(outputs, 1)[:, 0]
 
     def forward_context(self):
-        return scoring_kernels()
+        return compat.plain_pytorch_kernels()
 
     def reverse_context(self):
-        return scoring_kernels()
+        return compat.plain_pytorch_kernels()
 
     @torch.inference_mode(False)
     def predict_batch(self, numbers, positions, cells, pbc, counts):
@@ -328,10 +298,9 @@ def load_hippynn_excited_state_ntk_estimator(model_directory, properties_list, *
     ``direction_batch`` bounds how many sketch directions each forward-mode pass holds in memory, which
     otherwise grows with the square of the atom count; it doesn't change the fit, so it isn't part of the match.
     """
-    members = sorted(Path(model_directory).glob("model-*/"))
-    if not 0 <= member < len(members):
-        raise ValueError(f"{model_directory} has {len(members)} members, not a member {member}.")
-    directory = members[member]
+    from alframework.tools.ensemble_training import select_member
+
+    directory = select_member(model_directory, member)
     files, frames, indices, mixed_molecules = _member_training_split(directory)
     checksums = [entry["sha256"] for entry in files]
     if shards is None:

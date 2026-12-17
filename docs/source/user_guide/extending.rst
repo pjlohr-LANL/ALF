@@ -30,8 +30,9 @@ have, and the checks that tell you, in your own tests, that a piece fits.
    * - Labeler
      - ``QM_task`` (master)
      - Takes ``molecule_objects`` (a batch) or ``molecule_object`` (one structure) and ``QM_config``; returns them
-       with results stored and a converged flag, or a failed one marked unconverged with ``labeling_error`` or
-       ``qm_error`` in its metadata. See :ref:`extending-labelers`.
+       with results stored and a converged flag, or a failed one marked unconverged with ``qm_error`` in its
+       metadata (ALF also reads ``labeling_error``, which labelers written for earlier versions record). See
+       :ref:`extending-labelers`.
    * - Trainer
      - ``ML_task`` (master)
      - Takes ``ML_config``, ``h5_dir``, ``model_path`` and ``current_training_id``; returns
@@ -158,7 +159,9 @@ the ALF QM task signature:
 The ``results`` dictionary should use the same property names requested in
 ``properties_list``. Custom tasks should document the units they place in
 ``MoleculesObject.results`` so the master configuration can apply the
-correct HDF5 conversion factor.
+correct HDF5 conversion factor. A ``stress`` result is six values in ASE's Voigt order and sign, for
+fully periodic cells only; see :ref:`qm-stress-labels`. A foundation model labels through a teacher
+loader rather than a task; its contract is in :doc:`teacher_student`.
 
 **Implementation checklist.** Before using a new QM backend in production, check that:
 

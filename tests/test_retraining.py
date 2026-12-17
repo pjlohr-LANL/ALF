@@ -83,6 +83,7 @@ def test_the_sampler_coordinator_counts_structures_that_ended_without_a_frame():
     assert coordinator.take_without_label() == 0, 'each structure is counted once'
 
 
+@pytest.mark.slow
 def test_a_finished_cohort_counts_its_members_that_were_not_selected():
     from tests.test_cohorts import cohort_config, replay, sampled
 
@@ -103,6 +104,39 @@ def test_a_trajectory_that_gives_several_frames_is_counted_once():
     chosen = {frame.get_metadata()['trajectory_id'] for frame in frames}
     assert len(frames) > len(chosen), 'some trajectory gave several frames'
     assert pool.take_unselected() == 4 - len(chosen)
+
+    from alframework.tools.retraining import TrajectoryCounts
+    tracker = TrajectoryCounts({}, None)
+    assert tracker.register(frames)
+    tasks = [object() for _ in frames]
+    for task, frame in zip(tasks, frames):
+        tracker.submitted(task, [frame])
+    for task in reversed(tasks):
+        tracker.harvested(task)
+    assert len(frames) - tracker.discount == len(chosen)
+
+
+def test_multiframe_trajectory_counts_only_after_its_last_qm_task_even_across_stores():
+    from types import SimpleNamespace
+    from alframework.tools.retraining import TrajectoryCounts
+
+    frames = [MoleculesObject(Atoms('H'), f'frame-{i}') for i in range(3)]
+    for frame in frames:
+        frame.update_metadata({'trajectory_id': 'one'})
+    status = {}
+    tracker = TrajectoryCounts(status, None)
+    tracker.register(frames)
+    first, last = object(), object()
+    tracker.submitted(first, frames[:2])
+    tracker.submitted(last, frames[2:])
+    tracker.harvested(first)
+    assert tracker.discount == 2
+    for count in (2, 3):
+        held = SimpleNamespace(molecule_ids=lambda: {f.get_moleculeid() for f in frames[:count]})
+        assert TrajectoryCounts(status, held).discount == 2
+    tracker.stored()
+    tracker.harvested(last)
+    assert tracker.discount == 0 and not tracker.pending
 
 
 def test_the_summary_names_distcut_as_a_rejection_reason():
@@ -140,6 +174,8 @@ def shard_labels(tmp_path, number):
         return sum(int(group['_id'].shape[0]) for group in handle.values())
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 @pytest.mark.parametrize('ending', sorted(ENDINGS))
 def test_a_round_of_sampled_structures_retrains_once_each_is_resolved(tmp_path, monkeypatch, capsys, ending):
     tasks = dict(restart_tasks(tmp_path, []), sampler=rejecting_sampler(lambda index: index % 2, ENDINGS[ending]))
@@ -149,12 +185,16 @@ def test_a_round_of_sampled_structures_retrains_once_each_is_resolved(tmp_path, 
     assert 1 <= shard_labels(tmp_path, 1) < 4
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_counting_labels_waits_for_that_many_labels(tmp_path, monkeypatch):
     tasks = dict(restart_tasks(tmp_path, []), sampler=rejecting_sampler(lambda index: index % 2, ENDINGS['distcut']))
     run_alf_driver(tmp_path, monkeypatch, **tasks, **ROUND, retraining={'after': 4})
     assert shard_labels(tmp_path, 1) >= 4
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_rejections_alone_never_retrain_and_their_count_survives_a_restart(tmp_path, monkeypatch):
     sampled = dict(ROUND, retraining={'after': 4, 'counts': 'sampled'})
     every = rejecting_sampler(lambda index: True, ENDINGS['distcut'])
@@ -169,3 +209,43 @@ def test_rejections_alone_never_retrain_and_their_count_survives_a_restart(tmp_p
     run_alf_driver(tmp_path, monkeypatch, **restart_tasks(tmp_path, []), **sampled)
     assert 1 <= shard_labels(tmp_path, 1) < 4
     assert json.loads((tmp_path / "status.json").read_text())['current_model_id'] >= 1
+
+
+@pytest.mark.parametrize("master", [{"retraining": {"after": 10}, "maximum_completed_QM": 9},
+                                    {"save_h5_threshold": 9, "maximum_completed_QM": 9}])
+def test_a_completed_qm_limit_below_the_retraining_count_is_refused(master):
+    """The limit counts held labels, which are stored only when a retraining starts, so builders would stop for
+    good before one could."""
+    with pytest.raises(ValueError, match=r"maximum_completed_QM \(9\) is below the 10 new labels"):
+        retraining_settings(master)
+    retraining_settings({**master, "maximum_completed_QM": 10})
+    retraining_settings({"retraining": {"after": 10, "counts": "sampled"}, "maximum_completed_QM": 9})
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_the_coordinator_says_when_unconverged_labels_hold_builders_at_the_completed_qm_limit(
+        tmp_path, monkeypatch, capsys):
+    from parsl import python_app
+
+    import numpy as np
+
+    tasks = restart_tasks(tmp_path, [])
+
+    @python_app(executors=["alf_QM_executor"])
+    def qm(molecule_object):
+        molecule_object.store_results({"energy": -1.0, "forces": np.zeros((len(molecule_object), 3))})
+        # Only the bootstrap's labels converge.
+        molecule_object.set_converged_flag(molecule_object.get_moleculeid().startswith("mol-boot"))
+        return molecule_object
+
+    tasks["qm"] = qm
+    passes = []
+
+    def stop(status):
+        passes.append(status)
+        return "Builders are waiting" in capsys.readouterr().out or len(passes) > 2000
+
+    run_alf_driver(tmp_path, monkeypatch, **tasks, **{**LOOP, "bootstrap_set": 2, "maximum_completed_QM": 4},
+                   stop_when=stop, timeout=60)
+    assert len(passes) <= 2000

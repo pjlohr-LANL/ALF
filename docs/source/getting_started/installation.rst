@@ -49,8 +49,15 @@ These tests run without external QM executables, pre-trained ML models, GPUs, or
 a cluster. Tests that exercise the ALF coordinator run real Parsl tasks on local
 threads. Tests that need an optional package, such as HIPPYNN or RDKit, are
 skipped when it is missing, and pytest prints the reason at the end of its
-output. A few tests train real models in several processes and take tens of seconds each; they are marked
-``slow``, and ``python -m pytest -m "not slow"`` leaves them out for a quick run.
+output. Tests that train models, start processes or take more than about half a second are marked ``slow``, and tests
+that drive a real coordinator or Parsl are marked ``integration``. Leave both out for a quick run:
+
+.. code-block:: bash
+
+   python -m pytest -m "not slow and not integration"
+
+``python -m pytest -m science`` runs the tests that check numerical and physical properties, such as unit
+conversions, finite differences and periodic invariance, against independent values.
 
 Documentation Install
 ---------------------
@@ -123,8 +130,8 @@ install the Python packages that ALF can pull in directly:
        environment; see :doc:`../user_guide/teacher_student`. On Python 3.14, install ``teacher-uma``
        with ``--no-binary lmdb``: ``fairchem-core`` pins an ``lmdb`` release whose only Python 3.14
        package lacks its compiled extension, and the source build includes it.
-       ``teacher-uma`` keeps ``torch-sim-atomistic`` below 0.7, because ``fairchem-core`` 2.26 doesn't run
-       with TorchSim 0.7.
+       ``teacher-uma`` needs ``fairchem-core`` 2.27 or later with ``torch-sim-atomistic`` 0.7 or later; the
+       two must agree on how TorchSim stores periodic flags.
 
 For example:
 
@@ -152,6 +159,10 @@ installing the ``torchsim`` or ``alchemi`` extras. ALCHEMI also needs
    # CPU example. Pick the index URL for your hardware from pytorch.org.
    python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
    python -m pip install -e ".[alchemi]"
+
+HIPPYNN 0.1.3, and e3nn 0.4.4, which ``mace-torch`` requires, call ``torch.jit.script`` when they are imported,
+and PyTorch 2.16 doesn't provide it. With either package, install a PyTorch below 2.16 (``"torch<2.16"`` in place
+of ``torch`` above) until their releases import without it.
 
 Dynamics engines must be installed in the environment that the sampler workers
 use, which :doc:`Parsl's <../user_guide/parsl>` ``worker_init`` setting controls.
