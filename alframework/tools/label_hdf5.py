@@ -155,12 +155,21 @@ def require_periodic_stress(group, dataset, context):
     otherwise fit a meaningless target. ``context`` names the shard and group."""
     if dataset not in group:
         return
-    for index in range(len(group[dataset])):
-        pbc = frame_boundary(group, index)[1]
+    stress = group[dataset]
+    count = len(group['coordinates']) if 'coordinates' in group else len(stress)
+    if stress.shape != (count, 6):
+        raise ValueError(f'{context} stress {dataset!r} must have shape ({count}, 6) in ASE Voigt order, '
+                         f'received {stress.shape}.')
+    for index in range(count):
+        cell, pbc = frame_boundary(group, index)
         if not pbc.all():
             raise ValueError(f'{context} frame {index} stores the stress {dataset!r} but has pbc {pbc.tolist()}; '
                              'stress is defined only for cells periodic in all three directions, so remove this '
                              'frame from the shards, or train without stress.')
+        if cell is None or cell.shape != (3, 3) or not np.isfinite(cell).all() or not np.linalg.slogdet(cell)[0]:
+            raise ValueError(f'{context} frame {index} stores stress {dataset!r} without a finite nonsingular cell.')
+        if not np.isfinite(stress[index]).all():
+            raise ValueError(f'{context} frame {index} has nonfinite stress {dataset!r}.')
 
 
 def label_units_setting(properties, units=None):
