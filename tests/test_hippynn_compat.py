@@ -1,7 +1,7 @@
-"""ALF finds hippynn's checkpoint module under its old name (``serialization``) or its new one (``checkpoints``)."""
+"""Check ALF's handling of checkpoint names, graph APIs and kernel selection across HIPPYNN versions."""
 
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -63,6 +63,32 @@ def test_installed_hippynn_has_one_of_them():
     assert module.__name__ in CHECKPOINT_MODULES
     for function in ("load_checkpoint", "load_saved_tensors", "create_state", "create_structure_file"):
         assert callable(getattr(module, function))
+
+
+def test_nested_ntk_kernel_selection_restores_premix_after_an_error(monkeypatch):
+    """The inner selection can fail partway through replacing the outer block's kernels."""
+    settings = SimpleNamespace(USE_PREMIX_KERNELS="triton", USE_INDEXMUL_KERNELS="auto")
+    original = object(), object()
+    kernels = SimpleNamespace(mixmsg=original[0], angsum=original[1])
+
+    def select(active=True):
+        assert active == "pytorch" and settings.USE_PREMIX_KERNELS == "pytorch"
+        nested = kernels.mixmsg is not original[0]
+        kernels.mixmsg, kernels.angsum = object(), object()
+        if nested:
+            raise RuntimeError("kernel selection failed")
+        return active
+
+    kernels.set_custom_kernels = select
+    monkeypatch.setitem(sys.modules, "hippynn", SimpleNamespace(custom_kernels=kernels, settings=settings))
+    with _hippynn_compat.plain_pytorch_kernels():
+        outer = kernels.mixmsg, kernels.angsum
+        assert settings.USE_PREMIX_KERNELS == "triton"
+        with pytest.raises(RuntimeError, match="kernel selection failed"), _hippynn_compat.plain_pytorch_kernels():
+            pytest.fail("selection should fail before scoring")
+        assert (kernels.mixmsg, kernels.angsum) == outer
+        assert settings.USE_PREMIX_KERNELS == "triton"
+    assert (kernels.mixmsg, kernels.angsum) == original
 
 
 def test_node_and_energy_names_work_with_both_hippynn_spellings():
