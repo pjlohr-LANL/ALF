@@ -670,6 +670,7 @@ def test_batched_hippynn_selects_the_requested_kernels(trained_ensemble):
         hippynn.custom_kernels.set_custom_kernels(previous or "pytorch")
 
 
+@pytest.mark.science
 def test_compiled_hippynn_networks_match_ase_and_compile_once(neighbor_ensemble, monkeypatch):
     import hippynn
     import torch
@@ -713,8 +714,8 @@ def test_compiled_hippynn_networks_match_ase_and_compile_once(neighbor_ensemble,
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("compile_sum", [False, True])
-def test_compiled_hippynn_restores_kernels_even_when_a_member_fails(trained_ensemble, monkeypatch, compile_sum):
+@pytest.mark.parametrize("schedule", ["legacy", "placeholder", "per_pair"])
+def test_compiled_hippynn_restores_kernels_even_when_a_member_fails(trained_ensemble, monkeypatch, schedule):
     """Inspect the functions before any test teardown or another loader can reset them. HIPPYNN versions that choose
     the order of ``interaction_sum`` by ``_pair_costs`` keep it in the compiled networks."""
     from types import SimpleNamespace
@@ -725,7 +726,11 @@ def test_compiled_hippynn_restores_kernels_even_when_a_member_fails(trained_ense
     kernels.set_custom_kernels("auto")
     # The newer scalar interaction function is not reset by set_custom_kernels.
     monkeypatch.setattr(kernels, "interaction_sum", lambda *args: None, raising=False)
-    sums = SimpleNamespace(_pair_costs=None) if compile_sum else SimpleNamespace()
+    sums = SimpleNamespace()
+    if schedule == "per_pair":
+        sums._pair_costs = lambda weights, angular: (1, 2)
+    elif schedule == "placeholder":
+        sums._pair_costs = None
     monkeypatch.setattr(kernels, "interaction_sums", sums, raising=False)
     saved = {name: getattr(kernels, name) for name in ("envsum", "sensesum", "featsum", "interaction_sum")}
     monkeypatch.setattr(hippynn.settings, "WARN_LOW_DISTANCES", True)
@@ -737,7 +742,7 @@ def test_compiled_hippynn_restores_kernels_even_when_a_member_fails(trained_ense
     def member(positions):
         assert hippynn.settings.WARN_LOW_DISTANCES is True
         left_out = {key for key, fn in saved.items() if getattr(kernels, key) is not fn}
-        assert left_out == saved.keys() - ({"interaction_sum"} if compile_sum else set())
+        assert left_out == saved.keys() - ({"interaction_sum"} if schedule == "per_pair" else set())
         calls.append(kernels.envsum)
         if len(calls) == 2:
             raise RuntimeError("member failed")
