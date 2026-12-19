@@ -11,7 +11,7 @@ only the old ones. Its Coulomb screening layers moved from the module ``hippynn.
 a setting per kernel family chooses one implementation of that family.
 """
 from contextlib import contextmanager
-from functools import lru_cache, partial
+from functools import lru_cache
 import importlib
 import threading
 import warnings
@@ -72,13 +72,21 @@ def strain_inducer():
     return found if found is not None else importlib.import_module('hippynn.graphs.nodes.misc').StrainInducer
 
 
+def _sensitivity_inputs(layer, args):
+    """Supply the second argument of forward(distflat, warn_low_distances=None)."""
+    return (*args, layer._alf_warn_low_distances)
+
+
 def set_distance_warning(member, enabled):
     """Pass an explicit warning preference to the standard layers of one privately loaded model."""
     from hippynn.layers.hiplayers.sensitivity import GaussianSensitivityModule, InverseSensitivityModule
 
     for layer in member.modules():
         if type(layer) in (GaussianSensitivityModule, InverseSensitivityModule):
-            layer.forward = partial(layer.forward, warn_low_distances=enabled)
+            # A different partial on each layer makes torch.compile retrace for every member.
+            # Use the same positional hook everywhere and keep the preference on the layer.
+            layer._alf_warn_low_distances = enabled
+            layer.register_forward_pre_hook(_sensitivity_inputs)
 
 
 @contextmanager
