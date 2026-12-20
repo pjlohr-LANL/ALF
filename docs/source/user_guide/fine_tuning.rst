@@ -229,9 +229,13 @@ store ``E0`` and ``F0`` under those names; see :ref:`configuration-property-name
 shard dataset that holds the stress; a HIPPYNN model trained on stress keeps training on it, named by
 ``stress_key``. Every frame in the training shards and any external test set needs a finite,
 nonsingular cell, periodic in all three directions, and six finite stress components in ASE
-Voigt order (``xx, yy, zz, yz, xz, xy``). HIPPYNN also requires a right-handed cell. An ``ntk``
-block fits its basis on energies and forces alone, as ``rows`` sets, whether or not the copy trained on
-stress.
+Voigt order (``xx, yy, zz, yz, xz, xy``). HIPPYNN also requires a right-handed cell. Stress does
+not add rows to the NTK basis.
+
+**Hessians.** The ground-state :doc:`HIPPYNN fine-tuner <fine_tuning_hippynn>` can add a loss
+on :ref:`Hessian labels <qm-hessian-labels>` and include those directions in the NTK basis.
+To score Hessian uncertainty using a model trained on energies and forces alone, see
+:ref:`adaptive-ntk-selection`.
 
 Model Families
 --------------

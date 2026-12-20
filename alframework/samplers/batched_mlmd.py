@@ -63,7 +63,7 @@ from alframework.tools.gpu import sampling_device, use_device
 from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_settings, state_settings,
                                                   resolve_selected_state)
 from alframework.tools.annealing import annealing_schedule, check_step as md_check_step, md_steps
-from alframework.tools.config import finite_float, load_module_from_config
+from alframework.tools.config import finite_float, integer, load_module_from_config
 from alframework.tools.tasks import alf_task
 from alframework.tools.velocities import initialize_velocities, kinetic_temperature, seeded_rng
 
@@ -673,14 +673,17 @@ def sample_trajectories(molecule_objects, models, sampler_config, engine_class=N
         if not has_observations or states is not None or (driver['engine'] == 'ase' and engine_class is None):
             raise ValueError("Adaptive NTK needs a ground-state packed evaluator that reports ntk_rows.")
         if not getattr(models, 'reports_ntk_rows', True):
-            raise ValueError("Adaptive NTK needs a one-state basis of energy rows, or energy and force rows. This "
-                             "evaluator's basis has several states or Hessian rows; see Adaptive NTK Selection in "
-                             "the acquisition guide.")
+            raise ValueError("Adaptive NTK needs a one-state NTK basis. This evaluator's basis has several states, "
+                             "or Hessian rows without their label form; see Adaptive NTK Selection in the "
+                             "acquisition guide.")
         kinds = getattr(models, 'ntk_payload_kinds', None)
         score = selection.get('ntk_score')
         if score == 'forces' and kinds is not None and 'forces' not in kinds:
             raise ValueError('acquisition.selection.ntk_score "forces" needs a basis fitted on forces; set '
                              'fine_tune.ntk.rows to ["energy", "forces"].')
+        if score == 'hessian' and kinds is not None and 'hessian' not in kinds:
+            raise ValueError('acquisition.selection.ntk_score "hessian" needs Hessian rows; set hessian_probes in '
+                             'batched_calculator_options.')
         enable = getattr(models, 'enable_ntk_rows', None)
         if callable(enable):
             enable()
@@ -874,6 +877,13 @@ def _validate_loader_options(path, options):
         return
     if 'model_directory' in options:
         raise ValueError(f"{path} receives model_directory from the worker. Remove it from the loader options.")
+    for key in ('hessian_probes', 'pick_hessian_probes'):
+        if key in options:
+            if path in (_LOCAL_NOVELTY, 'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk'):
+                nested = 'base_options' if path == _LOCAL_NOVELTY else 'scores'
+                raise ValueError(f"{path} cannot take batched_calculator_options.{key}={options[key]!r}. "
+                                 f"Check the options supported under {nested} or remove this setting.")
+            integer(options[key], f'{path} batched_calculator_options.{key}', minimum=0)
     if path in _WORKER_LOADER_REQUIRED:
         for key in _WORKER_LOADER_REQUIRED[path]:
             if key not in options:
@@ -903,14 +913,15 @@ def _validate_loader_options(path, options):
 
 
 def _batched_calculator_options(config):
-    """Check that the worker will pass ntk_batch_size to a loader. The loader owns its value."""
-    if 'ntk_batch_size' in config:
-        raise ValueError(f"This sampler does not read top-level ntk_batch_size={config['ntk_batch_size']!r}. "
-                         "Set batched_calculator_options.ntk_batch_size instead.")
+    """Check that NTK options reach a batched loader."""
     options = config.get('batched_calculator_options')
-    if config.get('batched_calculator') is None and isinstance(options, dict) and 'ntk_batch_size' in options:
-        raise ValueError(f"batched_calculator_options.ntk_batch_size={options['ntk_batch_size']!r} "
-                         "requires batched_calculator. Supply a batched loader or remove the option.")
+    for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes'):
+        if key in config:
+            raise ValueError(f"This sampler does not read top-level {key}={config[key]!r}. "
+                             f"Set batched_calculator_options.{key} instead.")
+        if config.get('batched_calculator') is None and isinstance(options, dict) and key in options:
+            raise ValueError(f"batched_calculator_options.{key}={options[key]!r} "
+                             "requires batched_calculator. Supply a batched loader or remove the option.")
     return options
 
 

@@ -1,0 +1,272 @@
+"""Train HIPPYNN on Hessian labels, as products along directions, with HIPPYNN's Hessian-vector-product nodes.
+
+The shards hold one of the two forms of :mod:`alframework.qm_interfaces.hessian_labels`:
+
+- **projected** (``hvp_key`` and ``hvp_probe_key``): k stored products H·v_j and their probes, ``[frames, atoms, k,
+  3]``. The model's product along each stored probe, by autograd of its forces, is compared with the label
+  (Projected Hessian Learning's fixed scheme, arXiv 2603.04523).
+- **full** (``hessian_key``): ``[frames, atoms, 3, atoms, 3]``. Each batch draws ``hessian_random_probes`` random
+  unit directions per frame, and compares the model's products with the stored Hessian's, as in HIPPYNN's
+  ``examples/hessian_training.py``.
+
+The loss adds ``hvp_mae_loss_weight`` times the mean absolute error and ``hvp_rmse_loss_weight`` times the root mean
+squared error of the products, both averaged over the directions, in the force units per length. Padded atoms
+don't count.
+"""
+
+from alframework.ml_interfaces.hippynn import compat
+from alframework.tools.config import finite_float, integer
+
+DEFAULTS = dict(hessian_key=None, hvp_key=None, hvp_probe_key=None, hessian_random_probes=1,
+                hvp_mae_loss_weight=0.1, hvp_rmse_loss_weight=0.1)
+
+
+def hessian_training(settings):
+    """The validated Hessian training settings, or ``None`` when ``settings`` names no Hessian label.
+
+    Raises ``ImportError`` when the installed HIPPYNN can't train on Hessians.
+    """
+    merged = {**DEFAULTS, **{key: settings[key] for key in DEFAULTS if settings.get(key) is not None}}
+    full, product, probe = merged['hessian_key'], merged['hvp_key'], merged['hvp_probe_key']
+    if full is None and product is None and probe is None:
+        return None
+    if full is not None and (product is not None or probe is not None):
+        raise ValueError('Train on one Hessian form: hessian_key, or hvp_key with hvp_probe_key.')
+    if full is None and (product is None or probe is None):
+        raise ValueError('Projected Hessian training needs both hvp_key and hvp_probe_key.')
+    if any(not isinstance(key, str) or not key.strip() for key in (full, product, probe) if key is not None):
+        raise ValueError('Hessian dataset names must be nonempty strings.')
+    if product and product == probe:
+        raise ValueError('hvp_key and hvp_probe_key must name distinct datasets.')
+    if not settings.get('force_key'):
+        raise ValueError('Hessian training needs force_key: its products are derivatives of the model forces.')
+    merged['hessian_random_probes'] = integer(merged['hessian_random_probes'], 'hessian_random_probes', minimum=1)
+    for key in ('hvp_mae_loss_weight', 'hvp_rmse_loss_weight'):
+        merged[key] = finite_float(merged[key], key, minimum=0)
+    if merged['hvp_mae_loss_weight'] == merged['hvp_rmse_loss_weight'] == 0:
+        raise ValueError('hvp_mae_loss_weight and hvp_rmse_loss_weight are both zero. Set at least one positive '
+                         'weight or remove the Hessian dataset keys to train without Hessian labels.')
+    compat.hessian_nodes()
+    return dict(merged, form='full' if full else 'projected')
+
+
+def target_keys(training):
+    """The shard datasets the Hessian loss reads, for unit checks and key lists."""
+    if training is None:
+        return ()
+    return (training['hessian_key'],) if training['form'] == 'full' else (training['hvp_key'], training['hvp_probe_key'])
+
+
+def _check_roles(training, properties, source):
+    """Products and probes have identical shapes, so compare their declared roles."""
+    if properties is None:
+        return
+    for role, key in (('hessian', 'hessian_key'), ('hvp', 'hvp_key'), ('hvp_probes', 'hvp_probe_key')):
+        dataset = training[key]
+        if dataset is not None and (role not in properties or properties[role][0] != dataset):
+            raise ValueError(f"{source}: {key} = {dataset!r} must name the dataset stored for "
+                             f"properties_list[{role!r}], got {properties.get(role)!r}.")
+    if training['form'] == 'projected':
+        # There is always a first direction. The shards determine the remaining column names.
+        _check_projected_columns(training, {spec[0] for spec in properties.values()}, 1, source)
+
+
+def _units(training):
+    from alframework.tools.label_hdf5 import EV_PER_ANGSTROM
+    allowed = {unit + power for unit in EV_PER_ANGSTROM for power in ('^2', '2', '**2', '²')}
+    rules = {training['hessian_key'] or training['hvp_key']: (allowed, 'eV/Å²')}
+    if training['hvp_probe_key']:
+        rules[training['hvp_probe_key']] = ({'1', 'dimensionless', 'unitless'}, 'dimensionless')
+    return rules
+
+
+def validate_targets(settings, master, test_dir=None):
+    """Check the configured columns, units and any available data before launching a training round."""
+    from alframework.tools.label_hdf5 import discover_label_shards
+    training = hessian_training(settings)
+    if training is None:
+        return None, None
+    master = master or {}
+    _check_roles(training, master.get('properties_list'), 'master configuration')
+    for key, (allowed, unit) in _units(training).items():
+        declared = (master.get('label_units') or {}).get(key)
+        if declared is not None and str(declared).lower().replace(' ', '') not in allowed:
+            raise ValueError(f'label_units[{key!r}] is {declared!r}, expected {unit}.')
+    files = discover_label_shards(master['h5_dir']) if master.get('h5_dir') else []
+    return training, check_shards(training, files, test_dir, settings.get('coordinates_key', 'coordinates'))
+
+
+def check_shards(training, files, test_dir=None, coordinates_key='coordinates'):
+    """Validate Hessian datasets in training and test shards and return their common projected probe count."""
+    import json
+    import h5py
+    from alframework.tools.h5_parallel import _structure_groups
+    from alframework.tools.label_hdf5 import PROPERTY_SCHEMA, discover_label_shards, validate_training_units
+
+    if training is None:
+        return None
+    files = list(files) + (discover_label_shards(test_dir) if test_dir else [])
+    validate_training_units(files, target_keys(training), _units(training))
+    counts = set()
+    for file in files:
+        with h5py.File(file, 'r') as handle:
+            if PROPERTY_SCHEMA in handle.attrs:
+                _check_roles(training, json.loads(handle.attrs[PROPERTY_SCHEMA]), file)
+            for _, group in _structure_groups(handle, group_keys={coordinates_key}):
+                frames, atoms, _ = group[coordinates_key].shape
+                for key in target_keys(training):
+                    if key not in group:
+                        raise ValueError(f'{file}:{group.name} is missing Hessian dataset {key!r}.')
+                    shape = group[key].shape
+                    if training['form'] == 'full':
+                        if shape != (frames, atoms, 3, atoms, 3):
+                            raise ValueError(f'{file}:{group.name}/{key} has invalid Hessian shape {shape}.')
+                    else:
+                        if len(shape) != 4 or shape[:2] != (frames, atoms) or shape[2] < 1 or shape[3] != 3:
+                            raise ValueError(f'{file}:{group.name}/{key} has invalid projected shape {shape}.')
+                        counts.add(shape[2])
+                if training['form'] == 'projected':
+                    count = group[training['hvp_key']].shape[2]
+                    _check_projected_columns(training, set(group), count, f'{file}:{group.name}')
+    if len(counts) > 1:
+        raise ValueError(f'Hessian products and probes need one probe count across all shards, got {sorted(counts)}.')
+    return next(iter(counts), None)
+
+
+def check_checkpoint(modules, training, count):
+    """An existing HVP loss fixes the input columns and number of directions in the saved graph."""
+    if 'HVPMAE' not in modules.evaluator.loss_names:
+        return
+    if training is None:
+        raise ValueError('This checkpoint has a Hessian loss. Supply its hessian_key or hvp_key and hvp_probe_key.')
+    from hippynn.graphs import get_subgraph
+    hvp_node = compat.hessian_nodes()[0]
+    actual = sum(isinstance(node, hvp_node) for node in get_subgraph(modules.model.nodes_to_compute))
+    info = modules.evaluator.db_info
+    if training['form'] == 'full':
+        matches = training['hessian_key'] in info['inputs'] and training['hessian_random_probes'] == actual
+    else:
+        matches = (count is None or count == actual) and all(
+            column(training['hvp_probe_key'], i) in info['inputs'] and column(training['hvp_key'], i) in info['targets']
+            for i in range(actual))
+    if not actual or not matches:
+        raise ValueError(f"Checkpoint Hessian loss uses {actual} probes, inputs {info['inputs']} and targets "
+                         f"{info['targets']}. Match its form, keys and probe count or use a source without that loss.")
+
+
+def column(key, index):
+    return f'{key}_{index}'
+
+
+def _check_projected_columns(training, names, count, source):
+    """Reject collisions before splitting products and probes into the checkpoint's per-direction columns."""
+    for key in ('hvp_key', 'hvp_probe_key'):
+        for index in range(count):
+            name = column(training[key], index)
+            if name in names:
+                raise ValueError(f"{source}: {key} = {training[key]!r} generates {name!r}, which is already a dataset. "
+                                 "Choose distinct dataset names for the stored labels and projected columns.")
+
+
+def prepare_arrays(arrays, training, count):
+    """Split ``[frames, atoms, k, 3]`` products and probes into k columns of ``[frames, atoms, 3]``, or flatten a full
+    Hessian to ``[frames, 3N, 3N]``, which keeps padded atoms at the end of both axes."""
+    if training is None:
+        return
+    if training['form'] == 'full':
+        key = training['hessian_key']
+        hessian = arrays[key]
+        if hessian.ndim != 5 or hessian.shape[2:] != (3, hessian.shape[1], 3):
+            raise ValueError(f'Invalid full Hessian shape {hessian.shape}.')
+        arrays[key] = hessian.reshape(len(hessian), 3 * hessian.shape[1], 3 * hessian.shape[1])
+        return
+    _check_projected_columns(training, arrays, count, 'Training data')
+    for key in (training['hvp_key'], training['hvp_probe_key']):
+        values = arrays.pop(key)
+        if values.ndim != 4 or values.shape[-1] != 3:
+            raise ValueError(f'Invalid projected Hessian shape {values.shape} for {key!r}.')
+        if values.shape[2] != count:
+            raise ValueError(f'{key!r} holds {values.shape[2]} probes per frame, not {count}.')
+        for index in range(count):
+            arrays[column(key, index)] = values[:, :, index, :].contiguous()
+
+
+def loss_terms(force, positions, training, count):
+    """The Hessian loss and its validation losses, ``(loss, {name: node})``, built on the model's force and
+    positions nodes; ``count`` is the stored probes per frame (projected form)."""
+    from hippynn.graphs import IdxType
+    from hippynn.graphs.nodes.inputs import InputNode
+    from hippynn.graphs.nodes.loss import WeightedMAELoss, WeightedMSELoss
+
+    HVPNode, HVPVectorNode, TrueHVPNode = compat.hessian_nodes()
+    pairs = []
+    if training['form'] == 'full':
+        hessian = InputNode('hessian_label', db_name=training['hessian_key'], index_state=IdxType.Molecules)
+        for index in range(training['hessian_random_probes']):
+            vector = HVPVectorNode(f'hvp_vector_{index}', (positions,), vector_type='random')
+            product = HVPNode(f'node_hvp_{index}', (force, positions, vector))
+            pairs.append((product, TrueHVPNode(f'true_hvp_{index}', (hessian, vector)).pred))
+    else:
+        for index in range(count):
+            probe = InputNode(f'hvp_probe_{index}', db_name=column(training['hvp_probe_key'], index),
+                              index_state=IdxType.MolAtom)
+            label = InputNode(f'hvp_label_{index}', db_name=column(training['hvp_key'], index),
+                              index_state=IdxType.MolAtom)
+            pairs.append((HVPNode(f'node_hvp_{index}', (force, positions, probe)), label.true))
+    mae = sum(WeightedMAELoss(product.hvp.pred, target, product.mask.pred) for product, target in pairs) / len(pairs)
+    rmse = sum(WeightedMSELoss(product.hvp.pred, target, product.mask.pred) ** (1 / 2)
+               for product, target in pairs) / len(pairs)
+    loss = training['hvp_mae_loss_weight'] * mae + training['hvp_rmse_loss_weight'] * rmse
+    return loss, {'HVPMAE': mae, 'HVPRMSE': rmse}
+
+
+def with_hessian_losses(training_modules, training, count, force_key):
+    """A checkpoint's training modules with the Hessian loss added to its own, and ``db_info``, for fine-tuning.
+
+    The model's force output (``force_key``) and positions input carry the new terms. A checkpoint already trained
+    on Hessians keeps its losses as they are.
+    """
+    from hippynn.experiment.assembly import assemble_for_training
+    from hippynn.graphs.nodes.inputs import PositionsNode
+
+    evaluator = training_modules.evaluator
+    if 'HVPMAE' in evaluator.loss_names:
+        check_checkpoint(training_modules, training, count)
+        return training_modules, evaluator.db_info
+    model = training_modules.model
+    forces = [node for node in model.nodes_to_compute if getattr(node, 'db_name', None) == force_key]
+    positions = [node for node in model.input_nodes if isinstance(node, PositionsNode)]
+    if len(forces) != 1 or len(positions) != 1:
+        raise ValueError(f'Hessian fine-tuning needs the model to predict {force_key!r} from one positions input.')
+    term, validation = loss_terms(forces[0], positions[0], training, count)
+    [train_loss] = training_modules.loss.nodes_to_compute
+    losses = dict(zip(evaluator.loss_names, _on_model(evaluator.loss.nodes_to_compute, model), strict=True))
+    losses.update(validation)
+    # ALF checkpoints use Loss-Error for early stopping. Keep both totals consistent with scratch training.
+    for name in ('Loss-Error', 'Loss'):
+        if name in losses:
+            losses[name] = losses[name] + term
+    return assemble_for_training(train_loss + term, losses, plot_maker=evaluator.plot_maker)
+
+
+def _on_model(validation_losses, model):
+    """The validation losses, read from ``model``'s own nodes.
+
+    HIPPYNN assembles validation losses on a deep copy of the graph, so a checkpoint's validation losses read
+    copies of its model nodes. Each copied prediction or target input is replaced by the model node's own, found by
+    name, so that assembling again gives one model.
+    """
+    from hippynn.graphs import get_subgraph
+    from hippynn.graphs.gops import replace_node
+    from hippynn.graphs.nodes.base.base import LossPredNode, LossTrueNode
+
+    nodes = {}
+    for node in get_subgraph(model.nodes_to_compute):
+        nodes.setdefault(node.name, []).append(node)
+    for node in get_subgraph(validation_losses):
+        if isinstance(node, (LossPredNode, LossTrueNode)):
+            matches = nodes.get(node.origin_node.name, [])
+            if len(matches) != 1:
+                raise ValueError(f'Cannot find the model node {node.origin_node.name!r} that a validation loss reads.')
+            replace_node(node, matches[0].pred if isinstance(node, LossPredNode) else matches[0].true)
+    return validation_losses

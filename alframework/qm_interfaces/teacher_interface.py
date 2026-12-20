@@ -15,7 +15,10 @@ Select ``teacher_batch_task`` (with ``"batching": {"mode": "native"}``) or ``tea
 A loader is called as ``loader(settings, device)`` and returns a teacher: an object with
 ``evaluate(atoms_list)`` returning energies in eV and forces in eV/Å, in input order, plus
 ``package``, ``supported_numbers`` (or ``None``), ``supports_charge_spin``, and optionally
-``supports_periodic`` (``True`` if absent). Labels count as
+``supports_periodic`` (``True`` if absent). A teacher that can give Hessians also has ``hessians(atoms_list)``,
+returning each structure's Hessian in eV/Å²; an ASE teacher has it when its calculator has ``get_hessian``. Without
+it, label Hessians with ``alframework.qm_interfaces.finite_difference_hessian``, which sends the displaced
+structures to the teacher in one batch. Labels count as
 converged when they are finite.
 
 A teacher labels stress, in eV/Å³ in ASE's Voigt order and sign, only if its loader declares
@@ -71,6 +74,8 @@ def teacher_settings(QM_config, master_directory=None):
 
 def _identity(source):
     """What must match for two labels to come from the same teacher."""
+    if source.get("labeler") == "finite_difference_hessian_task":
+        source = source.get("inner_label_source", {})
     return (source.get("checkpoint_sha256"), source.get("task"), source.get("loader"))
 
 
@@ -81,11 +86,13 @@ def teacher_label_settings(QM_config, master_config=None):
     from alframework.tools.label_settings import LABELER, MIXED
 
     settings = teacher_settings(QM_config, (master_config or {}).get("master_directory"))
+    from alframework.qm_interfaces.hessian_labels import label_settings
+    probes, explicit = label_settings(QM_config)
     if settings["allow_mixed_labels"]:
-        return {LABELER: MIXED}, {LABELER}
+        return {LABELER: MIXED, **probes}, {LABELER} | explicit
     identity = dict(zip(("checkpoint_sha256", "task", "loader"),
                         (cached_sha256(settings["checkpoint"]), settings.get("task"), settings["loader"])))
-    return {"teacher": identity}, {"teacher"}
+    return {"teacher": identity, **probes}, {"teacher"} | explicit
 
 
 def validate_teacher_config(QM_config, master_config=None):
@@ -107,6 +114,11 @@ def validate_teacher_config(QM_config, master_config=None):
     properties = master_config.get("properties_list")
     if properties is not None:
         _validate_properties(properties)
+        from alframework.qm_interfaces.hessian_labels import hessian_form, probe_settings
+        probe_settings(QM_config, properties)
+        if hessian_form(properties) and getattr(loader, "supports_hessian", None) is False:
+            raise ValueError(f"Teacher loader {settings['loader']!r} cannot give analytic Hessians. Use "
+                             "finite_difference_hessian_task with this teacher as inner_task.")
         if _stress_requested(settings, properties) and not getattr(loader, "supports_stress", False):
             raise ValueError(f"properties_list asks for stress, but teacher.loader {settings['loader']!r} doesn't "
                              "declare supports_stress; use a loader that does, such as load_mace_teacher or "
@@ -137,9 +149,11 @@ def _model_options(settings):
 
 
 def _validate_properties(properties):
+    from alframework.qm_interfaces.hessian_labels import without_hessian
+
     if "energy" not in properties:
         raise ValueError("Teacher labeling needs an 'energy' entry in properties_list.")
-    for key, spec in properties.items():
+    for key, spec in without_hessian(properties).items():
         if key not in TEACHER_PROPERTIES:
             raise ValueError(f"A teacher labels only {sorted(TEACHER_PROPERTIES)}, not {key!r}.")
         if str(spec[1]).lower() != TEACHER_PROPERTIES[key]:
@@ -244,19 +258,35 @@ class AseTeacher:
         self.supported_numbers = None if supported_numbers is None else {int(z) for z in supported_numbers}
         self.supports_charge_spin, self.supports_periodic = supports_charge_spin, supports_periodic
 
+    def _prepare(self, atoms):
+        # ASE's cache compares geometry but ignores atoms.info, which carries charge and spin.
+        atoms = atoms.copy()
+        self.calculator.reset()
+        atoms.calc = self.calculator
+        return atoms
+
     def evaluate(self, atoms_list):
         energies, forces, stresses = [], [], []
         for atoms in atoms_list:
-            atoms = atoms.copy()
-            # ASE's cache compares geometry but not atoms.info, where a structure's charge and spin go: a result
-            # for one state must never answer for another at the same geometry.
-            self.calculator.reset()
-            atoms.calc = self.calculator
+            atoms = self._prepare(atoms)
             energies.append(float(atoms.get_potential_energy()))
             forces.append(np.asarray(atoms.get_forces(), dtype=float))
             if self.stress:
                 stresses.append(np.asarray(atoms.get_stress(), dtype=float))
         return (energies, forces, stresses) if self.stress else (energies, forces)
+
+    def __getattr__(self, name):
+        # hessians() exists only where the calculator can give a Hessian.
+        if name == "hessians" and callable(getattr(self.__dict__.get("calculator"), "get_hessian", None)):
+            return self._hessians
+        raise AttributeError(name)
+
+    def _hessians(self, atoms_list):
+        hessians = []
+        for atoms in atoms_list:
+            atoms = self._prepare(atoms)
+            hessians.append(np.asarray(self.calculator.get_hessian(atoms), dtype=float))
+        return hessians
 
 
 def _torch_dtype(settings):
@@ -275,6 +305,7 @@ def load_mace_teacher(settings, device):
 
 
 load_mace_teacher.supports_stress = True
+load_mace_teacher.supports_hessian = False
 
 
 def load_uma_teacher(settings, device):
@@ -292,6 +323,7 @@ def load_uma_teacher(settings, device):
 
 
 load_uma_teacher.supports_stress = True
+load_uma_teacher.supports_hessian = False
 
 
 def uma_task_supports_periodic(task):
@@ -384,6 +416,36 @@ def _evaluate(teacher, molecules, stress=False, batch_error=None):
     return None
 
 
+def _add_hessians(teacher, molecules, properties_list, QM_config):
+    """Store each converged molecule's Hessian labels, in the form ``properties_list`` asks for."""
+    from alframework.qm_interfaces.hessian_labels import labels_from_hessian
+
+    molecules = [molecule for molecule in molecules if molecule.check_convergence()]
+    if not molecules:
+        return
+    if not callable(getattr(teacher, "hessians", None)):
+        for molecule in molecules:
+            _fail(molecule, "This teacher gives no Hessians; label them with "
+                            "alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task")
+        return
+    try:
+        hessians = list(teacher.hessians([_atoms(molecule, teacher) for molecule in molecules]))
+        if len(hessians) != len(molecules):
+            raise ValueError(f"Expected {len(molecules)} Hessians, got {len(hessians)}.")
+    except Exception as exc:
+        for molecule in molecules:
+            _fail(molecule, f"Teacher Hessian failed: {type(exc).__name__}: {exc}")
+        return
+    for molecule, hessian in zip(molecules, hessians):
+        try:
+            labels = labels_from_hessian(hessian, properties_list, QM_config, molecule.get_moleculeid(),
+                                         n_atoms=len(molecule.get_atoms()))
+        except (TypeError, ValueError) as exc:
+            _fail(molecule, f"Teacher Hessian failed: {exc}")
+            continue
+        molecule.store_results({**molecule.get_results(), **labels})
+
+
 def _split(teacher, molecules, stress, batch_error, exc):
     """Record ``exc`` as a lone structure's failure, or label each half of a failed batch on its own."""
     _free_memory()
@@ -435,8 +497,11 @@ def label_with_teacher(molecule_objects, QM_config, properties_list=None, gpus_p
                 _fail(molecule, reason)
             else:
                 groups.setdefault(tuple(bool(p) for p in molecule.get_atoms().get_pbc()), []).append(molecule)
+        from alframework.qm_interfaces.hessian_labels import hessian_form
         for group in groups.values():
             _evaluate(teacher, group, settings["compute_stress"])
+            if hessian_form(properties_list):
+                _add_hessians(teacher, group, properties_list, QM_config)
     return molecule_objects
 
 

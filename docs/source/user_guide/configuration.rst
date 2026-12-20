@@ -315,11 +315,12 @@ Property Names
 
 Each ``properties_list`` entry is ``"key": [dataset, scope, factor]``. The key is what the
 labeler computes, and ``dataset`` is the name it gets in the HDF5 shards, which trainers and
-fine-tuning read. The scope is ``system``, ``atomic`` or ``pair_atomic``, and the factor is a
-finite number. ALF checks the list when it starts: energies and gaps (``energy``, ``E0``,
-``dE01``) are ``system`` scalars, and forces (``forces``, ``F0``) are ``atomic``, since shards
-sort a frame's atoms and only atomic properties are sorted with them. Only the listed
-properties are checked in each label; other results a labeler returns are left alone.
+fine-tuning read. The scope is ``system``, ``atomic``, ``pair_atomic`` or, for a full
+:ref:`Hessian <qm-hessian-labels>`, ``atomic_matrix``. The factor is a finite number.
+At startup ALF checks that energies and gaps (``energy``, ``E0``, ``dE01``) are ``system``
+scalars and forces (``forces``, ``F0``) are ``atomic``. When writing a shard, ALF sorts
+forces with the atoms and applies the same permutation to both atom axes of a full
+Hessian. ALF checks each label against the listed properties and leaves other results alone.
 
 Each entry needs its own dataset name, and no entry can use a name the shard writer fills
 itself: ``species``, ``coordinates``, ``cell``, ``_id``, ``molecule_id``, ``topology_atom_ids``,

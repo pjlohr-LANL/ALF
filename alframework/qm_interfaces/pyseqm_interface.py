@@ -218,7 +218,13 @@ def pyseqm_excited_label_settings(QM_config):
     return settings, set(settings)
 
 
-@alf_task('QM', label_settings=pyseqm_label_settings)
+def validate_pyseqm_config(QM_config, master_config=None):
+    """Check the requested properties before submitting ground-state PySEQM batches."""
+    from alframework.qm_interfaces.hessian_labels import require_finite_differences
+    require_finite_differences((master_config or {}).get('properties_list'), 'PySEQM (pyseqm_task)')
+
+
+@alf_task('QM', validate_config=validate_pyseqm_config, label_settings=pyseqm_label_settings)
 def pyseqm_task(molecule_objects, QM_config):
     """Native batched PySEQM labeling on ALF's QM executor.
 

@@ -39,7 +39,7 @@ DEVICES = ('cpu', 'cuda')
 ENERGY_KEY, FORCES_KEY, STRESS_KEY = 'REF_energy', 'REF_forces', 'REF_stress'
 LINEAGE = 'fine_tune_lineage.json'
 # The rows each training frame adds to a fine-tuned copy's NTK basis, and so each adaptive pick adds too.
-NTK_ROWS = ('energy', 'forces')
+NTK_ROWS = ('energy', 'forces', 'hessian')
 #: A fine-tuned copy's record of its training split and NTK settings, and its fitted NTK basis.
 SPLIT_FILE, BASIS_FILE = 'training_split.json', 'ntk_basis.npz'
 #: ``fine_tune.ntk`` defaults every family shares: scales in eV and eV/Å, sketch size, seed and ridge factor.
@@ -77,13 +77,14 @@ def fine_tune_settings(ML_config, master_directory=None):
     return settings
 
 
-def ntk_settings(ntk, defaults):
+def ntk_settings(ntk, defaults, *, hessian=False):
     """Validate ``fine_tune.ntk`` against a fine-tuner's defaults, the same way for every fine-tuner.
 
-    ``rows`` chooses what each training frame adds to the basis: ``["energy", "forces"]`` (the default), or
-    ``["energy"]``, the AdaptNTK basis. Without force rows, ``force_scale`` is ``None``.
+    ``rows`` chooses what each training frame adds to the basis: ``["energy", "forces"]`` (the default),
+    ``["energy"]``, the AdaptNTK basis, or ``["energy", "forces", "hessian"]`` for a fine-tuner that trains on
+    Hessian labels (``hessian``), with ``hessian_scale`` in eV/Å². A scale for rows the basis lacks is ``None``.
     """
-    allowed = set(defaults) | {'rows'}
+    allowed = set(defaults) | {'rows', 'hessian_scale'}
     if not isinstance(ntk, dict) or set(ntk) - allowed:
         raise ValueError(f'fine_tune.ntk takes settings from {sorted(allowed)}.')
     rows = ntk.get('rows', ['energy', 'forces'])
@@ -91,16 +92,25 @@ def ntk_settings(ntk, defaults):
             or len(set(rows)) != len(rows):
         raise ValueError('fine_tune.ntk.rows must be a list of distinct row kinds.')
     if set(rows) - set(NTK_ROWS) or 'energy' not in rows:
-        raise ValueError(f'fine_tune.ntk.rows must be ["energy"] or ["energy", "forces"], not {rows!r}.')
+        raise ValueError(f'fine_tune.ntk.rows must be ["energy"], ["energy", "forces"], or ["energy", "forces", '
+                         f'"hessian"], not {rows!r}.')
+    if 'hessian' in rows:
+        if not hessian:
+            raise ValueError("fine_tune.ntk.rows includes 'hessian', but this fine-tuning doesn't train on Hessian "
+                             "labels; HIPPYNN does, with hessian_key or hvp_key.")
+        if 'forces' not in rows:
+            raise ValueError("fine_tune.ntk.rows with 'hessian' needs 'forces' too: the model trains on both.")
     # None is the recorded form of an unused scale, validated again in workers.
-    if 'forces' not in rows and ntk.get('force_scale') is not None:
-        raise ValueError('fine_tune.ntk.force_scale applies only when fine_tune.ntk.rows includes "forces".')
     merged = {**defaults, **ntk, 'rows': [kind for kind in NTK_ROWS if kind in rows]}
-    if 'forces' not in rows:
-        merged['force_scale'] = None
-    for key in ('energy_scale', 'force_scale', 'ridge_factor'):
-        if merged[key] is not None or key != 'force_scale':
-            finite_float(merged[key], f'fine_tune.ntk.{key}', positive=True)
+    for kind, key in (('forces', 'force_scale'), ('hessian', 'hessian_scale')):
+        if kind in rows:
+            finite_float(merged.get(key), f'fine_tune.ntk.{key}', positive=True)
+        elif ntk.get(key) is not None:
+            raise ValueError(f'fine_tune.ntk.{key} applies only when fine_tune.ntk.rows includes "{kind}".')
+        elif key in merged:
+            merged[key] = None
+    for key in ('energy_scale', 'ridge_factor'):
+        finite_float(merged[key], f'fine_tune.ntk.{key}', positive=True)
     integer(merged['sketch_dim'], 'fine_tune.ntk.sketch_dim', minimum=1)
     if type(merged['seed']) is not int or merged['seed'] < 0:
         raise ValueError('fine_tune.ntk.seed must be a nonnegative integer.')
