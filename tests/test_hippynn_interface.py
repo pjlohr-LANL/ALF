@@ -2054,6 +2054,28 @@ def test_separate_test_set_matches_the_training_arrays_and_leaves_them_alone(tmp
     assert len(train["energy"]) + len(database.splits["valid"]["energy"]) == 4
 
 
+@pytest.mark.parametrize("full,fit_hessian", [(True, True), (True, False), (False, True), (False, False)])
+def test_ntk_training_geometry_reads_only_the_probes_needed_for_the_fit(monkeypatch, full, fit_hessian):
+    from alframework.ml_interfaces.hippynn.ntk_basis import _training_geometries
+    from alframework.tools import h5_parallel
+
+    def read_group(path, group, keys):
+        assert keys == ({"Z", "R", "P"} if fit_hessian and not full else {"Z", "R"})
+        return {"Z": np.array([8, 1, 0]), "R": np.zeros((1, 3, 3)), "P": np.arange(18).reshape(1, 3, 2, 3)}
+
+    monkeypatch.setattr(h5_parallel, "read_group", read_group)
+    keys = dict(species="Z", coordinates="R", cell=None, hessian="H" if full else None,
+                hvp_probes=None if full else "P")
+    manifest = dict(keys=keys, dtypes={"coordinates": "float64"}, files=[dict(groups=[dict(path="mol", rows=[0])])])
+    frame, = _training_geometries(manifest, ["shard"], fit_hessian=fit_hessian)
+    if not fit_hessian:
+        assert not frame.info
+    elif full:
+        assert frame.info["hessian"] is True
+    else:
+        np.testing.assert_array_equal(frame.info["hessian_probes"], [[[0, 1, 2], [6, 7, 8]], [[3, 4, 5], [9, 10, 11]]])
+
+
 @pytest.mark.real_model
 @pytest.mark.slow
 @pytest.mark.science

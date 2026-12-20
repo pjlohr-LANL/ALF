@@ -35,8 +35,11 @@ def _kpoint_spacing(config):
 
 def validate_vasp_config(QM_config, master_config=None):
     """Check optional per-structure VASP settings at startup, and that the labels match those already stored."""
+    from alframework.qm_interfaces.hessian_labels import require_finite_differences
+    properties = (master_config or {}).get('properties_list')
+    require_finite_differences(properties, 'VASP_ase_calculator_task')
     _require_single_point(QM_config)
-    _require_stress_tensor(QM_config, (master_config or {}).get('properties_list'))
+    _require_stress_tensor(QM_config, properties)
     _check_configured_state(QM_config)
     _kpoint_spacing(QM_config)
     _slab_dipole_enabled(QM_config)

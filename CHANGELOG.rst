@@ -70,6 +70,11 @@ backend for training, sampling and benchmarks.
 Improvements
 ~~~~~~~~~~~~
 
+- **Ground-state Hessians.** Label full Hessians or directional products,
+  train or fine-tune HIPPYNN with them, and optionally include their rows in
+  an NTK basis. Adaptive acquisition can also rank frames by curvature
+  uncertainty using models trained on energies and forces alone.
+
 - For ground-state HIPPYNN sampling with TorchSim or ALCHEMI, set
   ``ntk_batch_size`` in ``batched_calculator_options`` to score several
   structures together at acquisition checks. The default of 1 preserves

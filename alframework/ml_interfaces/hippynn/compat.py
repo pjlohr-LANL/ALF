@@ -175,6 +175,17 @@ def keep_kernels_uncompiled():
         yield
 
 
+def hessian_nodes():
+    """HIPPYNN nodes for training on Hessian-vector products."""
+    from hippynn.graphs.nodes import physics
+
+    nodes = tuple(getattr(physics, name, None) for name in ('HVPNode', 'HVPVectorNode', 'TrueHVPNode'))
+    if None in nodes:
+        raise ImportError("Training on Hessian labels needs HVPNode from HIPPYNN's development branch. "
+                          "Install ALF with the full extra to use the supported revision.")
+    return nodes
+
+
 @contextmanager
 def plain_pytorch_kernels():
     """Select plain PyTorch for NTK derivatives and restore the previous kernels on exit.

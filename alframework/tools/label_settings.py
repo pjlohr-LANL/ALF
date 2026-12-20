@@ -82,7 +82,8 @@ def check_references(master, ml):
     settings = ml.get('fine_tune') or ml
     targets = [settings.get('energy_dataset', settings.get('energy_key', 'energy')),
                settings.get('forces_dataset', settings.get('force_key', 'forces' if ml.get('fine_tune') else None)),
-               settings.get('stress_dataset', settings.get('stress_key'))]
+               settings.get('stress_dataset', settings.get('stress_key')),
+               settings.get('hessian_key'), settings.get('hvp_key')]
     datasets = {spec[0] for spec in master['properties_list'].values()}
     selected = [key for key in targets if key is not None]
     if set(selected) - datasets:
