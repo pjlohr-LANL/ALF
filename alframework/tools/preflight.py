@@ -196,9 +196,18 @@ def check_loop_settings(master, *, starting=False):
                         unit='of loop passes')
 
 
+def _check_training_selection(ml, master, ml_config):
+    if 'training_selection' in master:
+        raise ValueError(f"Move training_selection {master['training_selection']!r} from the master configuration "
+                         "to the ML configuration.")
+    if 'training_selection' in ml_config:
+        require(ml, master['ML_task'], 'training_selection')
+
+
 def check_reloaded_stages(configs, builder, sampler, qm, ml, status):
     """Refuse reloaded ``configs`` that a stage's task would refuse at startup, or that no longer give it an argument
     it requires. A task's own check can read files, so call this only after an edit."""
+    _check_training_selection(ml, configs.master, configs.ML)
     for task, stage_config, given in (
         (builder, configs.builder, ('moleculeid', 'moleculeids', 'builder_config')),
         (sampler, configs.sampler, ('molecule_object', 'molecule_objects', 'sampler_config')),
@@ -300,6 +309,7 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
         if ml_config.get(key) is not None:
             require(ml, master['ML_task'], key)
             check(ml_config[key])
+    _check_training_selection(ml, master, ml_config)
     validate_task_config(ml, ml_config, master)
     if sampling.multi_trajectory:
         check_trained_models(sampler_config, ml_config)

@@ -1,7 +1,7 @@
 """Fine-tune a pretrained HIPPYNN model on ALF's labels, through ``fine_tuning.fine_tune_ensemble_task``.
 
 Each copy loads the pretrained graph and weights (``restart_db=False``), trains them with a fresh
-optimizer on every stored shard, and is written in HIPPYNN's usual layout, so every ALF loader for
+optimizer on its training split, and is written in HIPPYNN's usual layout, so every ALF loader for
 HIPPYNN ensembles reads it unchanged. The source is one model directory, which every copy starts
 from, or an ensemble directory of ``model-*`` members, where copy ``i`` starts from member ``i``.
 
@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from alframework.ml_interfaces.fine_tuning import NTK_DEFAULTS, run_ntk_fit
+from alframework.tools.capabilities import declares
 from alframework.tools.config import finite_float, integer
 
 E0_CHOICES = ('foundation', 'average')
@@ -31,6 +32,7 @@ CONTROLLER_DEFAULTS = dict(batch_size=32, eval_batch_size=64, max_epochs=200, te
 SCHEDULER_DEFAULTS = dict(max_batch_size=64, patience=20, factor=0.5)
 
 
+@declares('training_selection')
 class HippynnFineTuner:
     """Fine-tune a pretrained HIPPYNN model or ensemble. Settings come from ``fine_tune``.
 
@@ -71,6 +73,11 @@ class HippynnFineTuner:
                                   0 if settings['h5_test_dir'] is not None else settings['test_size'])
         except (TypeError, ValueError) as error:
             raise ValueError(f'fine_tune: {error}') from None
+        if settings.get('training_selection') is not None:
+            from alframework.ml_interfaces.hippynn.interface import check_selection_capacity
+
+            check_selection_capacity(settings['training_selection'],
+                                     settings['controller_options'].get('fraction_train_eval', 0.1))
         freeze = settings['freeze']
         if not isinstance(freeze, list) or not all(isinstance(entry, str) and entry for entry in freeze):
             raise ValueError('fine_tune.freeze must be a list of node names or parameter-name prefixes.')
@@ -374,6 +381,8 @@ def fine_tune_hippynn_member(arguments):
 
     settings, seed = arguments['settings'], int(arguments['seed'])
     record_split = settings.get('record_ntk_training_split', False)
+    selection = settings.get('training_selection')
+    record_groups = record_split or selection is not None
     source, member_dir = Path(arguments['source']), str(Path(arguments['member_dir']).resolve())
     device = 'cuda:0' if arguments['device'] == 'cuda' else 'cpu'
     torch.manual_seed(seed)
@@ -407,8 +416,8 @@ def fine_tune_hippynn_member(arguments):
             data = arguments['data']
             database = ALFPyAniDirectoryDB(directory=data['directory'], files=data['files'], allow_unfound=True,
                                            quiet=False, seed=seed, inputs=None, targets=None,
-                                           record_frame_groups=record_split, **schema)
-            if record_split:
+                                           record_frame_groups=record_groups, **schema)
+            if record_groups:
                 original_indices = database.arr_dict['indices'].cpu().numpy().copy()
             clean_arrays(database, db_info, settings, cell_key)
             print('Array Shapes After Cleaning')
@@ -427,6 +436,12 @@ def fine_tune_hippynn_member(arguments):
             else:
                 database.split_the_rest('train')
 
+            if selection is not None:
+                from alframework.ml_interfaces.hippynn.interface import apply_training_selection
+
+                apply_training_selection(database, selection, original_indices, settings['species_key'], seed,
+                                         h5_test_dir=settings['h5_test_dir'], energy_key=settings['energy_key'],
+                                         quadrupole_key=settings['quadrupole_key'])
             if record_split:
                 from alframework.ml_interfaces.hippynn.ntk_basis import capture_training_split, write_training_split
 

@@ -182,6 +182,66 @@ Training inventory
    so a shard that appears during the round is left for the next one. Fine-tuning
    does the same.
 
+.. _training-selection:
+
+Selecting Training Data
+-----------------------
+
+To limit the work per epoch as labels accumulate, add ``training_selection`` to the
+ML configuration. This example keeps up to 10,000 structures per ensemble member,
+roughly in proportion to how often each composition occurs in its training split.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "stratified",
+       "group_by": "composition",
+       "max_structures": 10000,
+       "seed": 42
+     }
+   }
+
+Ground- and excited-state HIPPYNN training and :doc:`fine_tuning` with HIPPYNN, MACE
+or UMA support selection on one or several nodes. For fine-tuning, put the block
+alongside ``fine_tune``. Omit ``training_selection`` to use the full training split.
+NeuroChem does not support selection.
+
+Each member reads the full set of shards, applies its filters and sets aside
+validation and test frames before selection. The selector sees only the training
+split. Holdouts can still differ between members and rounds. ALF keeps every
+stored label, so the next round can use a frame skipped this time. Skipped
+labels still count toward ``maximum_stored_labels``. Selection leaves the
+:ref:`retraining trigger <batching-retraining>` and any MACE ``fine_tune.replay_file``
+unchanged.
+
+* ``"method": "random"`` draws frames without replacement.
+* ``"method": "stratified"`` shuffles within groups and interleaves the groups
+  in proportion to their sizes. ``group_by`` takes ``"composition"`` (default,
+  the count of each element) or ``"shard"`` (the source HDF5 file). A small group
+  can go unrepresented.
+* For a rule of your own, set ``method`` to a Python function's import path.
+  See :ref:`extending-training-selectors`.
+
+Both built-in methods need one positive integer limit. Use ``max_structures`` to
+count frames or ``max_atoms`` to count atoms across frames of different sizes.
+With an atom limit, ALF skips whole frames that do not fit, so some of the
+budget can go unused. If a draw misses an element, ALF starts again by reserving
+frames for each element, rarest first, then fills the remaining space in the
+original draw order. This choice can miss a feasible combination. If it fails to
+cover all elements, increase the limit or supply a selector. For a small HIPPYNN
+subset, also check ``controller_options.fraction_train_eval`` below.
+
+ALF combines ``training_selection.seed`` (a nonnegative integer, default 0) with
+the member's split seed. With selection enabled, ground-state HIPPYNN training
+from scratch uses a repeatable split seed for each member. Change the selection
+seed to redraw from the same split for the same input data.
+
+Each member's ``training_selection.json`` records the settings, split seed,
+eligible and selected frame counts, selected atom count, source file fingerprints
+and selected HDF5 groups and rows. A member retry checks the settings and inputs
+before reusing a saved selection. A new training round makes a new selection.
+
 HIPPYNN Interface
 -----------------
 
@@ -445,6 +505,7 @@ ML Interface API Links
 You can link from this guide directly to API pages:
 
 * :doc:`ML interfaces package API <../api_documentation/alframework.ml_interfaces>`
+* :doc:`Training selection module <../api_documentation/alframework.tools.training_selection>`
 * :doc:`HIPPYNN interface module <../api_documentation/alframework.ml_interfaces.hippynn.interface>`
 * :doc:`NeuroChem interface module <../api_documentation/alframework.ml_interfaces.neurochem_interface>`
 * :doc:`Fine-tuning module <../api_documentation/alframework.ml_interfaces.fine_tuning>`, with its

@@ -37,6 +37,9 @@ have, and the checks that tell you, in your own tests, that a piece fits.
      - ``ML_task`` (master)
      - Takes ``ML_config``, ``h5_dir``, ``model_path`` and ``current_training_id``; returns
        ``(completed, current_training_id)``. See :ref:`extending-models`.
+   * - Training selector
+     - ``training_selection.method`` (ML)
+     - Chooses which frames in a member's training split to fit. See :ref:`extending-training-selectors`.
    * - Model for sampling
      - ``ase_calculator`` or ``batched_calculator`` (sampler)
      - A loader for the trained model; see :ref:`extending-models`.
@@ -97,9 +100,9 @@ that doesn't declare it reads them, at startup, rather than letting a task ignor
 
 The settings that need a declaration are the sampler's ``returned_metadata``, ``returned_momenta``,
 ``metadata_files`` and ``frame_spool`` (for ``data_by_reference``), and the trainer's ``shared_training_data``,
-``stream_final_evaluation``, ``h5_read_workers`` and ``h5_read_max_inflight_bytes``. ``alf_join_task`` takes
-``declares`` as well. A task that wraps a built-in one with ``functools.wraps``
-inherits its declarations.
+``stream_final_evaluation``, ``training_selection``, ``h5_read_workers`` and ``h5_read_max_inflight_bytes``.
+``alf_join_task`` takes ``declares`` as well. A task that wraps a built-in one with ``functools.wraps`` inherits
+its declarations.
 
 **Where your code runs.** The coordinator imports every task's module, and an engine's, to read its signature and
 declarations, so import GPU libraries such as PyTorch inside functions. A task's body runs on the workers of its
@@ -323,9 +326,70 @@ with the ``fine_tune`` settings, and it provides:
 * optionally ``SETTINGS``, a class attribute with the names of the ``fine_tune`` settings the adapter reads beyond
   those every family takes. ALF then checks the block's names at startup.
 
+If the adapter applies :ref:`training_selection <training-selection>`, decorate the
+class with ``@declares("training_selection")`` from ``alframework.tools.capabilities``
+and read ``settings.get("training_selection")``. For ASE frames, use
+``shard_atoms(..., include_frame_ids=True)`` and pass ``selection`` and ``member_dir``
+to :func:`~alframework.ml_interfaces.fine_tuning.split_frames`.
+
 Sampling also needs a loader for the copies; see :doc:`ml_interfaces`. :doc:`fine_tuning` describes
 what a round does around the adapter. Follow the family's own
 fine-tuning advice for its defaults, and say where they come from.
+
+.. _extending-training-selectors:
+
+Training Selectors
+------------------
+
+To choose a subset of each member's training split, set
+:ref:`training_selection.method <training-selection>` to a function that the coordinator
+and ML workers can import. For example, cap the number of frames **per composition**
+by defining this function in ``my_package/selection.py``.
+
+.. code-block:: python
+
+   from alframework.tools.config import integer
+
+   def per_composition(frames, *, rng, settings):
+       limit = integer(settings.get("limit"), "training_selection.settings.limit", minimum=1)
+       groups = {}
+       for i, frame in enumerate(frames):
+           groups.setdefault(tuple(sorted(frame.numbers)), []).append(i)
+       selected = []
+       for group in groups.values():
+           selected.extend(rng.choice(group, size=min(limit, len(group)), replace=False))
+       return selected
+
+In the ML configuration, put the function's options in ``settings`` (default ``{}``).
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "my_package.selection.per_composition",
+       "settings": {"limit": 100}
+     }
+   }
+
+``frames`` is a tuple of immutable ``TrainingFrame`` records. Each gives the absolute
+HDF5 file name (``shard``), the group path (``group``), the row within that group
+(``row``) and the atomic numbers without padding (``numbers``). Use the supplied NumPy
+generator ``rng`` for random draws. Return distinct zero-based positions in ``frames``.
+ALF uses them in input order. The subset must be nonempty and cover every element.
+If you also set ``max_structures`` or ``max_atoms``, ALF checks the result against that limit.
+
+Check the function on small inputs without reading a shard or training a model.
+
+.. code-block:: python
+
+   from alframework.testing import check_training_selector
+   from alframework.tools.training_selection import TrainingFrame
+
+   frames = [TrainingFrame("data.h5", "/group", i, numbers)
+             for i, numbers in enumerate([(1, 8), (8, 1), (1, 1, 8)])]
+   selection = {"method": "my_package.selection.per_composition", "settings": {"limit": 1}}
+   positions = check_training_selector(selection, frames)
+   assert len(positions) == 2 and positions[0] in (0, 1) and positions[1] == 2
 
 Checking A Piece In Your Own Tests
 ----------------------------------
@@ -344,6 +408,7 @@ Checking A Piece In Your Own Tests
        check_evaluator(load_my_model("models/model-0000", device="cpu"), [atoms for atoms in my_structures])
        check_engine("my_package.engines.MyEngine", my_structures, my_model)
 
-The checks cover what ALF relies on: IDs and periodicity, labels it can store and failures that say why, the
-evaluator's layout and finite values, and the engine's methods and step counts. They don't check the science.
+The checks cover IDs and periodicity, labels ALF can store and failures that say why, the evaluator's layout
+and finite values, the engine's methods and step counts, and the selector's frame positions and element coverage.
+They don't check the science.
 ALF's own tests run them on its built-in pieces.
