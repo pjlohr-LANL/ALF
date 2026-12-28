@@ -1,0 +1,90 @@
+"""Apply ``training_selection`` to a HIPPYNN member's database after it is screened and split.
+
+:mod:`alframework.ml_interfaces.training_selection` chooses the rows. This module maps HIPPYNN's training split back to
+rows in the label shards, keeps the chosen ones and stores their positions in the database's restarter, so a
+checkpoint reloads the same subset. Ground- and excited-state training and HIPPYNN fine-tuning share it.
+"""
+
+from pathlib import Path
+
+import numpy as np
+
+from alframework.ml_interfaces.training_selection import select_rows, validate_training_selection
+from alframework.tools import ensemble_training
+from alframework.tools.label_hdf5 import shard_fingerprint
+
+
+def check_selection_capacity(selection, fraction):
+    """Reject a cap that leaves HIPPYNN's per-epoch evaluation empty even with the largest allowed subset."""
+    # Every structure contains at least one atom, so either cap bounds the number of training rows.
+    key = 'max_atoms' if 'max_atoms' in selection else 'max_structures'
+    if key not in selection:
+        return
+    from alframework.ml_interfaces.hippynn.interface import check_train_eval_fraction
+
+    limit = selection[key]
+    try:
+        check_train_eval_fraction(limit, fraction)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f'training_selection.{key} {limit} and controller_options.fraction_train_eval '
+                         f'{fraction!r} must allow at least one evaluation frame. Increase the limit or choose a '
+                         'fraction in (0, 1] that selects a frame.') from error
+
+
+def validate_selection(config, default_fraction=0.1):
+    """The effective ``training_selection`` of an ML configuration, or None, checked against ``fraction_train_eval``."""
+    selection = validate_training_selection(config)
+    if selection is not None and ensemble_training.validated_gpus_per_member(config.get('gpus_per_member', 1)) == 1:
+        fraction = (config.get('controller_options') or {}).get('fraction_train_eval', default_fraction)
+        check_selection_capacity(selection, fraction)
+    return selection
+
+
+def apply_training_selection(database, selection, original_indices, species_key, split_seed, *,
+                             energy_key='energy', quadrupole_key=None, h5_test_dir=None):
+    """Select among this member's training rows after screening and splitting. Store the exact original positions
+    in its database restarter, so neither a later archive append nor a changed selector can redraw the subset.
+    Return the original positions kept for training and internal holdouts.
+    """
+    import torch
+
+    train = database.splits['train']
+    indices = train['indices'].cpu().numpy()
+    # HIPPYNN preserves source order when removing rows, even for preassigned, nonconsecutive database indices.
+    positions = np.flatnonzero(np.isin(original_indices, indices))
+    if (len(np.unique(original_indices)) != len(original_indices)
+            or not np.array_equal(original_indices[positions], indices)):
+        raise ValueError('Cannot map the HIPPYNN training split to unique rows in the label shards.')
+    if database.excited_state_properties is None:
+        frames = []
+        offset = 0
+        for shard, group, count in database.alf_frame_groups:
+            left, right = np.searchsorted(positions, (offset, offset + count))
+            frames.extend(dict(shard=shard, group=group, row=int(row)) for row in positions[left:right] - offset)
+            offset += count
+        if offset != len(original_indices):
+            raise ValueError('The HIPPYNN source groups do not match the original training database.')
+    else:
+        frames = [dict(shard=frame['file'], group='/' + frame['group'].lstrip('/'), row=frame['frame'])
+                  for frame in (database.alf_frame_manifest[i] for i in positions)]
+    selected = select_rows(selection, frames, train[species_key].cpu().numpy(), Path.cwd(), split_seed=split_seed)
+    if len(selected) < len(indices):
+        for key, values in train.items():
+            train[key] = values[selected]
+        train['split_indices'] = torch.arange(len(selected))
+
+    # An external test set has its own numbering and a member can also have validation alone.
+    held_out = ('test', 'valid') if h5_test_dir is None and 'test' in database.splits else ('valid',)
+    splits = {key: database.splits[key]['indices'].tolist() for key in held_out}
+    retained = np.isin(original_indices, [i for split in splits.values() for i in split])
+    retained[positions[selected]] = True
+    test_restarter = database.alf_test_restarter if h5_test_dir is not None else None
+    test_files = test_restarter.kwargs['files'] if test_restarter is not None else []
+    sources = [str(Path(database.directory or '.', file).absolute()) for file in database.files]
+    replay = dict(fingerprints={path: shard_fingerprint(path) for path in sources + test_files},
+                  inputs=database.inputs, targets=database.targets, energy_key=energy_key,
+                  quadrupole_key=quadrupole_key, test_restarter=test_restarter)
+    retained_indices = np.flatnonzero(retained).tolist()
+    database.restarter.kwargs.update(files=sources, selection_replay=replay, split_indices=splits,
+                                     cell_key=database.cell_key, retained_indices=retained_indices)
+    return retained_indices

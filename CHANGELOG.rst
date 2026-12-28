@@ -255,6 +255,12 @@ backend for training, sampling and benchmarks.
 Improvements
 ~~~~~~~~~~~~
 
+- Set ``training_selection`` in the ML configuration to limit each member's
+  training set by structure or atom count. HIPPYNN training and HIPPYNN,
+  MACE and UMA fine-tuning support random, stratified and custom selection.
+  Stratified selection groups frames by composition, set of elements or shard,
+  with proportional or equal shares. Each member records the rows it uses. The
+  stored labels and held-out splits stay intact.
 - Label molecules with ADF through ``ase_calculator_task`` and the optional
   ``ams`` extra. The PLAMS adapter passes the charge and multiplicity of
   each structure, checks electronic convergence and also supports periodic

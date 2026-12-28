@@ -349,7 +349,8 @@ differences:
        ALF distributes the requested held-out frame counts across the bins and retains at least one
        frame per split, including for small datasets. With either method, every element stays in
        training. The default is ``{"method": "random"}``.
-       A checkpoint restart reuses the saved split.
+       Optional :ref:`training_selection <training-selection>` applies only to the training frames
+       after this split. A checkpoint restart reuses the saved split.
    * - ``optimizer``
      - Must be ``AdamW``.
    * - ``batch_size``, ``eval_batch_size``, ``max_epochs``, ``termination_patience``
@@ -399,7 +400,8 @@ directory per member. Each member directory contains:
        Because it lists every frame, it grows with the dataset.
    * - ``training_input_manifest.json``
      - What the member trained on: the HDF5 files and their hashes, every frame, the frames
-       filtered out, and the train, validation, and test splits.
+       filtered out, and the train, validation, and test splits. With training selection,
+       ``unselected_indices`` lists frames that passed filtering but were left out of the training subset.
    * - ``member_composition.json``
      - Only the member's atomic numbers. Sampling reads this on every task, so it doesn't have
        to read the whole summary. Models without this file use the summary instead.

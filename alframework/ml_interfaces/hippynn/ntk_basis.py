@@ -10,23 +10,12 @@ import numpy as np
 
 from alframework.tools.config import finite_float, integer
 from alframework.tools.files import cached_sha256, write_json_atomic
+from alframework.tools.label_hdf5 import shard_fingerprint
 
 MANIFEST_FILE = "ntk_training_split.json"
 BASIS_FILE = "ntk_basis.npz"
 PREPARE_COMMAND = "python -m alframework.ml_interfaces.hippynn.ntk_basis prepare"
 CHECKPOINT_FILES = ("experiment_structure.pt", "best_model.pt")
-
-
-def _shard_fingerprint(path):
-    import h5py
-
-    from alframework.tools.label_hdf5 import LABEL_PARTS, validate_label_parts
-
-    with h5py.File(path, "r") as shard:
-        validate_label_parts(shard)
-        parts = json.loads(shard.attrs.get(LABEL_PARTS, "[]"))
-    return {"sha256": cached_sha256(path),
-            "parts": {name: cached_sha256(Path(path).parent / name) for name in parts}}
 
 
 def capture_training_split(database, original_indices, *, species_key, coordinates_key, cell_key,
@@ -52,7 +41,7 @@ def capture_training_split(database, original_indices, *, species_key, coordinat
             "energy": energy_key, "forces": force_key}
     dtypes = {role: str(train[key].dtype).split(".")[-1] for role, key in keys.items()
               if role in {"coordinates", "cell"} and key is not None}
-    sources = [{"path": path, **_shard_fingerprint(path), "groups": groups} for path, groups in files.items()]
+    sources = [{"path": path, **shard_fingerprint(path), "groups": groups} for path, groups in files.items()]
     return {"keys": keys, "dtypes": dtypes, "files": sources, "training_structure_count": int(selected.sum())}
 
 
@@ -94,7 +83,7 @@ def _checked_shards(manifest, shards):
     if len(paths) != len(files):
         raise ValueError("Provide one path per NTK training shard in manifest order.")
     for path, entry in zip(paths, files):
-        if _shard_fingerprint(path) != {key: entry[key] for key in ("sha256", "parts")}:
+        if shard_fingerprint(path) != {key: entry[key] for key in ("sha256", "parts")}:
             raise ValueError(f"{path} does not match the NTK training manifest in that position.")
     return paths
 

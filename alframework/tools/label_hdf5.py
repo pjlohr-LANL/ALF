@@ -273,6 +273,17 @@ def validate_label_parts(handle):
             raise FileNotFoundError(f'{handle.filename}: required label part {source} is missing')
 
 
+def shard_fingerprint(path):
+    """Identify a label shard and every backing file used by its virtual datasets."""
+    from alframework.tools.files import cached_sha256
+
+    with h5py.File(path, 'r') as shard:
+        validate_label_parts(shard)
+        parts = json.loads(shard.attrs.get(LABEL_PARTS, '[]'))
+    return {'sha256': cached_sha256(path),
+            'parts': {name: cached_sha256(Path(path).parent / name) for name in parts}}
+
+
 class LabelH5Writer:
     """Write groups of label arrays; the caller chooses the groups (see ``GROUP_BY``).
 

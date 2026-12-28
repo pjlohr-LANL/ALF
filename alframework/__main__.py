@@ -718,7 +718,7 @@ while True:
     if (not admitting and ML_task_queue.get_number() == 0 and newest_training_has_no_model(status)
             and not newest_training_failed):
         # An earlier process stopped during its last training, or that training failed. No later one replaces it.
-        print("The label budget is met, but training {:04d} gave no model. Training again, on every stored label."
+        print("The label budget is met, but training {:04d} gave no model. Training again from the stored labels."
               .format(status['current_training_id'] - 1), flush=True)
         with loop_timer.phase('store'):
             if held.successful():
