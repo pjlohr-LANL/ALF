@@ -40,9 +40,10 @@ have, and the checks that tell you, in your own tests, that a piece fits.
    * - Training selector
      - ``training_selection.method`` (ML)
      - Chooses which frames in a member's training split to fit. See :ref:`extending-training-selectors`.
-   * - Features and distances for FPS
+   * - Features and distances for training selection
      - ``training_selection.features.method`` and ``training_selection.metric`` (ML)
-     - Represent a structure and compare it with others. See :ref:`extending-training-fps`.
+     - Represent a structure and compare it with others. See :ref:`extending-training-fps`. To represent each
+       atom, see :ref:`extending-training-environments`.
    * - Model for sampling
      - ``ase_calculator`` or ``batched_calculator`` (sampler)
      - A loader for the trained model; see :ref:`extending-models`.
@@ -460,6 +461,52 @@ the last, which is farther from it than the first.
    frames = [TrainingFrame("data.h5", "/group", i, numbers) for i in range(3)]
    positions = check_training_selector(selection, frames, structures=structures)
    assert positions.tolist() == [1, 2]
+
+.. _extending-training-environments:
+
+Descriptors For Local Environments
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:ref:`training-environments` takes a function with the same arguments as a featurizer
+for FPS. Return a matrix of finite real values with one row per atom in input order,
+and the same width for every frame. There is no ``pooling`` setting. ALF compares rows of the
+same element by Euclidean distance.
+
+For example, SOAP vectors from `DScribe <https://singroup.github.io/dscribe/>`_ also
+describe angles between neighbors. They have many more entries than radial vectors and take
+longer to compute. Install DScribe in the environment of the ML workers and of the coordinator.
+Scaling each vector to unit length keeps every distance between 0 and √2.
+
+.. code-block:: python
+
+   from functools import lru_cache
+
+   import numpy as np
+   from dscribe.descriptors import SOAP
+
+   @lru_cache
+   def _soap(species, periodic, cutoff, n_max, l_max):
+       return SOAP(species=species, periodic=periodic, r_cut=cutoff, n_max=n_max, l_max=l_max)
+
+   def soap(atoms, *, species, settings):
+       vectors = _soap(species, bool(atoms.pbc.any()), **settings).create(atoms)
+       return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+
+Choose a tolerance for the new vectors. A value for radial vectors does not carry over.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "environments",
+       "max_structures": 10000,
+       "features": {
+         "method": "my_package.selection.soap",
+         "settings": {"cutoff": 5.0, "n_max": 8, "l_max": 6}
+       },
+       "tolerance": 0.05
+     }
+   }
 
 Checking A Piece In Your Own Tests
 ----------------------------------

@@ -225,6 +225,8 @@ unchanged.
   with fewer frames gives all of them, and the others divide the rest.
   With proportional shares, a small group can go unrepresented.
 * ``"method": "fps"`` uses :ref:`training-fps` to cover a range of geometries.
+* ``"method": "environments"`` compares atoms, and keeps frames that together hold
+  every distinct local environment. See :ref:`training-environments`.
 * For a rule of your own, set ``method`` to a Python function's import path.
   See :ref:`extending-training-selectors`.
 
@@ -250,15 +252,15 @@ Choose one positive integer limit for a built-in method.
 
 * ``max_structures`` keeps up to that many frames per member. With a limit of
   100, FPS takes the first 100 diversity picks, random draws 100 frames and
-  stratified divides those 100 picks among groups. All three keep the full
-  training split if it has 100 or fewer frames.
+  stratified divides those 100 picks among groups. Every built-in method keeps
+  the full training split if it has 100 or fewer frames.
 * ``max_atoms`` limits the total atoms across the selected structures. ALF
   skips whole frames that do not fit, so some of the budget can go unused.
 
 If a draw misses an element, ALF starts again by reserving
-frames for each element, rarest first. Random and stratified selection fill the
-remaining space in the original draw order. FPS restarts with the reserved
-frames. This can change which frames are kept and can miss a feasible
+frames for each element, rarest first. Random, stratified and environment
+selection fill the remaining space in the original draw order. FPS restarts with
+the reserved frames. This can change which frames are kept and can miss a feasible
 combination. If ALF fails to cover all elements, increase the limit or
 supply a selector. For a small HIPPYNN
 subset, also check ``controller_options.fraction_train_eval`` below.
@@ -309,7 +311,7 @@ alone and need no extra packages.
   ``"element_mean"``. ALF averages the vectors separately for centers of each
   element, using zeros for missing elements. For *S* elements in the training
   split, each vector has *S* × *S* × ``radial_bins`` entries. Averaging can
-  hide rare local environments.
+  hide a rare local environment, which :ref:`training-environments` keeps.
 * ``{"method": "pair_distances"}`` requires nonperiodic structures of the same
   composition with at least two atoms. ALF sorts distances in Å within each
   element pair, so reordering atoms leaves the vector unchanged. Its length
@@ -332,6 +334,80 @@ for all *N* training frames with *D* features each. If all frames fit, ALF
 skips the search. Otherwise it updates the nearest distances in batches,
 without storing all pairwise frame distances. For the built-in metrics, the
 search cost scales as *N* × *K* × *D* for *K* selected frames.
+
+.. _training-environments:
+
+Covering Local Environments
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``"method": "environments"`` when what matters is the surroundings of single
+atoms, such as a defect in a large cell or an uncommon neighbor in a mixture. ALF
+describes each atom by a vector and groups atoms of the same element whose vectors
+are close. It then picks the frame that adds the most new groups, repeats until every
+group is held, and fills the rest of the limit at random. With ``max_atoms``, it
+picks the frame that adds the most new groups per atom. Selection uses geometry alone,
+without labels or a model.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "environments",
+       "max_structures": 10000,
+       "features": {"method": "radial", "cutoff": 5.0, "radial_bins": 12},
+       "tolerance": 0.4
+     }
+   }
+
+* ``features`` (required) takes ``{"method": "radial"}``, with the ``cutoff`` and
+  ``radial_bins`` of :ref:`training-fps` but no ``pooling``, or
+  :ref:`a function of your own <extending-training-environments>`. The radial vector
+  holds distances to neighbors of each element and no angles. ``cutoff`` sets how much
+  of the surroundings counts. A value just beyond the bonded neighbors responds mostly to
+  bonds that break or form. A larger one also separates conformations and packing.
+* ``tolerance`` (positive, required) is the largest Euclidean distance from an atom's
+  vector to the center of its group, in the units of the vector. Radial vectors have no
+  units.
+* ``group_by`` (optional) and ``share`` divide the limit among groups of frames, as
+  for ``stratified``. Each group of frames then covers its own environments.
+
+The tolerance decides what counts as distinct. Adding or removing one neighbor at
+distance *r* changes a radial vector by about 0.67 × (1 + cos(π *r* / ``cutoff``)),
+which is 0.67 at half the cutoff and falls to zero at the cutoff. Set the tolerance
+below the change you want ALF to notice. Smaller values also separate thermal
+motion, so ALF finds more environments and needs more frames to hold them. If every
+group is held, each atom in the training split has an atom of its element within twice
+the tolerance in the selected frames.
+
+ALF prints how many environments it found and kept, and records them under
+``environments`` in ``training_selection.json``. If ``selected`` is lower than
+``found``, raise the limit or the tolerance to hold them all. ``element_sets`` gives the
+same counts for the frames with each set of elements. There, ``found_only_here`` counts the
+environments that no other set of elements has. These entries are absent when all
+frames fit the limit.
+
+For mixtures, this block divides the limit evenly among the sets of elements and
+covers the environments within each.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "environments",
+       "group_by": "elements",
+       "share": "equal",
+       "max_structures": 10000,
+       "features": {"method": "radial"},
+       "tolerance": 0.4
+     }
+   }
+
+For each new selection, a member describes every atom in its training split on one CPU
+process, which takes most of the time. The comparison grows with the number of atoms
+times the number of environments. ALF keeps one vector per environment in memory, not
+one per atom. It stops with an error above 50,000 environments, where the tolerance is
+too small to be useful. If all frames fit the limit, ALF keeps them and describes only
+the first frame, to check the settings.
 
 HIPPYNN Interface
 -----------------

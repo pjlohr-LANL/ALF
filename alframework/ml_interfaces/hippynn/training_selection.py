@@ -9,7 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
-from alframework.ml_interfaces.training_selection import select_rows, validate_training_selection
+from alframework.ml_interfaces.training_selection import (GEOMETRY_METHODS, select_rows,
+                                                           validate_training_selection)
 from alframework.tools import ensemble_training
 from alframework.tools.label_hdf5 import frame_boundary, shard_fingerprint
 
@@ -84,7 +85,8 @@ def apply_training_selection(database, selection, original_indices, species_key,
         frames = [dict(shard=frame['file'], group='/' + frame['group'].lstrip('/'), row=frame['frame'])
                   for frame in (database.alf_frame_manifest[i] for i in positions)]
     species = train[species_key].cpu().numpy()
-    structures = _selection_structures(database, frames, species) if selection.get('method') == 'fps' else None
+    structures = (_selection_structures(database, frames, species) if selection.get('method') in GEOMETRY_METHODS
+                  else None)
     selected = select_rows(selection, frames, species, Path.cwd(), split_seed=split_seed, structures=structures)
     if len(selected) < len(indices):
         for key, values in train.items():

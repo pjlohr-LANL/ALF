@@ -985,7 +985,7 @@ def test_larger_molecules_match_upstream_hippynn_reader(tmp_path, readers):
         np.testing.assert_array_equal(actual.arr_dict[key].numpy(), value.numpy())
 
 
-@pytest.mark.parametrize("method", ["random", "fps"])
+@pytest.mark.parametrize("method", ["random", "fps", "environments"])
 def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, readers, monkeypatch, method):
     from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection
     from alframework.ml_interfaces.training_selection import validate_training_selection
@@ -1006,17 +1006,21 @@ def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, re
 
     def periodicity(atoms, *, species, settings):
         seen.append(atoms)
-        return [float(atoms.pbc.all())]
+        value = [float(atoms.pbc.all())]
+        return value if method == "fps" else [value] * len(atoms)
 
     config = {"training_selection": {"method": method, "max_structures": 2}}
-    if method == "fps":
+    if method != "random":
         monkeypatch.setattr(sys.modules[__name__], "periodicity", periodicity, raising=False)
         config["training_selection"]["features"] = {"method": f"{__name__}.periodicity"}
+    if method == "environments":
+        config["training_selection"]["tolerance"] = 0.5
     apply_training_selection(db, validate_training_selection(config), original, "Z", 1)
     selected = db.splits["train"]["indices"].tolist()
     assert len(selected) == 2 and set(selected) <= {1, 4, 5}
-    if method == "fps":
-        assert selected == [1, 4]  # Row 4 is the only periodic training frame.
+    if method != "random":
+        # Row 4 is the only periodic training frame.
+        assert selected == [1, 4] if method == "fps" else 4 in selected
         assert [len(atoms) for atoms in seen] == [3, 4, 4]
         for atoms, first, periodic in zip(seen, [9, 200, 212], [False, True, False], strict=True):
             np.testing.assert_array_equal(atoms.positions, first + np.arange(3 * len(atoms)).reshape(-1, 3))

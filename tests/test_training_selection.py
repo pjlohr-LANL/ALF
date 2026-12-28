@@ -10,6 +10,9 @@ from alframework.testing import ContractError, check_training_selector
 from alframework.ml_interfaces.training_selection import TrainingFrame, select_rows, validate_training_selection
 
 
+ENVIRONMENTS = dict(method='environments', features={'method': 'radial'}, tolerance=0.3, max_structures=2)
+
+
 def _frames():
     return tuple(TrainingFrame('a' if i < 6 else 'b', '/g', i, (1, 8) if i % 2 else (8, 1, 1)) for i in range(8))
 
@@ -31,6 +34,13 @@ def _frames():
     (dict(method='numpy.asarray'), 'method'),
     (dict(method='numpy.pi'), 'method'),
     (dict(method='missing_package.selector'), 'method'),
+    (dict(ENVIRONMENTS, tolerance=0), 'tolerance'),
+    (dict(ENVIRONMENTS, tolerance=None), 'tolerance'),
+    (dict(ENVIRONMENTS, features={'method': 'pair_distances'}), 'features.method'),
+    (dict(ENVIRONMENTS, features={'method': 'radial', 'pooling': 'element_mean'}), 'pooling'),
+    (dict(ENVIRONMENTS, share='equal'), 'group_by'),
+    (dict(ENVIRONMENTS, metric='euclidean'), 'metric'),
+    ({key: value for key, value in ENVIRONMENTS.items() if key != 'max_structures'}, 'max_structures'),
 ])
 def test_training_selection_rejects_unusable_settings_before_training(value, reason):
     with pytest.raises(ValueError, match=reason):
@@ -249,3 +259,101 @@ def test_fps_checks_geometry_and_metric_compatibility_before_a_budget_is_binding
     frames = (TrainingFrame('a', 'g', 0, (1,)),)
     with pytest.raises(ContractError, match='cosine.*nonzero'):
         check_training_selector(block, frames, structures=[Atoms('H')])
+
+
+def x_positions(atoms, *, species, settings):
+    """One number per atom, so that a structure's coordinates spell out its local environments."""
+    return atoms.positions[:, :1] * settings.get('scale', 1)
+
+
+def _spelled(*structures):
+    """Structures of (element, environment) atoms, with their training frames."""
+    from ase import Atoms
+
+    structures = [Atoms([z for z, _ in atoms], positions=[[x, 0, 0] for _, x in atoms]) for atoms in structures]
+    return structures, tuple(TrainingFrame('a', '/g', i, tuple(int(z) for z in a.numbers))
+                             for i, a in enumerate(structures))
+
+
+def _spelled_policy(**settings):
+    return dict(dict(method='environments', features={'method': f'{__name__}.x_positions'}, tolerance=0.5), **settings)
+
+
+def test_environment_selection_keeps_frames_that_together_hold_every_environment():
+    # Frame 5 alone holds H at 9, and frame 2 alone holds O at 3. O at 0 is distinct from H at 0.
+    structures, frames = _spelled([(1, 0), (8, 0)], [(1, 0), (8, 0.2)], [(1, 0), (8, 3)], [(1, 0.1), (8, 0)],
+                                  [(1, 0), (8, 0.1)], [(1, 9), (8, 0)])
+    # Any third frame completes the draw, so it changes with the seed.
+    draws = {tuple(check_training_selector(_spelled_policy(max_structures=3), frames, structures=iter(structures),
+                                           split_seed=seed)) for seed in range(20)}
+    assert len(draws) > 2 and all(len(rows) == 3 and {2, 5} < set(rows) for rows in draws)
+
+
+def test_environment_selection_spends_an_atom_budget_where_it_adds_the_most_per_atom():
+    big = [(1, x) for x in range(6)]
+    structures, frames = _spelled(big, [(1, 0), (1, 1), (1, 2)], [(1, 3), (1, 4), (1, 5)], [(1, 0)] * 6)
+    assert list(check_training_selector(_spelled_policy(max_structures=1), frames, structures=structures)) == [0]
+    structures, frames = _spelled(big + [(1, 0)] * 6, *([(z.number, z.x) for z in atoms] for atoms in structures[1:]))
+    assert list(check_training_selector(_spelled_policy(max_atoms=6), frames, structures=structures)) == [1, 2]
+
+
+def test_environment_selection_covers_each_set_of_elements_within_its_share():
+    binary = [[(3, 0), (17, 0)]] * 8 + [[(3, 5), (17, 0)]]
+    ternary = [[(3, 0), (11, 0), (17, 0)]] * 3 + [[(3, 7), (11, 0), (17, 0)], [(3, 0), (11, 8), (17, 0)]]
+    structures, frames = _spelled(*binary, *ternary)
+    policy = _spelled_policy(max_structures=6, group_by='elements', share='equal')
+    for seed in range(5):
+        rows = check_training_selector(policy, frames, structures=structures, split_seed=seed)
+        assert {8, 12, 13} < set(rows) and sum(row < 9 for row in rows) == 3 == sum(row >= 9 for row in rows)
+
+
+@pytest.mark.science
+def test_environment_selection_keeps_the_only_cell_with_an_antisite_pair():
+    from ase.build import bulk
+
+    rng = np.random.default_rng(3)
+    structures = []
+    for i in range(30):
+        atoms = bulk('NaCl', 'rocksalt', a=5.64, cubic=True).repeat(2)
+        atoms.set_cell(atoms.cell * rng.uniform(0.97, 1.03), scale_atoms=True)
+        atoms.positions += rng.normal(scale=0.08, size=atoms.positions.shape)
+        structures.append(atoms)
+    anion = next(j for j in np.argsort(-structures[17].get_distances(0, range(64), mic=True))
+                 if structures[17].numbers[j] == 17)
+    structures[17].numbers[[0, anion]] = 17, 11
+    frames = tuple(TrainingFrame('a', '/g', i, tuple(int(z) for z in a.numbers)) for i, a in enumerate(structures))
+    for seed in range(5):
+        assert 17 in check_training_selector(ENVIRONMENTS, frames, structures=structures, split_seed=seed)
+
+
+def test_environment_coverage_is_recorded_once_and_replayed_without_geometries(tmp_path, capsys):
+    shard = tmp_path / 'train.h5'
+    with h5py.File(shard, 'w') as handle:
+        handle['g/energy'] = np.arange(4)
+    structures, frames = _spelled([(3, 0), (17, 0)], [(3, 5), (17, 0)], [(3, 5), (11, 0), (17, 9)],
+                                  [(3, 0), (11, 0), (17, 9)])
+    records = [dict(shard=str(shard), group='/g', row=i) for i in range(4)]
+    args = (_spelled_policy(max_structures=2), records, [frame.numbers for frame in frames], tmp_path)
+    rows = select_rows(*args, split_seed=2, structures=structures)
+    assert len(rows) == 2 and min(rows) < 2 <= max(rows)
+    record = json.loads((tmp_path / 'training_selection.json').read_text())['environments']
+    # Li at 0 and at 5, Cl at 0 and at 9, and Na. The mixture alone holds Na and Cl at 9.
+    assert (record['found'], record['selected']) == (5, 5)
+    assert record['element_sets'] == [
+        dict(elements=['Li', 'Cl'], frames=2, selected_frames=1, found=3, selected=2, found_only_here=1),
+        dict(elements=['Li', 'Na', 'Cl'], frames=2, selected_frames=1, found=4, selected=3, found_only_here=2)]
+    assert 'kept 5 of 5 local environments in 2 of 4' in capsys.readouterr().out
+    assert list(select_rows(*args, split_seed=2)) == list(rows) and not capsys.readouterr().out
+    with pytest.raises(ValueError, match='settings'):
+        select_rows(dict(args[0], tolerance=0.4), *args[1:], split_seed=2)
+
+
+def test_environment_selection_checks_the_descriptor_before_a_budget_is_binding():
+    structures, frames = _spelled([(1, 0)], [(1, 5)])
+    policy = _spelled_policy(max_structures=2)
+    assert list(check_training_selector(policy, frames, structures=iter(structures))) == [0, 1]
+    policy['features']['settings'] = {'scale': float('inf')}
+    with pytest.raises(ContractError, match='NaN or infinity'):
+        check_training_selector(policy, frames, structures=[structures[1], structures[1]])
+    with pytest.raises(ContractError, match='structures'):
+        check_training_selector(policy, frames)

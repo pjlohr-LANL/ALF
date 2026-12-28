@@ -46,13 +46,13 @@ def _call(task, *sources):
 def check_training_selector(selection, frames, *, split_seed=0, structures=None):
     """Check a selection block against eligible TrainingFrame objects without writing a manifest.
 
-    For FPS, supply a matching iterable of ASE Atoms as ``structures`` in training order.
+    For ``fps`` and ``environments``, supply a matching iterable of ASE Atoms as ``structures`` in training order.
     """
     from alframework.ml_interfaces.training_selection import training_positions, validate_training_selection
 
     try:
         options = validate_training_selection({'training_selection': selection})
-        return training_positions(options, tuple(frames), split_seed, structures=structures)
+        return training_positions(options, tuple(frames), split_seed, structures=structures)[0]
     except ValueError as exc:
         raise ContractError(str(exc)) from exc
 

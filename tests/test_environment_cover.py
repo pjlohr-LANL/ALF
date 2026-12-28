@@ -1,0 +1,44 @@
+"""Atoms group by element and distance, and the first structures in a cover hold every group."""
+
+import numpy as np
+import pytest
+
+from alframework.tools import environment_cover
+from alframework.tools.environment_cover import cover_order, environment_groups
+
+
+@pytest.mark.parametrize('block', [1, 7, 10_000])
+def test_atoms_share_a_group_only_within_twice_the_tolerance_and_never_across_elements(monkeypatch, block):
+    monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', block)
+    monkeypatch.setattr(environment_cover, 'BLOCK_DISTANCES', 5)
+    rng = np.random.default_rng(4)
+    channels, vectors = rng.integers(0, 2, 120), rng.uniform(0, 3, (120, 2))
+    # One atom per structure exposes the group of each atom.
+    groups, count = environment_groups(((channels[[i]], vectors[[i]]) for i in range(120)), 0.5)
+    labels = np.concatenate(groups)
+    assert len(groups) == len(labels) == 120 and set(labels) == set(range(count)) and 2 < count < 120
+    for label in range(count):
+        members = labels == label
+        assert len(set(channels[members])) == 1
+        assert np.linalg.norm(vectors[members][:, None] - vectors[members], axis=-1).max() <= 1.0
+    # A shift apart by more than the tolerance is a new environment in any order.
+    for x in (0.49, 0.51):
+        pair = [(np.array([0]), np.array([[value]])) for value in (0.0, x)]
+        assert environment_groups(iter(pair), 0.5)[1] == environment_groups(reversed(pair), 0.5)[1] == 1 + (x > 0.5)
+
+
+def test_a_tolerance_that_separates_every_atom_stops_with_the_setting_to_change(monkeypatch):
+    monkeypatch.setattr(environment_cover, 'MAX_GROUPS', 5)
+    monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 2)
+    atoms = ((np.array([i % 2]), np.array([[float(i)]])) for i in range(20))
+    with pytest.raises(ValueError, match='training_selection.tolerance 0.1 .* 5 local environments.*Increase'):
+        environment_groups(atoms, 0.1)
+
+
+def test_a_cover_starts_with_the_most_new_groups_per_cost_and_then_keeps_the_order_given():
+    groups = [np.array(g) for g in ([0], [0, 1, 2], [2, 3], [0, 1, 2], [3, 4], [1])]
+    # Structure 1 ties with 3 and comes first. Structure 4 then adds two groups, which leaves nothing for the rest.
+    assert cover_order([5, 1, 3, 0, 2, 4], groups, [1] * 6) == [1, 4, 5, 3, 0, 2]
+    assert cover_order([5, 3, 1, 0, 2, 4], groups, [1] * 6) == [3, 4, 5, 1, 0, 2]
+    # At this cost, structure 1 adds less per atom than the small ones.
+    assert cover_order(range(6), groups, [1, 9, 1, 9, 1, 1]) == [2, 0, 4, 5, 1, 3]

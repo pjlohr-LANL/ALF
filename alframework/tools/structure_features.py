@@ -106,14 +106,19 @@ def _custom_values(output, pool, n_atoms, source):
     return values if pool else values.astype(float, copy=True)
 
 
-def validate_features(block):
-    """Return the effective settings for a frame descriptor, checking custom signatures before training."""
+def validate_features(block, *, per_atom=False):
+    """Return the effective descriptor settings, checking custom signatures before training.
+
+    With ``per_atom``, the descriptor keeps one vector per atom, so it takes no ``pooling``.
+    """
     if not isinstance(block, dict):
         raise ValueError(f'training_selection.features must be an object with a method. Received {block!r}.')
     method = block.get('method')
-    if not isinstance(method, str) or (method not in ('pair_distances', 'radial') and '.' not in method):
-        raise ValueError(f"training_selection.features.method received {method!r}. Use 'pair_distances', "
-                         "'radial' or the dotted name of a function accepting (atoms, *, species, settings).")
+    built_in = ('radial',) if per_atom else ('pair_distances', 'radial')
+    if not isinstance(method, str) or (method not in built_in and '.' not in method):
+        raise ValueError(f"training_selection.features.method received {method!r}. Use "
+                         f"{', '.join(map(repr, built_in))} or the dotted name of a function accepting "
+                         "(atoms, *, species, settings).")
     options = {'method': method}
     if method == 'radial':
         options['cutoff'] = finite_float(block.get('cutoff', RADIAL_CUTOFF), 'training_selection.features.cutoff',
@@ -126,7 +131,7 @@ def validate_features(block):
         if not isinstance(settings, dict):
             raise ValueError(f'training_selection.features.settings must be an object. Received {settings!r}.')
         options['settings'] = settings
-    if method != 'pair_distances':
+    if method != 'pair_distances' and not per_atom:
         allowed = ('element_mean',) if method == 'radial' else ('none', 'element_mean')
         pooling = block.get('pooling', allowed[0])
         if pooling not in allowed:
@@ -138,6 +143,40 @@ def validate_features(block):
     return options
 
 
+def _describer(features, species):
+    """Return a function giving one structure's vectors, one per atom or, from a custom function, one for the frame."""
+    if features['method'] == 'radial':
+        centers = np.linspace(0, features['cutoff'], features['radial_bins'])
+        return lambda atoms, channels, per_atom, source: _radial(atoms, channels, len(species), centers,
+                                                                 features['cutoff'])
+    function = load_module_from_string(features['method'])
+
+    def describe(atoms, channels, per_atom, source):
+        output = function(atoms, species=species, settings=deepcopy(features['settings']))
+        return _custom_values(output, per_atom, len(atoms), source)
+
+    return describe
+
+
+def atom_vectors(structures, features, *, species):
+    """Yield each structure's element channels, which index ``species``, and one finite vector per atom.
+
+    Pass settings from :func:`validate_features` with ``per_atom``. Structures are read one at a time.
+    """
+    describe, elements, width = _describer(features, species), np.asarray(species), None
+    for i, atoms in enumerate(structures):
+        source = f"training_selection.features {features['method']!r} at frame {i}"
+        channels = _channels(atoms, elements, source)
+        # The caller can hold several structures at once, so detach the rows from a plug-in's reusable buffers.
+        vectors = np.array(describe(atoms, channels, True, source), dtype=float)
+        if not np.isfinite(vectors).all():
+            raise ValueError(f'{source} produced NaN or infinity. Return only finite features.')
+        width = width or vectors.shape[1]
+        if vectors.shape[1] != width:
+            raise ValueError(f'{source} produced width {vectors.shape[1]}. Return width {width} for every structure.')
+        yield channels, vectors
+
+
 def feature_matrix(structures, features, *, species):
     """Return one finite feature vector per geometry from an iterable of ASE structures.
 
@@ -147,10 +186,7 @@ def feature_matrix(structures, features, *, species):
     """
     method = features['method']
     pool = features.get('pooling') == 'element_mean'
-    if method == 'radial':
-        centers = np.linspace(0, features['cutoff'], features['radial_bins'])
-    elif method != 'pair_distances':
-        function = load_module_from_string(method)
+    describe = None if method == 'pair_distances' else _describer(features, species)
     elements = np.asarray(species)
     rows = []
     for i, atoms in enumerate(structures):
@@ -167,11 +203,8 @@ def feature_matrix(structures, features, *, species):
                 raise ValueError(f'{source} needs one composition. Received {current} after {composition}. '
                                  'Use radial features for mixed compositions.')
             values = pair_descriptor(atoms.positions[None], atoms.numbers)[0]
-        elif method == 'radial':
-            values = _radial(atoms, channels, len(species), centers, features['cutoff'])
         else:
-            output = function(atoms, species=species, settings=deepcopy(features['settings']))
-            values = _custom_values(output, pool, len(atoms), source)
+            values = describe(atoms, channels, pool, source)
         vector = _element_mean(values, channels, len(species)) if pool else values
         if not np.isfinite(vector).all():
             raise ValueError(f'{source} produced NaN or infinity. Return only finite features.')

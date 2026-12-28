@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 
-from alframework.tools.structure_features import feature_matrix, validate_features
+from alframework.tools.structure_features import atom_vectors, feature_matrix, validate_features
 
 
 @pytest.mark.science
@@ -111,3 +111,31 @@ def test_features_reject_nonfinite_or_misshapen_custom_outputs(pooling, output):
 def test_feature_errors_locate_the_malformed_structure(structure, reason):
     with pytest.raises(ValueError, match=f'training_selection.features.*frame 1.*{reason}'):
         feature_matrix([Atoms('H'), structure], validate_features({'method': 'radial'}), species=(1, 8))
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('cutoff', [5.0, 6.0])
+def test_one_neighbor_changes_a_radial_vector_by_an_amount_set_by_its_distance_and_the_cutoff(cutoff):
+    features = validate_features({'method': 'radial', 'cutoff': cutoff}, per_atom=True)
+    for distance in (2.0, cutoff / 2, 4.0):
+        structures = [Atoms('OH', positions=[[0, 0, 0], [distance, 0, 0]])]
+        (channels, vectors), = atom_vectors(structures, features, species=(1, 8))
+        assert channels.tolist() == [1, 0] and vectors.shape == (2, 24)
+        # The user guide gives this size, so that users can choose a tolerance.
+        expected = 0.67 * (1 + np.cos(np.pi * distance / cutoff))
+        np.testing.assert_allclose(np.linalg.norm(vectors, axis=1), expected, rtol=0.01)
+
+
+BUFFER = np.zeros((2, 1))
+
+
+def reused_buffer(atoms, *, species, settings):
+    BUFFER[:] = atoms.positions[:, :1]
+    return BUFFER
+
+
+def test_atom_vectors_keep_each_structures_values_when_a_custom_function_reuses_its_array():
+    features = validate_features({'method': f'{__name__}.reused_buffer'}, per_atom=True)
+    structures = [Atoms('H2', positions=[[x, 0, 0], [x + 1, 0, 0]]) for x in (0, 5)]
+    held = list(atom_vectors(structures, features, species=(1,)))
+    assert [vectors.ravel().tolist() for _, vectors in held] == [[0, 1], [5, 6]]
