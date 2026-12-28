@@ -9,9 +9,10 @@ from pathlib import Path
 
 import numpy as np
 
-from alframework.ml_interfaces.training_selection import select_rows, validate_training_selection
+from alframework.ml_interfaces.training_selection import (GEOMETRY_METHODS, select_rows,
+                                                           validate_training_selection)
 from alframework.tools import ensemble_training
-from alframework.tools.label_hdf5 import shard_fingerprint
+from alframework.tools.label_hdf5 import frame_boundary, shard_fingerprint
 
 
 def check_selection_capacity(selection, fraction):
@@ -38,6 +39,22 @@ def validate_selection(config, default_fraction=0.1):
         fraction = (config.get('controller_options') or {}).get('fraction_train_eval', default_fraction)
         check_selection_capacity(selection, fraction)
     return selection
+
+
+def _selection_structures(database, frames, species):
+    """Use the screened training coordinates in the model's atom order, without zero padding."""
+    from ase import Atoms
+
+    train = database.splits['train']
+    positions = train[database.coordinates_key].cpu().numpy()
+    for i, (frame, numbers, xyz) in enumerate(zip(frames, species, positions, strict=True)):
+        source = database._explicit_boundaries.get((frame['shard'], frame['group']))
+        if source is None:
+            cell, pbc = frame_boundary(train, i, database.cell_key)
+        else:
+            cell, pbc = frame_boundary(source, frame['row'], database.cell_key or 'cell')
+        keep = numbers != 0
+        yield Atoms(numbers=numbers[keep], positions=xyz[keep], cell=cell, pbc=pbc)
 
 
 def apply_training_selection(database, selection, original_indices, species_key, split_seed, *,
@@ -67,7 +84,10 @@ def apply_training_selection(database, selection, original_indices, species_key,
     else:
         frames = [dict(shard=frame['file'], group='/' + frame['group'].lstrip('/'), row=frame['frame'])
                   for frame in (database.alf_frame_manifest[i] for i in positions)]
-    selected = select_rows(selection, frames, train[species_key].cpu().numpy(), Path.cwd(), split_seed=split_seed)
+    species = train[species_key].cpu().numpy()
+    structures = (_selection_structures(database, frames, species) if selection.get('method') in GEOMETRY_METHODS
+                  else None)
+    selected = select_rows(selection, frames, species, Path.cwd(), split_seed=split_seed, structures=structures)
     if len(selected) < len(indices):
         for key, values in train.items():
             train[key] = values[selected]

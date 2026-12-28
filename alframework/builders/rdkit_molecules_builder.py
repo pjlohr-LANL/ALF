@@ -24,9 +24,11 @@ from alframework.tools.config import finite_float, integer
 from alframework.builders.external_geometry_builder import build_external_geometries
 from alframework.builders.external_geometry_builder import molecular_collection_builder_task as rdkit_collection_builder_task
 from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS
+from alframework.tools.farthest_point import farthest_point_order
 from alframework.tools.files import cached_sha256, resolve_path
 from alframework.tools.molecular_topology import import_rdkit
 from alframework.tools.molecules import MOLECULE_ID
+from alframework.tools.structure_features import pair_descriptor
 from alframework.tools.tasks import alf_task
 
 
@@ -282,33 +284,6 @@ def generate_pool(settings, context):
         frames.extend(accepted)
         strata.extend([(level, 2)] * quota)
     return np.asarray(frames), np.asarray(strata, dtype=np.int64), diagnostics
-
-
-def pair_descriptor(coordinates, numbers):
-    """Unscaled pair distances sorted within each unordered element-pair type."""
-    numbers = np.asarray(numbers)
-    first, second = np.triu_indices(len(numbers), 1)
-    low, high = np.minimum(numbers[first], numbers[second]), np.maximum(numbers[first], numbers[second])
-    distances = np.linalg.norm(coordinates[:, first] - coordinates[:, second], axis=-1)
-    return np.concatenate([np.sort(distances[:, (low == a) & (high == b)], axis=1)
-                           for a, b in sorted(set(zip(low.tolist(), high.tolist())))], axis=1)
-
-
-def farthest_point_order(features, count):
-    """Centroid-nearest start, max–min traversal, lowest-row tie breaking."""
-    features = np.asarray(features, dtype=float)
-    if features.ndim != 2 or not np.isfinite(features).all() or not 0 < count <= len(features):
-        raise ValueError('FPS needs finite 2D features and 0 < count <= population size.')
-    order = np.empty(count, dtype=np.int64)
-    order[0] = np.argmin(((features - features.mean(axis=0)) ** 2).sum(axis=1))
-    nearest, chosen = np.full(len(features), np.inf), np.zeros(len(features), dtype=bool)
-    chosen[order[0]] = True
-    for position in range(1, count):
-        nearest = np.minimum(nearest, np.sqrt(((features - features[order[position-1]]) ** 2).sum(axis=1)))
-        nearest[chosen] = -1.
-        order[position] = np.argmax(nearest)
-        chosen[order[position]] = True
-    return order
 
 
 def select_seeds(coordinates, numbers, strata, count, n_levels):

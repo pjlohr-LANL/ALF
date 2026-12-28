@@ -230,10 +230,11 @@ def split_frames(frames, fraction, seed, *, selection=None, member_dir=None):
     parts = random_split(len(frames), test_size=0, valid_size=fraction, seed=seed)
     train, valid, _ = keep_elements_in_training(parts, [atoms.numbers for atoms in frames])
     if selection is not None:
-        from alframework.ml_interfaces.training_selection import select_rows
+        from alframework.ml_interfaces.training_selection import GEOMETRY_METHODS, select_rows
 
+        structures = (frames[i] for i in train) if selection.get('method') in GEOMETRY_METHODS else None
         rows = select_rows(selection, [frames[i].info['alf_frame'] for i in train],
-                           [frames[i].numbers for i in train], member_dir, split_seed=seed)
+                           [frames[i].numbers for i in train], member_dir, split_seed=seed, structures=structures)
         train = train[rows]
     return [frames[i] for i in train], [frames[i] for i in valid]
 

@@ -985,23 +985,47 @@ def test_larger_molecules_match_upstream_hippynn_reader(tmp_path, readers):
         np.testing.assert_array_equal(actual.arr_dict[key].numpy(), value.numpy())
 
 
-def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, readers, monkeypatch):
+@pytest.mark.parametrize("method", ["random", "fps", "environments"])
+def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, readers, monkeypatch, method):
     from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection
     from alframework.ml_interfaces.training_selection import validate_training_selection
 
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "data.h5"
     schema = write_dataset(path, sizes=(3, 6, 4), custom=True)
-    db = readers[0](str(tmp_path), inputs=None, targets=None, allow_unfound=True, quiet=True, seed=1,
-                    record_frame_groups=True, **schema)
+    with h5py.File(path, "a") as handle:
+        for group in handle.values():
+            group.move("cell", "lattice")
+            group["pbc"] = [[True] * 3, [False] * 3]
+    db = readers[0](str(tmp_path), inputs=["xyz", "Z", "lattice"], targets=["energy", "grad"], quiet=True,
+                    seed=1, record_frame_groups=True, cell_key="lattice", **schema)
     original = db.arr_dict["indices"].numpy().copy()
-    db.inputs, db.targets = ["xyz", "Z"], ["energy", "grad"]
     db.make_explicit_split("failed_cut_grad", db.arr_dict["indices"][[0]])
     db.apply_split_indices({"test": [2], "valid": [3]})
-    config = {"training_selection": {"method": "random", "max_structures": 2}}
+    seen = []
+
+    def periodicity(atoms, *, species, settings):
+        seen.append(atoms)
+        value = [float(atoms.pbc.all())]
+        return value if method == "fps" else [value] * len(atoms)
+
+    config = {"training_selection": {"method": method, "max_structures": 2}}
+    if method != "random":
+        monkeypatch.setattr(sys.modules[__name__], "periodicity", periodicity, raising=False)
+        config["training_selection"]["features"] = {"method": f"{__name__}.periodicity"}
+    if method == "environments":
+        config["training_selection"]["tolerance"] = 0.5
     apply_training_selection(db, validate_training_selection(config), original, "Z", 1)
     selected = db.splits["train"]["indices"].tolist()
     assert len(selected) == 2 and set(selected) <= {1, 4, 5}
+    if method != "random":
+        # Row 4 is the only periodic training frame.
+        assert selected == [1, 4] if method == "fps" else 4 in selected
+        assert [len(atoms) for atoms in seen] == [3, 4, 4]
+        for atoms, first, periodic in zip(seen, [9, 200, 212], [False, True, False], strict=True):
+            np.testing.assert_array_equal(atoms.positions, first + np.arange(3 * len(atoms)).reshape(-1, 3))
+            np.testing.assert_array_equal(atoms.cell, 10 * np.eye(3))
+            np.testing.assert_array_equal(atoms.pbc, periodic)
     selection = json.loads((tmp_path / "training_selection.json").read_text())
     groups = selection["files"][0]["groups"]
     assert [(group["path"], row) for group in groups for row in group["rows"]] == [
@@ -2406,7 +2430,8 @@ def test_ground_state_ntk_uses_exact_training_rows_and_scores_at_checks(tmp_path
                                                  termination_patience=10, fraction_train_eval=1.0),
                          plot_every=1000, h5_test_dir=None if heldout is None else str(heldout),
                          record_ntk_training_split=True,
-                         **({"training_selection": {"method": "random", "max_structures": 12}} if periodic else {}))
+                         training_selection={"method": "fps", "max_structures": 12,
+                                             "features": {"method": "radial"}} if periodic else None)
 
     manifest_path = member / ntk_basis.MANIFEST_FILE
     manifest_text = manifest_path.read_text()
@@ -2749,7 +2774,7 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
     config.update(mixed_molecules=True, random_seed=0,
                   network_params=dict(config["network_params"], possible_species=[0, 1, 8, 9]))
     if select:
-        config["training_selection"] = {"method": "random", "max_structures": 5, "seed": 42}
+        config["training_selection"] = {"method": "fps", "max_structures": 5, "features": {"method": "radial"}}
     member = tmp_path / "model-00"
     ml.train_single_excited_state_model(model_id=0, model_dir=str(member), h5_train_dir=str(data),
                                         properties_list=_properties(with_gap=True), ML_config=config)

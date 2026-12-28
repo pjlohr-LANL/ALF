@@ -80,6 +80,19 @@ def load_module_from_string(module_field):
     return getattr(import_module(module), name)
 
 
+def configured_callable(path, name, *args, **kwargs):
+    """Resolve a configured function and check its expected call without running user code."""
+    try:
+        function = load_module_from_string(path)
+        inspect.signature(function).bind(*args, **kwargs)
+    except (ValueError, AttributeError, ImportError, TypeError) as exc:
+        keywords = f' and keywords {tuple(kwargs)}' if kwargs else ''
+        arguments = 'one positional argument' if len(args) == 1 else f'{len(args)} positional arguments'
+        raise ValueError(f'{name} received {path!r}. Supply a dotted function name accepting '
+                         f'{arguments}{keywords}. {exc}') from exc
+    return function
+
+
 def load_module_from_config(config, module_field):
     """Resolve the dotted Python name stored under a configuration key.
 

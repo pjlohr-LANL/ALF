@@ -40,6 +40,10 @@ have, and the checks that tell you, in your own tests, that a piece fits.
    * - Training selector
      - ``training_selection.method`` (ML)
      - Chooses which frames in a member's training split to fit. See :ref:`extending-training-selectors`.
+   * - Features and distances for training selection
+     - ``training_selection.features.method`` and ``training_selection.metric`` (ML)
+     - Represent a structure and compare it with others. See :ref:`extending-training-fps`. To represent each
+       atom, see :ref:`extending-training-environments`.
    * - Model for sampling
      - ``ase_calculator`` or ``batched_calculator`` (sampler)
      - A loader for the trained model; see :ref:`extending-models`.
@@ -390,6 +394,119 @@ Check the function on small inputs without reading a shard or training a model.
    selection = {"method": "my_package.selection.per_composition", "settings": {"limit": 1}}
    positions = check_training_selector(selection, frames)
    assert len(positions) == 2 and positions[0] in (0, 1) and positions[1] == 2
+
+.. _extending-training-fps:
+
+Features And Distances For Farthest-Point Sampling
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To customize :ref:`training-fps`, set ``features.method``, ``metric`` or both
+to functions the coordinator and ML workers can import by dotted path.
+For example, define these functions in ``my_package/selection.py`` to compare
+mean neighbor counts by element using Manhattan distance.
+
+.. code-block:: python
+
+   import numpy as np
+   from ase.neighborlist import neighbor_list
+
+   def neighbor_counts(atoms, *, species, settings):
+       centers = neighbor_list("i", atoms, settings["cutoff"])
+       return np.bincount(centers, minlength=len(atoms))[:, None]
+
+   def manhattan(features, reference):
+       return np.abs(features - reference).sum(axis=1)
+
+The featurizer receives one ASE ``Atoms`` object with geometry only, ``species``
+(a sorted tuple of distinct atomic numbers in the training split) and
+``settings`` (the ``features.settings`` object, default ``{}``). Return finite
+real values with the same positive width for every frame.
+
+* With ``"pooling": "none"`` (default for a custom function), return a
+  one-dimensional vector for the whole structure.
+* With ``"pooling": "element_mean"``, return a matrix with one row per atom in
+  input order. ALF averages the rows for each element and concatenates the
+  results in ``species`` order, filling absent elements with zeros.
+
+The distance function receives a batch of feature vectors as rows of a matrix
+and one reference vector of the same width. The reference can be the centroid.
+Treat both inputs as read-only. Compute each distance independently of other
+rows in the batch and return a one-dimensional array of finite, nonnegative
+distances, one per row.
+
+Pass the ``training_selection`` block to ``check_training_selector`` with
+``structures`` in the same order as ``frames``. Here a cutoff of 2 Å gives
+mean neighbor counts of 2, 4/3 and 0. FPS starts at the middle frame and adds
+the last, which is farther from it than the first.
+
+.. code-block:: python
+
+   from ase import Atoms
+   from alframework.testing import check_training_selector
+   from alframework.ml_interfaces.training_selection import TrainingFrame
+
+   selection = {
+       "method": "fps",
+       "max_structures": 2,
+       "features": {
+           "method": "my_package.selection.neighbor_counts",
+           "pooling": "element_mean",
+           "settings": {"cutoff": 2.0},
+       },
+       "metric": "my_package.selection.manhattan",
+   }
+   numbers = (1, 1, 1)
+   structures = [Atoms(numbers=numbers, positions=[(0, 0, 0), (d, 0, 0), (2 * d, 0, 0)])
+                 for d in (0.75, 1.5, 3.0)]
+   frames = [TrainingFrame("data.h5", "/group", i, numbers) for i in range(3)]
+   positions = check_training_selector(selection, frames, structures=structures)
+   assert positions.tolist() == [1, 2]
+
+.. _extending-training-environments:
+
+Descriptors For Local Environments
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:ref:`training-environments` takes a function with the same arguments as a featurizer
+for FPS. Return a matrix of finite real values with one row per atom in input order,
+and the same width for every frame. There is no ``pooling`` setting. ALF compares rows of the
+same element by Euclidean distance.
+
+For example, SOAP vectors from `DScribe <https://singroup.github.io/dscribe/>`_ also
+describe angles between neighbors. They have many more entries than radial vectors and take
+longer to compute. Install DScribe in the environment of the ML workers and of the coordinator.
+Scaling each vector to unit length keeps every distance between 0 and √2.
+
+.. code-block:: python
+
+   from functools import lru_cache
+
+   import numpy as np
+   from dscribe.descriptors import SOAP
+
+   @lru_cache
+   def _soap(species, periodic, cutoff, n_max, l_max):
+       return SOAP(species=species, periodic=periodic, r_cut=cutoff, n_max=n_max, l_max=l_max)
+
+   def soap(atoms, *, species, settings):
+       vectors = _soap(species, bool(atoms.pbc.any()), **settings).create(atoms)
+       return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+
+Choose a tolerance for the new vectors. A value for radial vectors does not carry over.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "environments",
+       "max_structures": 10000,
+       "features": {
+         "method": "my_package.selection.soap",
+         "settings": {"cutoff": 5.0, "n_max": 8, "l_max": 6}
+       },
+       "tolerance": 0.05
+     }
+   }
 
 Checking A Piece In Your Own Tests
 ----------------------------------

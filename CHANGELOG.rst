@@ -261,6 +261,13 @@ Improvements
   Stratified selection groups frames by composition, set of elements or shard,
   with proportional or equal shares. Each member records the rows it uses. The
   stored labels and held-out splits stay intact.
+- Set ``training_selection.method`` to ``"fps"`` to choose diverse training
+  structures by farthest-point sampling. Compare pair distances or radial
+  descriptors, or supply your own feature and distance functions.
+- Set ``training_selection.method`` to ``"environments"`` to keep training
+  structures that together hold every distinct local environment. ALF compares
+  atoms by a radial descriptor or your own function, within a ``tolerance``
+  you set, and records how many environments it kept.
 - Label molecules with ADF through ``ase_calculator_task`` and the optional
   ``ams`` extra. The PLAMS adapter passes the charge and multiplicity of
   each structure, checks electronic convergence and also supports periodic

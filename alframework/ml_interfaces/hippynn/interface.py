@@ -94,6 +94,7 @@ def __getattr__(name):
             self.max_inflight_bytes = max_inflight_bytes
             self.alf_frame_manifest = []
             self.alf_frame_groups = [] if record_frame_groups else None
+            self._explicit_boundaries = {}
             self.atom_keys = tuple(dict.fromkeys(('coordinates', 'forces', 'charges', coordinates_key,
                                                  *(key for key in atom_keys if key is not None))))
             if not files:
@@ -148,6 +149,13 @@ def __getattr__(name):
             self.restarter.kwargs.update(split_indices={name: [int(i) for i in indices]
                                                         for name, indices in split_indices.items()})
 
+        def _record_boundary(self, file, group):
+            # An explicit pbc can override a box. Neither pbc nor an isolated molecule's box is a model input.
+            if 'pbc' in group:
+                address = (str(Path(file).resolve()), group['path'])
+                self._explicit_boundaries[address] = {key: group[key] for key in ('pbc', self.cell_key or 'cell')
+                                                      if key in group}
+
         def _extract_groups(self, file, species_key, permit_only):
             from collections import Counter
             wanted = set(self.inputs or ()) | set(self.targets or ())
@@ -156,7 +164,7 @@ def __getattr__(name):
             keys = set(permit_only) | {species_key} if permit_only and species_key is not None else None
             if keys is not None and self.cell_key is None:
                 keys |= {'pbc', 'cell'}
-            elif keys is not None and self.stress_key is not None:
+            elif keys is not None and (self.stress_key is not None or self.alf_frame_groups is not None):
                 keys |= {'pbc', self.cell_key}
             group_keys = {self.coordinates_key, species_key} - {None}
             n_atoms_max, batches, counter = 0, [], Counter()
@@ -188,6 +196,7 @@ def __getattr__(name):
                     counter[key] += value.shape[0]
                     batch[key] = value
                 if self.alf_frame_groups is not None:
+                    self._record_boundary(file, group)
                     self.alf_frame_groups.append((str(Path(file).resolve()), group['path'],
                                                   len(batch[self.coordinates_key])))
                 batches.append(batch)
@@ -212,6 +221,7 @@ def __getattr__(name):
                 workers = 1
             for batch in read_shard(file, keys, workers, group_keys={self.coordinates_key, species_key},
                                     sort_groups=True, max_inflight_bytes=self.max_inflight_bytes):
+                self._record_boundary(file, batch)
                 name = batch.pop('path').lstrip('/') or '/'
                 context = f'{file}:{name}'
                 if self.coordinates_key not in batch or species_key not in batch:

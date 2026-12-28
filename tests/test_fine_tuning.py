@@ -700,19 +700,25 @@ def test_mace_copy_trains_on_a_split_alf_made(tmp_path, monkeypatch, select):
     assert all("alf_frame" not in atoms.info for atoms in train + valid)
 
 
-@pytest.mark.parametrize("select", [False, True])
-def test_mace_ntk_copy_trains_on_its_recorded_split_then_fits_the_basis(tmp_path, monkeypatch, select):
+@pytest.mark.parametrize("method", [None, "random", "fps", "environments"])
+def test_mace_ntk_copy_trains_on_its_recorded_split_then_fits_the_basis(tmp_path, monkeypatch, method):
     import subprocess
 
     from alframework.ml_interfaces.fine_tuning.mace import BASIS_FILE, MODEL_NAME, SPLIT_FILE
 
-    store_current_data(str(tmp_path / "data-0000.h5"), [labeled(f"w{i}", energy=-float(i)) for i in range(5)],
-                       PROPERTIES)
+    # Three identical training geometries, one stretched bond, and a longer one held out for validation.
+    frames = [labeled(str(i), Atoms("H2", positions=[[0, 0, 0], [distance, 0, 0]]), energy=-float(i))
+              for i, distance in enumerate([0.7, 0.7, 0.7, 1.2, 2.0])]
+    store_current_data(str(tmp_path / "data-0000.h5"), frames, PROPERTIES)
     member = tmp_path / "model-00"
     member.mkdir()
     config = ml_config(tmp_path / "foundation.model", adapter=MACE, E0s="estimated", ntk={"sketch_dim": 8})
-    if select:
-        config["training_selection"] = {"method": "random", "max_structures": 2}
+    if method:
+        config["training_selection"] = {"method": method, "max_structures": 2}
+        if method == "fps":
+            config["training_selection"]["features"] = {"method": "pair_distances"}
+        if method == "environments":
+            config["training_selection"].update(features={"method": "radial"}, tolerance=0.1)
     adapter = MaceFineTuner(fine_tune_settings(config))
     data = adapter.prepare_data([str(tmp_path / "data-0000.h5")], member)
     commands = []
@@ -733,9 +739,13 @@ def test_mace_ntk_copy_trains_on_its_recorded_split_then_fits_the_basis(tmp_path
     assert split["seed"] == 3 and split["ntk"]["parameters"] == "readouts"
     assert [frame["row"] for frame in split["valid"]["frames"]] == [4]
     rows = [frame["row"] for frame in split["train"]["frames"]]
-    if select:
+    if method:
         manifest = json.loads((member / "training_selection.json").read_text())
         assert len(rows) == 2 and set(rows) < {0, 1, 2, 3}
+        if method == "fps":
+            assert rows == [0, 3]
+        if method == "environments":
+            assert rows[1] == 3  # The stretched bond, with one of the three identical frames.
         assert rows == manifest["files"][0]["groups"][0]["rows"]
     else:
         assert rows == list(range(4)) and not (member / "training_selection.json").exists()
@@ -1242,7 +1252,8 @@ def test_hippynn_uses_a_separate_test_set(tmp_path, pretrained, monkeypatch, sel
     config = ml_config(pretrained, adapter=HIPPYNN, E0s="foundation", h5_test_dir=str(test_dir),
                        controller_options=QUICK, record_ntk_training_split=select)
     if select:
-        config["training_selection"] = {"method": "random", "max_structures": 10}
+        config["training_selection"] = {"method": "fps", "max_structures": 10,
+                                        "features": {"method": "pair_distances"}}
     member = fine_tune_in_process(tmp_path, fine_tuning.load_adapter(fine_tune_settings(config)))
     assert used == [str(test_dir)]
     if select:
@@ -1862,13 +1873,21 @@ def test_uma_splits_differ_by_seed_and_keep_one_structure_aside():
         split(1, 0.1, seed=0)
 
 
-def test_uma_training_selection_keeps_the_original_validation_rows(tmp_path, monkeypatch):
+@pytest.mark.parametrize("method", ["random", "fps", "environments"])
+def test_uma_training_selection_keeps_the_original_validation_rows(tmp_path, monkeypatch, method):
     from alframework.ml_interfaces.fine_tuning import uma
 
     path = tmp_path / "labels.h5"
-    store_current_data(str(path), [labeled(str(i), energy=-float(i)) for i in range(8)], PROPERTIES)
-    config = ml_config(tmp_path / "uma.pt", adapter=UMA, task="omol", E0s="average", valid_fraction=0.25)
-    config["training_selection"] = {"method": "random", "max_structures": 3}
+    # Only periodic images distinguish these one-atom frames. The split holds out both 3 Å cells.
+    frames = [labeled(str(i), Atoms("Cu", cell=[side] * 3, pbc=True), energy=-float(i))
+              for i, side in enumerate([8.0, 8.0, 3.0, 8.0, 3.0, 8.0, 3.2, 4.5])]
+    store_current_data(str(path), frames, PROPERTIES)
+    config = ml_config(tmp_path / "uma.pt", adapter=UMA, task="omat", E0s="average", valid_fraction=0.25)
+    config["training_selection"] = {"method": method, "max_structures": 3}
+    if method != "random":
+        config["training_selection"]["features"] = {"method": "radial"}
+    if method == "environments":
+        config["training_selection"]["tolerance"] = 0.1
     adapter = uma.UmaFineTuner(fine_tune_settings(config))
     written = {}
 
@@ -1882,6 +1901,10 @@ def test_uma_training_selection_keeps_the_original_validation_rows(tmp_path, mon
         uma.fine_tune_uma_member(dict(shards=[str(path)], settings=adapter.settings, member_dir=str(tmp_path), seed=0))
     manifest = json.loads((tmp_path / "training_selection.json").read_text())
     assert written["valid"] == [-2, -4]
+    if method == "fps":
+        assert written["train"] == [0, -6, -7]
+    if method == "environments":
+        assert written["train"][1:] == [-6, -7]  # One of the four isolated atoms fills the limit.
     assert len(written["train"]) == 3 and set(written["train"]).isdisjoint(written["valid"])
     assert written["train"] == [-row for row in manifest["files"][0]["groups"][0]["rows"]]
 
