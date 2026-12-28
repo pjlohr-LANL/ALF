@@ -1,0 +1,5 @@
+{
+    "sources": ["h5store/data-*.h5"],
+    "selection_mode": "shuffled",
+    "selection_seed": 0
+}

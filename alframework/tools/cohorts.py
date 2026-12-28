@@ -51,9 +51,13 @@ class CohortPool:
     Args:
         selection (dict): ``cohort_size`` and ``k``, as validated by
             ``acquisition.acquisition_settings``.
+        ledger (PoolLedger): Optional record of the stored frames already sent to QM
+            (:mod:`alframework.tools.pool_ledger`). A cohort then selects among the frames not sent yet, each once,
+            and records its selection before the next cohort selects.
     """
 
-    def __init__(self, selection):
+    def __init__(self, selection, ledger=None):
+        self.ledger = ledger
         self.selection = dict(selection)
         self.cohort_size = int(selection["cohort_size"])
         self.k = int(selection["k"])
@@ -133,15 +137,19 @@ class CohortPool:
             cohort = self._cohorts[cohort_id]
             if len(cohort.members) < self.cohort_size or len(cohort.outcomes) < len(cohort.members):
                 continue
-            chosen = select_candidates(cohort.candidates, self.selection)
+            candidates = cohort.candidates if self.ledger is None else self.ledger.unsent(cohort.candidates)
+            chosen = select_candidates(candidates, self.selection)
             for rank, candidate in enumerate(chosen):
                 selected.append(self._frame(cohort, candidate, rank))
+            if self.ledger is not None:
+                self.ledger.record(chosen)
             self.finished.append({
                 "cohort_id": cohort.cohort_id, "model_id": cohort.model_id, "members": len(cohort.members),
                 "selected_state": cohort.selected_state,
                 "outcomes": dict(Counter(cohort.outcomes.values())), "candidates": len(cohort.candidates),
                 **({"candidates_pruned": cohort.candidates_pruned}
                    if self.selection.get("selector") == "adaptive_ntk" else {}),
+                **({"already_sent": len(cohort.candidates) - len(candidates)} if self.ledger is not None else {}),
                 "selected": [candidate["frame_id"] for candidate in chosen]})
             self._finished_total += 1
             self._selected_total += len(chosen)

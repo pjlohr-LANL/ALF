@@ -502,6 +502,16 @@ def _candidate(molecule, engine, index, signals, decision, time_ps, thermostat_t
                diagnostics=None, force_atom_array=None):
     atoms = engine.atoms(index)
     step = engine.steps[index]
+    snapshot = getattr(engine, 'snapshot', None)
+    own = snapshot(index) if callable(snapshot) else atoms
+    return cohort_candidate(molecule, atoms, step, signals, decision, time_ps, thermostat_temperature_K,
+                            own=own, diagnostics=diagnostics, force_atom_array=force_atom_array)
+
+
+def cohort_candidate(molecule, atoms, step, signals, decision, time_ps, thermostat_temperature_K=None, *,
+                     own=None, diagnostics=None, force_atom_array=None):
+    """Keep the scored geometry and original label inputs, without constraints introduced by dynamics."""
+    own = atoms if own is None else own
     candidate = {"trajectory_id": molecule.get_moleculeid(), "step": int(step),
             "frame_id": frame_id(molecule.get_moleculeid(), step),
             "time_ps": float(time_ps), "ranking_score": float(decision['ranking_score']),
@@ -524,8 +534,6 @@ def _candidate(molecule, engine, index, signals, decision, time_ps, thermostat_t
     # The rest of the structure's own per-atom data, such as initial magnetic moments, its ``info``, where labelers
     # look for a charge and multiplicity, and its own constraints, without those MD adds: a frame a cohort selects
     # reaches QM as a first-trigger frame would.
-    snapshot = getattr(engine, 'snapshot', None)
-    own = snapshot(index) if callable(snapshot) else atoms
     carried = {'numbers', 'positions', 'momenta', 'tags', 'topology_atom_ids', force_atom_array}
     candidate["arrays"] = {name: values.copy() for name, values in own.arrays.items() if name not in carried}
     candidate["info"] = copy.deepcopy(own.info)
@@ -1063,7 +1071,8 @@ def _check_bias_signal(config):
         warn_of_unlimited_bias(sampler_udd(settings, signals=signals, source=source))
 
 
-def _validate_batched_calculator(config, master_config):
+def validate_batched_calculator(config, master_config):
+    """Check loader settings shared by trajectory and single-point ensemble evaluation."""
     from alframework.tools.molecular_topology import check_topology_settings
     from alframework.tools.surface_screen import anomaly_check_settings
     sampler_udd(config)
@@ -1163,7 +1172,7 @@ def _check_ntk_labels(models, sampler_config, properties_list, hessian_probes):
 
 @alf_task('sampler', declares=('returned_metadata', 'returned_momenta', 'metadata_files', 'frame_spool',
                                'MLMD_calculator_options', 'revisit_frames'),
-          validate_config=_validate_batched_calculator)
+          validate_config=validate_batched_calculator)
 def mlmd_trajectories_task(molecule_objects, sampler_config, model_path, current_model_id, gpus_per_node=None,
                            frame_spool=None, properties_list=None, hessian_probes=None):
     """Run MLMD for several trajectories in one task.

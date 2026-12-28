@@ -499,9 +499,12 @@ if status['current_h5_id'] == 0 and status['current_model_id'] < 0:
                 bootstrap_builder_seeds = {task: seeds for task, seeds in bootstrap_builder_seeds.items()
                                            if any(task is running for running in builder_task_queue.task_list)}
                 for result in builder_results:
-                    for structure in builder_outputs(result, master_config['builder_task']):
+                    structures = builder_outputs(result, master_config['builder_task'])
+                    # Pool selection then never sends these frames again (alframework.tools.pool_ledger).
+                    sampling.record_bootstrap(structures)
+                    for structure in structures:
                         labeling.submit(structure, [{"QM_config": QM_config}, *all_configs, status])
-                builder_results = result = structure = None
+                builder_results = result = structure = structures = None
         with loop_timer.phase('qm_submit'):
             # A partial batch can't fill once every seed is built, or while waiting batches (such as one of periodic
             # and one of nonperiodic structures) hold the builders back, so send it: "full_only" would wait forever.

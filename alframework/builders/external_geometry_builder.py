@@ -2,10 +2,12 @@
 
 import bisect
 import functools
+import glob
 import hashlib
 import re
 from collections.abc import Sequence
 from contextlib import ExitStack
+from os import PathLike
 from pathlib import Path
 
 import h5py
@@ -100,15 +102,38 @@ def _index_source(path):
     return fingerprint, counts
 
 
-def geometry_manifest(builder_config, master_directory=None):
-    """Index files in configured order, HDF5 groups in sorted order."""
-    sources = builder_config.get('sources')
+def _sources(config):
+    sources = config.get('sources')
     if not isinstance(sources, list) or not sources:
-        raise ValueError('builder_config.sources must be a nonempty list of files')
+        raise ValueError(f'builder_config.sources must be a nonempty list of files or patterns. Received {sources!r}.')
+    for index, source in enumerate(sources):
+        if not isinstance(source, (str, PathLike)) or not source:
+            raise ValueError(f'builder_config.sources[{index}] must name a file or pattern. Received {source!r}.')
+    return sources
+
+
+def _source_paths(sources, root):
+    """Expand patterns on each build so a newly closed shard is visible to the next task."""
+    for source in sources:
+        path = resolve_path(source, root)
+        # Preserve literal paths, including names with brackets. Keep the run directory out of the pattern.
+        if not any(char in str(source) for char in '*?[') or path.is_file():
+            yield path.resolve()
+            continue
+        matches = glob.iglob(str(resolve_path(source)), root_dir=root, recursive=True)
+        files = sorted(root / name for name in matches if (root / name).is_file())
+        if not files:
+            raise ValueError(f'builder_config.sources pattern {source!r} matches no files. '
+                             f'Check the pattern and the master directory {str(root)!r}.')
+        for file in files:
+            yield file.resolve()
+
+
+def geometry_manifest(builder_config, master_directory=None):
+    """Index sources in configured order, sorting each pattern's matches and each file's HDF5 groups."""
     root = Path(master_directory or '.').expanduser().resolve()
     blocks = []
-    for source in sources:
-        path = resolve_path(source, root).resolve()
+    for path in _source_paths(_sources(builder_config), root):
         fingerprint, counts = _index_source(path)
         blocks.extend((str(path), group, fingerprint, frames) for group, frames in counts)
     manifest = GeometryManifest(blocks)
@@ -119,9 +144,11 @@ def geometry_manifest(builder_config, master_directory=None):
 
 def _h5_frame(group, index):
     positions = np.asarray(group['coordinates'][index], dtype=float)
-    species = np.asarray(group['species'])
+    # Slice per-frame atom data on disk. A pass through the pool should read each row once.
+    species = group['species']
     if species.ndim == 2:
         species = species[0 if species.shape[0] == 1 else index]
+    species = np.asarray(species)
     if species.ndim != 1 or len(species) != len(positions):
         raise ValueError('Geometry species must describe each atom')
     if species.dtype.kind not in 'SUOiu':
@@ -130,7 +157,7 @@ def _h5_frame(group, index):
     cell, pbc = frame_boundary(group, index)
     atoms = Atoms(numbers=numbers, positions=positions, cell=cell, pbc=pbc)
     if TOPOLOGY_ATOM_IDS in group:
-        ids = np.asarray(group[TOPOLOGY_ATOM_IDS])
+        ids = group[TOPOLOGY_ATOM_IDS]
         ids = ids if ids.ndim == 1 else ids[index]
         atoms.set_array(TOPOLOGY_ATOM_IDS, validated_atom_ids(ids, len(atoms)))
     source_id = _text(group['_id'][index]) if '_id' in group else None
@@ -159,6 +186,7 @@ def _checked_selection(builder_config):
 def validate_external_geometry_config(config, master_config=None):
     """Check ``external_geometry_builder_task``'s selection settings at startup. The files are read by the builder."""
     _checked_selection(config)
+    _sources(config)
 
 
 def build_external_geometries(moleculeids, builder_config, master_directory=None, earlier_molecule_ids=0):

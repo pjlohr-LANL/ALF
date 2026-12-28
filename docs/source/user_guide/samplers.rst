@@ -56,6 +56,10 @@ Supported Sampler Tasks
      - Optimizes several NEB paths together with TorchSim and returns at most
        one image per path for labeling. See `Batched Reactive Sampler`_.
      - Many reactions on one GPU.
+   * - ``alframework.samplers.pool_sampling.pool_scoring_task``
+     - Scores stored geometries with the current model and sends selected
+       frames to QM without running dynamics. See `Pool Scoring`_.
+     - Relabeling stored structures at a more expensive level of theory.
 
 Choosing A Sampler
 ------------------
@@ -73,6 +77,9 @@ uncertainty bias; see `Uncertainty-Driven Dynamics`_.
 Use ``reactive_sampling`` to search reaction paths with the nudged elastic band (NEB) or dimer method,
 starting from reactant, transition-state, and product structures. Use
 ``batched_reactive_task`` to run NEB for several reactions in one task.
+
+Use ``pool_scoring_task`` to choose among existing structures, for example
+when only a subset can be labeled with a more expensive method.
 
 How MLMD Sampling Works
 -----------------------
@@ -1149,6 +1156,88 @@ If every path fails, the task reports the first path's error.
      - The ensemble's mean energy of every image in the last round, from the reactant to
        the product. For a converged path, the highest minus the first estimates the barrier.
 
+.. _samplers-pool-scoring:
+
+Pool Scoring
+------------
+
+``pool_scoring_task`` evaluates each input once at step zero and applies
+:doc:`acquisition` to the unchanged geometry. Use the
+:ref:`builders-external-geometry` to supply structures. Keep the input files
+fixed and write the new QM labels to a separate directory.
+
+For example, set these fields in the master configuration.
+
+.. code-block:: json
+
+   {
+     "builder_task": "alframework.builders.external_geometry_builder.external_geometry_builder_task",
+     "sampler_task": "alframework.samplers.pool_sampling.pool_scoring_task",
+     "retraining": {"after": 2000, "counts": "sampled"}
+   }
+
+In the builder configuration, read all shards of a label store in a
+:ref:`shuffled order <builders-repeated-frames>`. The order continues
+across the bootstrap and later model generations.
+
+.. code-block:: json
+
+   {
+     "sources": ["h5store/data-*.h5"],
+     "selection_mode": "shuffled"
+   }
+
+This sampler configuration scores up to 64 structures per task. It rejects
+contacts below 0.7 Å and uses energy and force spread cutoffs of 0.5 eV and
+0.3 eV/Å. Each cohort of 500 structures uses one model generation and sends
+up to 10 eligible frames to QM.
+
+.. code-block:: json
+
+   {
+     "ase_calculator": "alframework.ml_interfaces.hippynn.HIPNN_ASE_load_ensemble",
+     "batching": {"batch_size": 64, "partial_policy": "timeout", "max_wait_seconds": 5.0},
+     "Escut": 0.5,
+     "Fscut": 0.3,
+     "distcut": 0.7,
+     "acquisition": {"selection": {"mode": "cohort_top_k", "cohort_size": 500, "k": 10}}
+   }
+
+* ``first_trigger`` (the default) sends every eligible, previously unsent
+  frame to QM as results arrive.
+* ``cohort_top_k`` selects up to ``k`` distinct, previously unsent frames
+  when the cohort finishes. The default ``top_k`` selector takes the
+  highest scores. To favor diverse geometries within one nonperiodic
+  composition, set ``selector`` to ``"fps"`` and
+  ``max_candidates_per_trajectory`` to ``1``.
+
+For packed evaluation, use a ``batched_calculator`` with ``driver.engine``
+set to ``"torchsim"`` or ``"alchemi"`` as in `Multi-Trajectory Sampling`_.
+Pool scoring supports ground-state models. Leave out dynamics settings,
+sampling windows, runtime screens, uncertainty bias and LAMMPS.
+``final_frame``, ``trajectory_policy: "continue"``, ``adaptive_ntk`` and
+``acquisition.force_atoms`` are unavailable.
+
+**Repeated frames and restarts.** The external geometry builder identifies
+each source frame by the file's SHA-256, HDF5 group and frame number. The
+coordinator records these identities beside the status file before passing
+frames to QM. For ``status.txt``, keep ``status-pool-frames.jsonl`` with it
+across restarts. Active selection skips recorded frames even if labeling
+failed or the run stopped before a result arrived. It compares source
+identities only. Identical geometries at different frame numbers or inputs
+without a source identity can be sent more than once.
+
+The bootstrap follows its usual seed and retry rules. Its frames also go
+into the record so active selection skips them. For a fixed number of
+distinct bootstrap seeds, use ``finite_bootstrap`` with shuffled sources
+and keep ``bootstrap_set`` plus any spares within the pool size.
+
+With the :ref:`retraining rule <batching-retraining>` above, ALF can retrain
+once 2,000 sampled structures have resolved and at least one new label
+has converged. A selected structure counts when its QM task finishes.
+The builder can make more passes through the same pool. If too few frames
+qualify to reach ``maximum_stored_labels``, stop the run manually.
+
 Related Examples
 ----------------
 
@@ -1198,6 +1287,9 @@ Related Examples
      - ``alframework.samplers.reactive_sampler.reactive_sampling``
      - NEB/dimer-style reaction-pathway sampling. ``master_config_batched.json`` uses
        ``alframework.samplers.batched_reactive.batched_reactive_task``.
+   * - ``examples/reactive_sampling`` (``master_config_uccsdt_pool.json``)
+     - ``alframework.samplers.pool_sampling.pool_scoring_task``
+     - Selecting stored geometries for relabeling.
 
 Sampler API Links
 -----------------
@@ -1223,6 +1315,8 @@ paths still import and emit a warning with the new path.
 * :doc:`Velocity initialization module <../api_documentation/alframework.tools.velocities>`
 * :doc:`Geometry module <../api_documentation/alframework.tools.geometry>`
 * :doc:`Reactive sampler module <../api_documentation/alframework.samplers.reactive_sampler>`
+* :doc:`Pool scoring module <../api_documentation/alframework.samplers.pool_sampling>`
+* :doc:`Pool ledger module <../api_documentation/alframework.tools.pool_ledger>`
 * :doc:`ASE ensemble calculator module <../api_documentation/alframework.samplers.ASE_ensemble_constructor>`
 
 .. toctree::

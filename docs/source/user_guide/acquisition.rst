@@ -253,6 +253,9 @@ Selection
      - Each trajectory runs its full duration and its final frame is labeled, for
        benchmarks and debugging; see below.
 
+:ref:`samplers-pool-scoring` supports ``first_trigger`` and ``cohort_top_k``.
+Each stored structure contributes one frame at step zero.
+
 Use ``acquisition.selection.mode: final_frame`` for fixed-duration benchmarks and
 debugging with the multi-trajectory sampler. Each trajectory that finishes successfully
 sends its final geometry to QM. The metadata records the first checked uncertainty

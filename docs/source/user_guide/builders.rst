@@ -336,6 +336,8 @@ These fields are used by ``load_reactive_task``.
      - Integer that, with the molecule ID, sets the reaction, which of its three
        structures is returned, and the displacements. The default is ``0``.
 
+.. _builders-external-geometry:
+
 External Geometry Builder
 -------------------------
 
@@ -357,7 +359,11 @@ These fields are used by ``external_geometry_builder_task``.
      - Meaning
    * - ``sources``
      - Required list of ``.xyz``, ``.extxyz``, ``.h5``, or ``.hdf5`` files.
-       Relative paths start from ``master_directory``. HDF5 groups need
+       Relative paths start from ``master_directory``. Each builder task expands
+       patterns such as ``"h5store/data-*.h5"`` in place, sorting each pattern's
+       matches. Each pattern must match at least one file. Keep the source files
+       fixed when :ref:`scoring a pool <samplers-pool-scoring>`.
+       HDF5 groups need
        ``coordinates`` shaped ``[frames, atoms, 3]`` and ``species``, and can also
        provide ``cell`` and ``pbc``. A frame with a ``cell`` but no ``pbc``, as in ALF's
        own shards, is fully periodic, so give ``pbc`` for a slab whose vacuum axis isn't periodic,

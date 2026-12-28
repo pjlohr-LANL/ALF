@@ -36,6 +36,7 @@ from alframework.tools.config import integer, stored_label_budget
 from alframework.tools.sampled_frames import FrameRetirement, data_by_reference_settings
 from alframework.tools.capabilities import require, supports
 from alframework.tools.cohorts import CohortPool
+from alframework.tools.pool_ledger import POOL_LEDGER, PoolLedger, ledger_path
 from alframework.ml_interfaces.ensemble_inference import ADJACENT_GAPS
 from alframework.tools.gap_seeking import gap_seeking_settings
 from alframework.tools.sampling_windows import validated_windows, window_number, windowed_config
@@ -262,6 +263,8 @@ class SamplerCoordinator(BatchedSubmitter):
                 raise ValueError('data_by_reference sampler_frames requires a finite workflow with '
                                  'maximum_stored_labels.')
         self.pool = None
+        # A sampler that scores stored frames sends each to QM at most once per run (alframework.tools.pool_ledger).
+        self.ledger = PoolLedger(ledger_path(master_config)) if supports(sampler_task, POOL_LEDGER) else None
         self._without_label = 0  # see take_without_label
         summary_path = (master_config or {}).get("trajectory_summary_path")
         self._summary = None if summary_path is None else TrajectorySummary(summary_path)
@@ -304,7 +307,7 @@ class SamplerCoordinator(BatchedSubmitter):
         if selection is not None:
             if spool is not None:
                 raise ValueError('data_by_reference sampler_frames requires immediate selection without cohorts.')
-            self.pool = CohortPool(selection)
+            self.pool = CohortPool(selection, ledger=self.ledger)
         super().__init__(sampler_task, settings, key_function=lambda molecule:
                          _model_batch_key(molecule, excited=self._states is not None))
         if start_spool:
@@ -415,6 +418,9 @@ class SamplerCoordinator(BatchedSubmitter):
             self._species.record(sampler_results)
         if self.pool is None:
             frames = [structure for structure in sampler_results if structure.get_atoms() is not None]
+            if self.ledger is not None:
+                frames = self.ledger.unsent_frames(frames)
+                self.ledger.record_frames(frames)
             self._without_label += len(sampler_results) - len(frames)
             return frames
         for structure in sampler_results:
@@ -423,6 +429,12 @@ class SamplerCoordinator(BatchedSubmitter):
         frames = self.pool.ready()
         self._without_label += self.pool.take_unselected()
         return frames
+
+    def record_bootstrap(self, structures):
+        """Record bootstrap structures about to be labeled, so pool selection never sends their frames again. Every
+        bootstrap structure is labeled, so none is held back."""
+        if self.ledger is not None:
+            self.ledger.record_frames(structures)
 
     def write_species(self, final=False):
         """Save the species record, if one is kept and a write is due. ``final`` saves whatever is left."""

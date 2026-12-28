@@ -36,6 +36,7 @@ from alframework.builders.external_geometry_builder import (
     build_external_geometries,
     external_geometry_builder_task,
     geometry_manifest,
+    validate_external_geometry_config,
 )
 from alframework.tools.molecules import MoleculesObject
 
@@ -500,6 +501,41 @@ def test_geometry_manifest_lists_every_frame_in_order(tmp_path, fresh_caches):
         manifest[len(expected)]
 
 
+def test_pool_sources_expand_in_place_and_include_new_shards_on_the_next_pass(tmp_path):
+    from alframework.testing import check_builder_task
+
+    root = tmp_path / "pool[1]"
+    root.mkdir()
+    write_frames(root / "data-1.h5", {"a": 2}, offset=2.)
+    write_frames(root / "data-0.h5", {"a": 1}, offset=1.)
+    write_frames(root / "seed[2].h5", {"a": 1}, offset=0.)
+    (root / "data-3.h5").mkdir()
+    config = dict(sources=["seed[2].h5", "data-*.h5"], selection_mode="sequential")
+    built = check_builder_task(external_geometry_builder_task, builder_config=config, master_directory=root, count=4)
+    assert [m.atoms.positions[0, 0] for m in built] == [0, 1, 2, 2]
+    assert [m.get_metadata()["geometry_frame"] for m in built] == [0, 0, 0, 1]
+
+    write_frames(root / "data-2.h5", {"a": 1}, offset=3.)
+    config.update(selection_mode="shuffled", selection_seed=3)
+    visit = check_builder_task(external_geometry_builder_task, builder_config=config, master_directory=root, count=5)
+    assert sorted(m.get_metadata()["geometry_index"] for m in visit) == list(range(5))
+    assert sorted(m.atoms.positions[0, 0] for m in visit) == [0, 1, 2, 2, 3]
+
+
+def test_pool_sources_require_each_pattern_to_match_a_file(tmp_path):
+    write_frames(tmp_path / "data-1.h5", {"a": 1})
+    pattern = str(tmp_path / "data-?.h5")
+    assert len(geometry_manifest(dict(sources=[pattern]))) == 1
+    with pytest.raises(ValueError, match=r"builder_config.sources.*missing-.*matches no files"):
+        geometry_manifest(dict(sources=[pattern, "missing-*.h5"]), tmp_path)
+
+
+@pytest.mark.parametrize("sources", [None, [], "data-*.h5", [""], [True], ["data-*.h5", 2]])
+def test_external_geometry_rejects_bad_sources_before_building(sources):
+    with pytest.raises(ValueError, match="builder_config.sources"):
+        validate_external_geometry_config(dict(sources=sources))
+
+
 def test_geometry_manifest_reads_each_source_once_per_worker(tmp_path, counted):
     write(tmp_path / "frames.xyz", Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.7]]))
     write_frames(tmp_path / "data.h5", {"a": 2})
@@ -530,6 +566,31 @@ def test_geometry_manifest_notices_a_changed_source(tmp_path, fresh_caches):
     assert path.stat().st_size == stat.st_size and path.read_bytes() != bytes(data)
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
     assert list(geometry_manifest(config, str(tmp_path)))[0][3] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("species, atom_ids", [
+    ([8, 1], [1, 0]),
+    ([[8, 1]], [[0, 1], [1, 0]]),
+    ([[1, 8], [8, 1]], [[0, 1], [1, 0]]),
+])
+def test_external_geometry_reads_only_the_chosen_frame_of_per_frame_atom_data(tmp_path, monkeypatch, species, atom_ids):
+    path = tmp_path / "data-1.h5"
+    with h5py.File(path, "w") as handle:
+        handle["coordinates"] = [[[0, 0, 0], [0, 0, r]] for r in (1.0, 1.2)]
+        handle["species"] = species
+        handle["topology_atom_ids"] = atom_ids
+
+    read_array = h5py.Dataset.__array__
+
+    def check_read(dataset, *args, **kwargs):
+        assert dataset.ndim == 1, f"Read all frames of {dataset.name} for one selection"
+        return read_array(dataset, *args, **kwargs)
+
+    monkeypatch.setattr(h5py.Dataset, "__array__", check_read)
+    config = dict(sources=["data-*.h5"], selection_mode="sequential")
+    molecule, = build_external_geometries(["m-1"], config, tmp_path)
+    np.testing.assert_array_equal(molecule.atoms.numbers, [8, 1])
+    np.testing.assert_array_equal(molecule.atoms.arrays["topology_atom_ids"], [1, 0])
 
 
 def test_external_geometry_opens_each_source_once_per_task(tmp_path, counted):

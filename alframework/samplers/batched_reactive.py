@@ -26,7 +26,7 @@ from alframework.ml_interfaces.ensemble_inference import (add_observed_uncertain
                                                           merge_uncertainty_observations)
 from alframework.samplers.acquisition import (acquisition_settings, assess_frame, custom_terms, frame_id,
                                               require_members)
-from alframework.samplers.batched_mlmd import (PEAK_SIGNALS, _validate_batched_calculator, check_evaluator_state,
+from alframework.samplers.batched_mlmd import (PEAK_SIGNALS, check_evaluator_state, validate_batched_calculator,
                                                worker_ensemble)
 from alframework.samplers.reactive_sampler import _unlabeled_copy
 from alframework.tools.config import finite_float, integer
@@ -113,7 +113,7 @@ def path_settings(config):
 
 def _validate(config, master_config=None):
     path_settings(config)
-    _validate_batched_calculator(config, master_config)
+    validate_batched_calculator(config, master_config)
     check_torchsim(required=False)
 
 

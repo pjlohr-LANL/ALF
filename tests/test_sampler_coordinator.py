@@ -736,3 +736,31 @@ def test_a_coordinator_harvests_samplers_once_all_finished_below_minimum_qm(tmp_
 def test_a_sampler_refuses_a_zero_maxt_at_startup(task, path):
     with pytest.raises(ValueError, match="maxt must be a finite positive number in ps"):
         SamplerCoordinator(task, path, dict(SAMPLER, maxt=0))
+
+
+def stored_frame(name, frame, atoms=True):
+    """A frame read from stored frame ``frame`` of one source file."""
+    molecule = MoleculesObject(Atoms("H2", positions=[[0, 0, 0], [0, 0, 1.5]]), name)
+    if not atoms:
+        molecule.update_atoms(None)  # Scored, but not over the cutoffs.
+    molecule.update_metadata({"geometry_source_sha256": "d" * 64, "geometry_group": "H2", "geometry_frame": frame})
+    return molecule
+
+
+def test_pool_scoring_sampler_sends_each_stored_frame_once(tmp_path):
+    from alframework.samplers.pool_sampling import pool_scoring_task
+
+    config = dict(Escut=0.05, Fscut=100.0, distcut=0.7, ase_calculator="tests.helpers.fakes.load_spring_ensemble")
+    master = {"status_path": str(tmp_path / "status.json")}
+    assert SamplerCoordinator(batched_mlmd.mlmd_trajectories_task, "batched", dict(SAMPLER), master).ledger is None
+    coordinator = SamplerCoordinator(pool_scoring_task, "pool", config, master)
+    assert coordinator.ledger.path == tmp_path / "status-pool-frames.jsonl"
+    coordinator.record_bootstrap([stored_frame("mol-boot-0000000000", 0)])
+    results = [stored_frame("a", 0), stored_frame("b", 1), stored_frame("c", 1), stored_frame("d", 2, atoms=False),
+               stored_frame("e", 3)]
+    assert [frame.get_moleculeid() for frame in coordinator.harvest(results)] == ["b", "e"]
+    assert coordinator.take_without_label() == 3
+    # The next generation scores the same frames again; none is sent twice.
+    assert coordinator.harvest([stored_frame("f", 1), stored_frame("g", 4)])[0].get_moleculeid() == "g"
+    assert coordinator.take_without_label() == 1
+    assert len(coordinator.ledger) == 4
