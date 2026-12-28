@@ -74,7 +74,7 @@ class HippynnFineTuner:
         except (TypeError, ValueError) as error:
             raise ValueError(f'fine_tune: {error}') from None
         if settings.get('training_selection') is not None:
-            from alframework.ml_interfaces.hippynn.interface import check_selection_capacity
+            from alframework.ml_interfaces.hippynn.training_selection import check_selection_capacity
 
             check_selection_capacity(settings['training_selection'],
                                      settings['controller_options'].get('fraction_train_eval', 0.1))
@@ -437,7 +437,7 @@ def fine_tune_hippynn_member(arguments):
                 database.split_the_rest('train')
 
             if selection is not None:
-                from alframework.ml_interfaces.hippynn.interface import apply_training_selection
+                from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection
 
                 apply_training_selection(database, selection, original_indices, settings['species_key'], seed,
                                          h5_test_dir=settings['h5_test_dir'], energy_key=settings['energy_key'],

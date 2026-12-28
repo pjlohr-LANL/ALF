@@ -505,7 +505,7 @@ ML Interface API Links
 You can link from this guide directly to API pages:
 
 * :doc:`ML interfaces package API <../api_documentation/alframework.ml_interfaces>`
-* :doc:`Training selection module <../api_documentation/alframework.tools.training_selection>`
+* :doc:`Training selection module <../api_documentation/alframework.ml_interfaces.training_selection>`
 * :doc:`HIPPYNN interface module <../api_documentation/alframework.ml_interfaces.hippynn.interface>`
 * :doc:`NeuroChem interface module <../api_documentation/alframework.ml_interfaces.neurochem_interface>`
 * :doc:`Fine-tuning module <../api_documentation/alframework.ml_interfaces.fine_tuning>`, with its

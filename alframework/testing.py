@@ -45,7 +45,7 @@ def _call(task, *sources):
 
 def check_training_selector(selection, frames, *, split_seed=0):
     """Check a selection block against eligible TrainingFrame objects without writing a manifest."""
-    from alframework.tools.training_selection import training_positions, validate_training_selection
+    from alframework.ml_interfaces.training_selection import training_positions, validate_training_selection
 
     try:
         options = validate_training_selection({'training_selection': selection})

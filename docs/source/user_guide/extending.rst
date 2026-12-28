@@ -383,7 +383,7 @@ Check the function on small inputs without reading a shard or training a model.
 .. code-block:: python
 
    from alframework.testing import check_training_selector
-   from alframework.tools.training_selection import TrainingFrame
+   from alframework.ml_interfaces.training_selection import TrainingFrame
 
    frames = [TrainingFrame("data.h5", "/group", i, numbers)
              for i, numbers in enumerate([(1, 8), (8, 1), (1, 1, 8)])]

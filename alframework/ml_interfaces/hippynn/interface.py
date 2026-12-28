@@ -35,6 +35,7 @@ from typing import Any, NamedTuple
 from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS, canonical_orders
 from alframework.tools import ensemble_training
 from alframework.ml_interfaces.hippynn import compat
+from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection, validate_selection
 from alframework.tools.excited_state_schema import derive_state_property_table, derive_gap_property_table
 from alframework.tools.files import cached_sha256, write_json_atomic
 from alframework.tools.data_shards import PAIR_INDEX_DATASET, STRUCTURE_STATE_DATASETS
@@ -456,30 +457,6 @@ def check_train_eval_fraction(n_train, fraction):
                          f'frames before training, or raise fraction_train_eval')
 
 
-def check_selection_capacity(selection, fraction):
-    """Reject a cap that leaves HIPPYNN's per-epoch evaluation empty even with the largest allowed subset."""
-    # Every structure contains at least one atom, so either cap bounds the number of training rows.
-    key = 'max_atoms' if 'max_atoms' in selection else 'max_structures'
-    if key not in selection:
-        return
-    limit = selection[key]
-    try:
-        check_train_eval_fraction(limit, fraction)
-    except (TypeError, ValueError) as error:
-        raise ValueError(f'training_selection.{key} {limit} and controller_options.fraction_train_eval '
-                         f'{fraction!r} must allow at least one evaluation frame. Increase the limit or choose a '
-                         'fraction in (0, 1] that selects a frame.') from error
-
-
-def _validate_selection(config, default_fraction=0.1):
-    from alframework.tools.training_selection import validate_training_selection
-    selection = validate_training_selection(config)
-    if selection is not None and ensemble_training.validated_gpus_per_member(config.get('gpus_per_member', 1)) == 1:
-        fraction = (config.get('controller_options') or {}).get('fraction_train_eval', default_fraction)
-        check_selection_capacity(selection, fraction)
-    return selection
-
-
 def _hipnn_network_class(networks, hipnn_order):
     name = HIPNN_ORDERS.get(str(hipnn_order).lower())
     if name is None:
@@ -640,9 +617,9 @@ def train_HIPNN_model(model_dir,
     if type(record_ntk_training_split) is not bool:
         raise ValueError('record_ntk_training_split must be a boolean.')
     if training_selection is not None:
-        training_selection = _validate_selection(dict(training_selection=training_selection,
-                                                      controller_options=controller_options,
-                                                      gpus_per_member=gpus_per_member))
+        training_selection = validate_selection(dict(training_selection=training_selection,
+                                                     controller_options=controller_options,
+                                                     gpus_per_member=gpus_per_member))
     from alframework.tools.h5_parallel import read_budget_setting, read_workers_setting
     from alframework.ml_interfaces.hippynn.lightning import option_setting
     read_workers_setting(h5_read_workers)
@@ -1142,58 +1119,6 @@ def make_held_out_splits(database, *, valid_size, test_size, seed):
             database.make_explicit_split(name, torch.as_tensor(indices[positions]))
 
 
-def apply_training_selection(database, selection, original_indices, species_key, split_seed, *,
-                             energy_key='energy', quadrupole_key=None, h5_test_dir=None):
-    """Select among this member's training rows after screening and splitting. Store the exact original positions
-    in its database restarter, so neither a later archive append nor a changed selector can redraw the subset.
-    Return the original positions kept for training and internal holdouts.
-    """
-    import torch
-    from alframework.tools.label_hdf5 import shard_fingerprint
-    from alframework.tools.training_selection import select_rows
-
-    train = database.splits['train']
-    indices = train['indices'].cpu().numpy()
-    # HIPPYNN preserves source order when removing rows, even for preassigned, nonconsecutive database indices.
-    positions = np.flatnonzero(np.isin(original_indices, indices))
-    if (len(np.unique(original_indices)) != len(original_indices)
-            or not np.array_equal(original_indices[positions], indices)):
-        raise ValueError('Cannot map the HIPPYNN training split to unique rows in the label shards.')
-    if database.excited_state_properties is None:
-        frames = []
-        offset = 0
-        for shard, group, count in database.alf_frame_groups:
-            left, right = np.searchsorted(positions, (offset, offset + count))
-            frames.extend(dict(shard=shard, group=group, row=int(row)) for row in positions[left:right] - offset)
-            offset += count
-        if offset != len(original_indices):
-            raise ValueError('The HIPPYNN source groups do not match the original training database.')
-    else:
-        frames = [dict(shard=frame['file'], group='/' + frame['group'].lstrip('/'), row=frame['frame'])
-                  for frame in (database.alf_frame_manifest[i] for i in positions)]
-    selected = select_rows(selection, frames, train[species_key].cpu().numpy(), Path.cwd(), split_seed=split_seed)
-    if len(selected) < len(indices):
-        for key, values in train.items():
-            train[key] = values[selected]
-        train['split_indices'] = torch.arange(len(selected))
-
-    # An external test set has its own numbering and a member can also have validation alone.
-    held_out = ('test', 'valid') if h5_test_dir is None and 'test' in database.splits else ('valid',)
-    splits = {key: database.splits[key]['indices'].tolist() for key in held_out}
-    retained = np.isin(original_indices, [i for split in splits.values() for i in split])
-    retained[positions[selected]] = True
-    test_restarter = database.alf_test_restarter if h5_test_dir is not None else None
-    test_files = test_restarter.kwargs['files'] if test_restarter is not None else []
-    sources = [str(Path(database.directory or '.', file).absolute()) for file in database.files]
-    replay = dict(fingerprints={path: shard_fingerprint(path) for path in sources + test_files},
-                  inputs=database.inputs, targets=database.targets, energy_key=energy_key,
-                  quadrupole_key=quadrupole_key, test_restarter=test_restarter)
-    retained_indices = np.flatnonzero(retained).tolist()
-    database.restarter.kwargs.update(files=sources, selection_replay=replay, split_indices=splits,
-                                     cell_key=database.cell_key, retained_indices=retained_indices)
-    return retained_indices
-
-
 def use_separate_test_set(database, h5_test_dir, db_info, database_schema, species_key, energy_key,
                           quadrupole_key=None, stress_key=None, cell_key=None):
     """Train on all of ``database`` after its validation split, and test on the shards in ``h5_test_dir``.
@@ -1368,7 +1293,7 @@ def validate_ground_state_training_config(ML_config, master_config=None):
     """Check the split fractions, the declared label units, the stress settings and the external test set when ALF
     starts, rather than in every member after the data is read."""
     from alframework.tools.splits import check_split_fractions
-    _validate_selection(ML_config)
+    validate_selection(ML_config)
     test_size = 0 if ML_config.get('h5_test_dir') is not None else ML_config.get('test_size', .1)
     check_split_fractions(ML_config.get('valid_size', .1), test_size)
     from alframework.tools.label_hdf5 import require_ev_labels
@@ -2100,7 +2025,7 @@ def validate_excited_state_training_config(
 
     config = dict(ML_config or {})
     from alframework.ml_interfaces.hippynn.lightning import option_setting
-    _validate_selection(config, config.get('fraction_train_eval', .1))
+    validate_selection(config, config.get('fraction_train_eval', .1))
     for option in ("shared_training_data", "stream_final_evaluation"):
         option_setting(config.get(option), option)
     state_table = validate_excited_state_training_properties(properties_list)

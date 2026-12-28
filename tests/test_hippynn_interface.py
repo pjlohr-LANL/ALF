@@ -986,7 +986,8 @@ def test_larger_molecules_match_upstream_hippynn_reader(tmp_path, readers):
 
 
 def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, readers, monkeypatch):
-    from alframework.tools.training_selection import validate_training_selection
+    from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection
+    from alframework.ml_interfaces.training_selection import validate_training_selection
 
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "data.h5"
@@ -998,7 +999,7 @@ def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, re
     db.make_explicit_split("failed_cut_grad", db.arr_dict["indices"][[0]])
     db.apply_split_indices({"test": [2], "valid": [3]})
     config = {"training_selection": {"method": "random", "max_structures": 2}}
-    ml.apply_training_selection(db, validate_training_selection(config), original, "Z", 1)
+    apply_training_selection(db, validate_training_selection(config), original, "Z", 1)
     selected = db.splits["train"]["indices"].tolist()
     assert len(selected) == 2 and set(selected) <= {1, 4, 5}
     selection = json.loads((tmp_path / "training_selection.json").read_text())
