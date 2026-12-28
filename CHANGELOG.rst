@@ -258,8 +258,9 @@ Improvements
 - Set ``training_selection`` in the ML configuration to limit each member's
   training set by structure or atom count. HIPPYNN training and HIPPYNN,
   MACE and UMA fine-tuning support random, stratified and custom selection.
-  Each member records the rows it uses. The stored labels and held-out
-  splits stay intact.
+  Stratified selection groups frames by composition, set of elements or shard,
+  with proportional or equal shares. Each member records the rows it uses. The
+  stored labels and held-out splits stay intact.
 - Set ``training_selection.method`` to ``"fps"`` to choose diverse training
   structures by farthest-point sampling. Compare pair distances or radial
   descriptors, or supply your own feature and distance functions.

@@ -216,13 +216,35 @@ labels still count toward ``maximum_stored_labels``. Selection leaves the
 unchanged.
 
 * ``"method": "random"`` draws frames without replacement.
-* ``"method": "stratified"`` shuffles within groups and interleaves the groups
-  in proportion to their sizes. ``group_by`` takes ``"composition"`` (default,
-  the count of each element) or ``"shard"`` (the source HDF5 file). A small group
-  can go unrepresented.
+* ``"method": "stratified"`` shuffles within groups and draws from each group.
+  ``group_by`` takes ``"composition"`` (default, the count of each element),
+  ``"elements"`` (which elements a frame contains, whatever their counts) or
+  ``"shard"`` (the source HDF5 file). ``share`` takes ``"proportional"``
+  (default), which draws from each group in proportion to its size, or
+  ``"equal"``, which draws the same number of frames from every group. A group
+  with fewer frames gives all of them, and the others divide the rest.
+  With proportional shares, a small group can go unrepresented.
 * ``"method": "fps"`` uses :ref:`training-fps` to cover a range of geometries.
 * For a rule of your own, set ``method`` to a Python function's import path.
   See :ref:`extending-training-selectors`.
+
+Frames of a mixture often differ in their number of atoms or ratio of elements, so
+grouping by composition can make every frame its own group. Group by elements to
+balance binary, ternary and larger mixtures. This block divides the limit evenly
+among the sets of elements in the training split.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "stratified",
+       "group_by": "elements",
+       "share": "equal",
+       "max_structures": 10000
+     }
+   }
+
+Shares count frames, also with ``max_atoms``.
 
 Choose one positive integer limit for a built-in method.
 

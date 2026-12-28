@@ -25,6 +25,10 @@ from alframework.tools.structure_features import feature_matrix, validate_featur
 
 #: The selection for one ensemble member.
 MANIFEST = 'training_selection.json'
+#: What frames in one group have in common: the count of each element, the set of elements or the source file.
+GROUPS = ('composition', 'elements', 'shard')
+#: How groups divide the limit: by their size, or evenly.
+SHARES = ('proportional', 'equal')
 
 
 class TrainingFrame(NamedTuple):
@@ -34,6 +38,14 @@ class TrainingFrame(NamedTuple):
     group: str
     row: int
     numbers: tuple
+
+
+def _group_options(block):
+    options = {'group_by': block.get('group_by', 'composition'), 'share': block.get('share', 'proportional')}
+    for key, allowed in (('group_by', GROUPS), ('share', SHARES)):
+        if options[key] not in allowed:
+            raise ValueError(f'training_selection.{key} must be one of {allowed}. Received {options[key]!r}.')
+    return options
 
 
 def validate_training_selection(ML_config):
@@ -46,10 +58,7 @@ def validate_training_selection(ML_config):
     method = block.get('method')
     options = {'method': method, 'seed': integer(block.get('seed', 0), 'training_selection.seed', minimum=0)}
     if method == 'stratified':
-        group = block.get('group_by', 'composition')
-        if group not in ('composition', 'shard'):
-            raise ValueError(f"training_selection.group_by must be 'composition' or 'shard'. Received {group!r}.")
-        options['group_by'] = group
+        options.update(_group_options(block))
     elif method == 'fps':
         options['features'] = validate_features(block.get('features'))
         options['metric'] = block.get('metric', 'euclidean')
@@ -75,19 +84,26 @@ def validate_training_selection(ML_config):
     return options
 
 
-def _order(frames, rng, group_by):
+def _group(frame, group_by):
+    if group_by == 'shard':
+        return frame.shard
+    return tuple(sorted(frame.numbers if group_by == 'composition' else set(frame.numbers)))
+
+
+def _order(frames, rng, group_by, share):
+    """Shuffle the frames. With groups, interleave them so that every leading part of the order gives each its share."""
     order = rng.permutation(len(frames))
     if group_by is None:
         return order
-    # Spread each stratum evenly through the order, breaking ties with the initial shuffle.
     groups = defaultdict(list)
     for i in order:
-        frame = frames[i]
-        key = frame.shard if group_by == 'shard' else tuple(sorted(frame.numbers))
-        groups[key].append(i)
+        groups[_group(frames[i], group_by)].append(i)
     rank = np.empty(len(frames))
     for group in groups.values():
-        rank[group] = (np.arange(len(group)) + 0.5) / len(group)
+        # A fixed offset would put every one-frame group at the same rank, so many small groups would enter together
+        # or not at all. A random one keeps their combined share.
+        position = np.arange(len(group)) + rng.random()
+        rank[group] = position / len(group) if share == 'proportional' else position
     return order[np.argsort(rank[order], kind='stable')]
 
 
@@ -121,7 +137,10 @@ def _budgeted(frames, options, rng, structures):
         if features is not None:
             validate_metric_features(features, options['metric'])
         return range(len(frames))
-    order = range(len(frames)) if features is not None else _order(frames, rng, options.get('group_by'))
+    if features is None:
+        order = _order(frames, rng, options.get('group_by'), options.get('share'))
+    else:
+        order = range(len(frames))
 
     def fill(chosen):
         if features is not None:

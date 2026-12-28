@@ -24,6 +24,8 @@ def _frames():
     (dict(method='random', max_structures=True), 'max_structures'),
     (dict(method='random', max_structures=5, group_by='shard'), 'group_by'),
     (dict(method='stratified', max_atoms=2, group_by='wrong'), 'group_by'),
+    (dict(method='stratified', max_atoms=2, share='even'), 'share'),
+    (dict(method='random', max_atoms=2, share='equal'), 'share'),
     (dict(method='stratified', max_atoms=2, seed=-1), 'seed'),
     (dict(method='stratified', max_atoms=2, sed=3), 'sed'),
     (dict(method='numpy.asarray'), 'method'),
@@ -53,6 +55,25 @@ def test_stratification_keeps_proportions_within_the_budget(group_by):
         assert sum(len(frames[i].numbers) == 3 for i in rows) == 2
     else:
         assert sum(frames[i].shard == 'a' for i in rows) == 3
+
+
+def test_one_frame_groups_keep_their_combined_share():
+    # Six of the 24 frames each have a composition of their own, so eight picks hold two of them on average.
+    numbers = [(1, 8)] * 18 + [(1,) * n + (8,) for n in range(2, 8)]
+    frames = tuple(TrainingFrame('a', '/g', i, z) for i, z in enumerate(numbers))
+    selection = dict(method='stratified', max_structures=8)
+    counts = [sum(check_training_selector(selection, frames, split_seed=seed) >= 18) for seed in range(200)]
+    assert np.mean(counts) == pytest.approx(2, abs=0.2)
+
+
+def test_grouping_by_elements_gives_equal_shares_and_passes_on_what_a_small_group_leaves():
+    # Eighteen binary frames, five ternary ones with different compositions and one quaternary.
+    numbers = [(3, 17)] * 18 + [(3,) * n + (11, 17) for n in range(1, 6)] + [(3, 11, 17, 19)]
+    frames = tuple(TrainingFrame('a', '/g', i, z) for i, z in enumerate(numbers))
+    selection = dict(method='stratified', group_by='elements', share='equal', max_structures=9)
+    for seed in range(5):
+        rows = check_training_selector(selection, frames, split_seed=seed)
+        assert [sum(rows < 18), sum((rows >= 18) & (rows < 23)), sum(rows == 23)] == [4, 4, 1]
 
 
 def test_the_atom_budget_skips_a_frame_too_large_for_the_space_remaining():
