@@ -574,7 +574,7 @@ ML Interface API Links
 You can link from this guide directly to API pages:
 
 * :doc:`ML interfaces package API <../api_documentation/alframework.ml_interfaces>`
-* :doc:`Training selection module <../api_documentation/alframework.tools.training_selection>`
+* :doc:`Training selection module <../api_documentation/alframework.ml_interfaces.training_selection>`
 * :doc:`Structure features <../api_documentation/alframework.tools.structure_features>`
 * :doc:`Farthest-point sampling <../api_documentation/alframework.tools.farthest_point>`
 * :doc:`HIPPYNN interface module <../api_documentation/alframework.ml_interfaces.hippynn.interface>`

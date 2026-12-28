@@ -987,7 +987,8 @@ def test_larger_molecules_match_upstream_hippynn_reader(tmp_path, readers):
 
 @pytest.mark.parametrize("method", ["random", "fps"])
 def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, readers, monkeypatch, method):
-    from alframework.tools.training_selection import validate_training_selection
+    from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection
+    from alframework.ml_interfaces.training_selection import validate_training_selection
 
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "data.h5"
@@ -1011,7 +1012,7 @@ def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, re
     if method == "fps":
         monkeypatch.setattr(sys.modules[__name__], "periodicity", periodicity, raising=False)
         config["training_selection"]["features"] = {"method": f"{__name__}.periodicity"}
-    ml.apply_training_selection(db, validate_training_selection(config), original, "Z", 1)
+    apply_training_selection(db, validate_training_selection(config), original, "Z", 1)
     selected = db.splits["train"]["indices"].tolist()
     assert len(selected) == 2 and set(selected) <= {1, 4, 5}
     if method == "fps":

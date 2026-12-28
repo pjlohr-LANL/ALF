@@ -98,7 +98,7 @@ def fine_tune_settings(ML_config, master_directory=None):
     if 'training_selection' in block:
         raise ValueError('Move fine_tune.training_selection to training_selection beside fine_tune in the ML config.')
     if 'training_selection' in ML_config:
-        from alframework.tools.training_selection import validate_training_selection
+        from alframework.ml_interfaces.training_selection import validate_training_selection
 
         if not supports(adapter, 'training_selection'):
             raise ValueError(f"fine_tune.adapter {settings['adapter']!r} does not support training_selection. "
@@ -230,7 +230,7 @@ def split_frames(frames, fraction, seed, *, selection=None, member_dir=None):
     parts = random_split(len(frames), test_size=0, valid_size=fraction, seed=seed)
     train, valid, _ = keep_elements_in_training(parts, [atoms.numbers for atoms in frames])
     if selection is not None:
-        from alframework.tools.training_selection import select_rows
+        from alframework.ml_interfaces.training_selection import select_rows
 
         structures = (frames[i] for i in train) if selection.get('method') == 'fps' else None
         rows = select_rows(selection, [frames[i].info['alf_frame'] for i in train],

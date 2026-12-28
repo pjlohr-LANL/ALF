@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from alframework.testing import ContractError, check_training_selector
-from alframework.tools.training_selection import TrainingFrame, select_rows, validate_training_selection
+from alframework.ml_interfaces.training_selection import TrainingFrame, select_rows, validate_training_selection
 
 
 def _frames():
