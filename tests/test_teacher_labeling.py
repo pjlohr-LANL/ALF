@@ -658,6 +658,36 @@ def test_teacher_refuses_an_h5_dir_with_qm_labels(checkpoint, tmp_path, suffix):
     ti.validate_teacher_config(allowed, master(tmp_path, h5_dir=str(h5)))
 
 
+def test_finite_difference_teacher_restart_checks_the_inner_checkpoint_head_and_probes(checkpoint, tmp_path):
+    from alframework.qm_interfaces import finite_difference_hessian as fd
+    from alframework.tools import label_settings
+
+    properties = {**PROPERTIES, "hvp": ["hvp", "atomic", 1.0], "hvp_probes": ["hvp_probes", "atomic", 1.0]}
+    run = dict(run_master(tmp_path), properties_list=properties)
+    qm = dict(config(checkpoint, head="r2scan"), finite_difference={"step": 0.01}, hessian_probes={"count": 2},
+              inner_task="alframework.qm_interfaces.teacher_interface.teacher_batch_task")
+    task = fd.finite_difference_hessian_task
+    label_settings.record_task(run, task, qm)
+    molecule = fd.label_with_finite_differences(structures(1)[0], qm, properties)
+    assert molecule.check_convergence(), molecule.get_metadata()
+    data_shards.store_current_data(run["h5_path"].format(0), [molecule], properties)
+    fd.validate_finite_difference_config(qm, run)
+    label_settings.check_task(run, task, dict(qm, hessian_probes={"count": 2, "seed": 0}))
+    with pytest.raises(ValueError, match="records hessian_probes"):
+        label_settings.check_task(run, task, dict(qm, hessian_probes={"count": 2, "seed": 1}))
+    with pytest.raises(ValueError, match="records finite_difference_step"):
+        label_settings.check_task(run, task, dict(qm, finite_difference={"step": 0.02}))
+    changed = dict(qm, **config(checkpoint, head="pbe"))
+    with pytest.raises(ValueError, match="records teacher_head = 'r2scan'.*gives 'pbe'"):
+        label_settings.check_task(run, task, changed)
+    with pytest.raises(ValueError, match="labels from the teacher's head 'r2scan'.*teacher's head 'pbe'"):
+        fd.validate_finite_difference_config(changed, run)
+    other = tmp_path / "other.model"
+    other.write_bytes(b"other weights")
+    with pytest.raises(ValueError, match="another source"):
+        fd.validate_finite_difference_config(dict(qm, **config(other, head="r2scan")), run)
+
+
 def test_teacher_refuses_labels_from_another_teacher(checkpoint, tmp_path):
     h5 = tmp_path / "h5"
     h5.mkdir()

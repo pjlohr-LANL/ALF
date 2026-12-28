@@ -232,9 +232,9 @@ loader has its own ``force_score`` setting.
      - ``ntk_force_rms``
      - The RMS force-component uncertainty from k random projections wᵀF, using E‖δF‖² = E[(wᵀδF)²]: k rows.
    * - ``hessian_probes=k``
-     - ``ntk_hessian``
-     - The RMS Hessian-element uncertainty in eV/Å² from k projections uᵀHv with independent Gaussian u
-       and v, using E[(uᵀδHv)²] = ‖δH‖_F²: k rows. The full Hessian is never formed.
+     - ``ntk_hessian``, ``ntk_hvp_rms``
+     - RMS uncertainty per Hessian element and per component of the Hessian-vector product H·v, both in
+       eV/Å². Both estimates share k rows from k projections uᵀHv, without forming the full Hessian.
    * - ``hvp_probes=k``
      - ``ntk_hvp`` (per atom)
      - The per-atom Hessian uncertainty from k Hessian-vector products: 3N rows per probe.
@@ -245,7 +245,7 @@ Explicit ``forces=True`` takes precedence over probes. With ``forces=False``
 and no probes, ALF skips force uncertainty. Physical forces are available
 in all cases.
 
-With both options omitted, ``score``, ``predict`` and ``NTKASECalculator``
+With both force options omitted, ``score``, ``predict`` and ``NTKASECalculator``
 use exact force rows. The generic packed evaluator follows this default
 except for a single-state basis fitted only on energies. In that case,
 ``NTKPackedEvaluator(estimator)`` reports energy uncertainty and the energy
@@ -257,7 +257,16 @@ row contributes to the adaptive update.
 To take force scores from a separate force-fitted estimator, pass it as
 ``force_diagnostics``. It must use the same model, device and precision.
 It supplies exact scores by default and honors the same force options.
-The energy uncertainty and adaptive row always come from the energy basis.
+The energy uncertainty, energy row and any ``hessian_probes`` scores come from
+the energy basis.
+
+**Choosing a curvature score.** For N atoms, ``ntk_hessian`` averages variance
+over (3N)² elements of the Hessian before taking the square root.
+``ntk_hvp_rms`` uses the same total variance spread over the 3N components of
+H·v for a standard Gaussian direction v. It equals √(3N) times ``ntk_hessian``.
+This can help compare systems of different sizes when most distant pairs
+have negligible interactions. Calibrate the cutoff for the score you use.
+The separate ``hvp_probes`` option gives per-atom diagnostics at higher cost.
 
 A model with several states adds the state name to each score (``ntk_energy_E1``, ``ntk_hessian_E1``).
 It reports adjacent gaps by default. To score specific pairs, give ``gap_pairs`` to ``predict`` or in
@@ -356,6 +365,20 @@ uncertain directions. The ``adaptive_ntk`` selector works this way, as does
 <https://arxiv.org/abs/2203.09410>`__ compare batch selection methods built on
 these gradient kernels.
 
+**Scores and choices.** A score names the quantity to be certain about. A choice
+adds the rows its labels supply, as a refit with its frame would. The two can
+differ: with ``hessian_probes``, a selector can rank frames by Hessian
+uncertainty while each choice adds only its energy and force rows. A chosen
+frame then lowers the Hessian scores of other frames only as far as its energy
+and force labels constrain the same weights.
+
+For a basis fitted with Hessian rows, a choice also adds m projections uᵀHw.
+Summed over the projections, their outer products average m times the
+information of a full Hessian. A frame's labels add that information once for a
+full Hessian, and k times on average for k products along `Projected Hessian
+Learning <https://arxiv.org/abs/2603.04523>`__ probes. The projections are
+therefore scaled by ``hessian_scale``·√(m / k), with k = 1 for a full Hessian.
+
 **Compared with an ensemble.** One model gives this estimate, where an ensemble
 trains several. The estimate covers only the weights the posterior includes, such
 as a fine-tuned model's trainable weights, and describes the model near its
@@ -382,7 +405,9 @@ the two scales. The numbers below are illustrative.
 Omit ``--force-scale`` for an energy-only basis (see :ref:`adaptive-ntk-selection`).
 This is required for a checkpoint trained without force labels. ALF still derives
 physical forces from the energy gradient and can score force uncertainty.
-Preparation writes ``ntk_basis.npz`` beside that
+For a checkpoint trained on :ref:`Hessian labels <qm-hessian-labels>`, supply
+both ``--force-scale`` and ``--hessian-scale`` (eV/Å²) to include the corresponding
+Hessian rows. Preparation writes ``ntk_basis.npz`` beside that
 member's checkpoint and ``ntk_training_split.json``. Keep both files with the checkpoint. The
 default device is CPU, sketch width is 64, and seed is 0. Use the target GPU when
 preparing a basis in GPU precision. If the training shards moved, specify their
@@ -485,8 +510,10 @@ At each check for this example, two selected atoms and the total energy need
 seven sensitivity rows. Either term can trigger labeling. The energy cutoff
 is in eV, and periodic frames also report ``ntk_energy_per_atom`` when energy
 scoring is enabled. Use ``energy_score`` with projected or exact force modes as
-well. It defaults to false. Projected Hessian scoring is available through the
-general NTK evaluator above.
+well. It defaults to false. Set ``hessian_probes`` to a positive count to report
+``ntk_hessian`` and ``ntk_hvp_rms`` at each check, with or without Hessian labels. Each projection
+requires another derivative of the forces and increases memory use. See
+:ref:`adaptive-ntk-selection` for how these scores affect selection.
 
 Uncertainty Source API Links
 ----------------------------

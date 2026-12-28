@@ -175,14 +175,16 @@ def load_uma_ntk_estimator(member_directory, device='cpu', *, charge=None, spin=
 
 
 def load_uma_ntk(model_directory, device='cuda:0', *, member=0, charge=None, spin=None,
-                 force_score='projected', force_probes=8, energy_score=False, pick_force_probes=8):
+                 force_score='projected', force_probes=8, energy_score=False, pick_force_probes=8, hessian_probes=0,
+                 pick_hessian_probes=8):
     """Load one fine-tuned UMA member for packed dynamics with NTK acquisition, molecular or periodic."""
     from alframework.tools.ensemble_training import select_member
 
     estimator = load_uma_ntk_estimator(select_member(model_directory, member), device=device, charge=charge,
                                        spin=spin)
     evaluator = GroundStateNTKPackedEvaluator(estimator, force_score=force_score, force_probes=force_probes,
-                                             energy_score=energy_score, pick_force_probes=pick_force_probes)
+                                             energy_score=energy_score, pick_force_probes=pick_force_probes,
+                                             hessian_probes=hessian_probes, pick_hessian_probes=pick_hessian_probes)
     # The sampler refuses seeds recording another state (batched_mlmd.check_evaluator_state).
     evaluator.charge, evaluator.spin = estimator.adapter.charge, estimator.adapter.spin
     return evaluator

@@ -50,6 +50,9 @@ Supported QM Packages
    * - Foundation models, such as MACE and UMA
      - ``alframework.qm_interfaces.teacher_interface.teacher_batch_task`` or ``teacher_task``,
        to label with a model instead of QM. See :ref:`qm-teacher-labeling`.
+   * - Hessians from a ground-state force labeler
+     - ``alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task``
+       computes second derivatives from displaced forces. See :ref:`qm-hessian-labels` for analytic options too.
 
 When a QM engine already has a reliable ASE calculator, the generic ASE task is
 usually the easiest integration route. Write a small QM config that identifies
@@ -833,6 +836,9 @@ code.
        :doc:`excited_states`.
    * - ``stress``
      - Periodic stress in eV/Å³, in ASE's order and sign, ``(1/V) dE/dε``.
+   * - ``hessian`` or ``hvp`` and ``hvp_probes``
+     - Molecular ground-state Hessian in eV/Å², stored in full or projected along dimensionless probes.
+       See :ref:`qm-hessian-labels`.
 
 For ground-state labels:
 
@@ -1202,6 +1208,104 @@ that frame. Add ``NO_REORIENT TRUE`` to ``rem`` to keep the structure's own. Whe
 with the structure it sent, and a label with forces, a dipole or a quadrupole in another frame is unconverged. A
 quadrupole, and the dipole of a charged molecule, also need the same origin.
 
+.. _qm-hessian-labels:
+
+Hessian Labels
+--------------
+
+Use Hessian labels to train a model on second derivatives of the energy. Training on these labels also lets
+:ref:`adaptive-ntk-selection` account for the curvature each selected frame would add to the training set.
+Choose one of two stored forms in ``properties_list``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 30 48
+
+   * - Form
+     - ``properties_list`` entries
+     - Stored per frame
+   * - Projected
+     - ``"hvp": ["hvp", "atomic", m]`` and ``"hvp_probes": ["hvp_probes", "atomic", 1.0]``
+     - The products H·v\ :sub:`j` along k probes v\ :sub:`j`, and the probes, each ``[atoms, k, 3]``.
+   * - Full
+     - ``"hessian": ["hessian", "atomic_matrix", m]``
+     - The whole Hessian, ``[atoms, 3, atoms, 3]``.
+
+Include one ground-state force entry in ``properties_list``, either ``forces`` or ``F0``. ALF rejects excited-state
+forces such as ``F1`` for these labels. The Hessian multiplier ``m`` must equal the force multiplier, since a
+Hessian is a force per length.
+
+Each probe is an unnormalized Gaussian vector. ALF draws the probes from the frame's molecule ID and
+``QM_config.hessian_probes = {"count": k, "seed": s}``. Set a positive integer count and an optional
+nonnegative integer seed (default 0). The projected form used by
+`Projected Hessian Learning <https://arxiv.org/abs/2603.04523>`_ stores 6k numbers per atom. The full form
+stores 9N² numbers per frame. Omit ``hessian_probes`` for the full form.
+
+When a run uses Hessians, every frame needs a Hessian label. To add Hessians to existing energy and force labels,
+relabel those frames in a separate label directory. HIPPYNN training pads each full Hessian to the largest frame, so
+it holds frames × (3N\ :sub:`max`)² numbers in memory. Use the projected form for datasets with many frames or a few
+large ones.
+
+Labelers that compute Hessians give them in either form. Their projected labels are exact products of the
+computed Hessian.
+
+- ``pyscf_task`` computes analytic Hessians of molecules in their ground state. It calls the converged
+  Kohn–Sham method's Hessian implementation in PySCF or GPU4PySCF (``backend: "gpu"``). Choose a method
+  and backend that support this derivative. PySCF stress requires periodic cells, so the same run cannot
+  request both stress and analytic Hessians.
+- ``teacher_task`` and ``teacher_batch_task`` can use any teacher with ``hessians(atoms_list)``, such as an ASE
+  teacher whose calculator has ``get_hessian``. Return one finite matrix per structure, as ``[3N, 3N]``,
+  ``[N, 3, N, 3]`` or ``[3N, N, 3]``, in eV/Å². ALF resets the ASE calculator for each Hessian so that
+  structures at the same geometry can have different charges or spin multiplicities.
+
+For labelers without analytic Hessians, including the MACE and UMA teachers, VASP and ground-state PySEQM,
+``finite_difference_hessian_task`` computes Hessian labels by central differences of their forces.
+Set ``QM_task`` in the master configuration to
+``alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task``.
+In the file named by ``QM_config_path``, set ``inner_task`` to the force labeler and include
+its settings alongside the displacement and probe settings.
+
+.. code-block:: json
+
+   {
+     "inner_task": "alframework.qm_interfaces.pyscf.pyscf_task",
+     "finite_difference": {"step": 0.005},
+     "hessian_probes": {"count": 8, "seed": 0},
+     "basis": "def2-svp",
+     "xc": "pbe0"
+   }
+
+Use the following ``properties_list`` in the master configuration for these projected labels.
+In the ML configuration, set ``energy_key``, ``force_key``, ``hvp_key`` and ``hvp_probe_key``
+to ``energy``, ``forces``, ``hvp`` and ``hvp_probes``, respectively.
+
+.. code-block:: json
+
+   {
+     "E0": ["energy", "system", 1.0],
+     "F0": ["forces", "atomic", 1.0],
+     "hvp": ["hvp", "atomic", 1.0],
+     "hvp_probes": ["hvp_probes", "atomic", 1.0]
+   }
+
+With finite differences, the **projected form** costs two force calculations per probe, at x ± εv,
+for a total of 2k + 1 per frame.
+The **full form** costs two per Cartesian coordinate, for a total of 6N + 1. The displacement ``step`` is ε
+in Å. Central differences are exact for a quadratic energy and otherwise err by about ε². The SCF convergence
+tolerance limits how small ε can usefully be.
+
+An inner labeler that takes ``molecule_objects`` gets the center and all of its displacements in one call.
+The outer task handles one frame at a time. Omit ``batching.mode`` or use ``sequential``. Each displacement
+gets its own ID and the center keeps the frame ID. A custom labeler can return results in any order. Return
+each ID once with its original geometry and atom order. ALF checks these before computing differences.
+A failed displaced calculation fails the frame. Check ``qm_failed_stage`` for the displacement
+and ``qm_error`` for the reason the force labeler reported.
+
+Each label source records the stored form and any probe count and seed. Finite differences also record
+the displacement step, inner task and its label source. On restart ALF checks the inner teacher's checkpoint
+and model head even when the calculation used finite differences. Use a separate label directory to change
+these settings.
+
 .. _qm-interfaces-layout:
 
 Module Paths
@@ -1223,6 +1327,8 @@ The paths below start with ``alframework.qm_interfaces``.
 ``legacy``
    The older ORCA, Q-Chem and VASP interfaces, which write their programs' input and parse the output
    themselves: ``legacy.orca5_interface``, ``legacy.qchem_DFT_interface`` and ``legacy.vaspase_interface``.
+``finite_difference_hessian``, ``hessian_labels``
+   ``finite_difference_hessian_task``, and the stored forms of Hessian labels. See :ref:`qm-hessian-labels`.
 ``pyscf``, ``pyseqm_interface``, ``teacher_interface``
    PySCF and GPU4PySCF, PySEQM, and foundation-model teachers. ``pyscf.coupled_cluster`` holds the coupled
    cluster calculator; see :ref:`qm-coupled-cluster`.

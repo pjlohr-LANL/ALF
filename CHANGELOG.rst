@@ -255,6 +255,12 @@ backend for training, sampling and benchmarks.
 Improvements
 ~~~~~~~~~~~~
 
+- **Ground-state Hessians.** Label full Hessians or directional products,
+  train or fine-tune HIPPYNN with them, and optionally include their rows in
+  an NTK basis. Adaptive acquisition can rank frames by curvature uncertainty
+  with or without Hessian labels. Use ``ntk_hessian`` for uncertainty per
+  Hessian element or ``ntk_hvp_rms`` for uncertainty per component of a
+  Hessian-vector product.
 - Label molecules with ADF through ``ase_calculator_task`` and the optional
   ``ams`` extra. The PLAMS adapter passes the charge and multiplicity of
   each structure, checks electronic convergence and also supports periodic

@@ -1160,6 +1160,9 @@ def test_ntk_batch_size_cannot_be_silently_ignored_at_startup_or_on_workers(conf
     ("fine_tuning.uma.load_uma_batched_ensemble", {"task": "omat", "compile_networks": True}, "compile_networks"),
     ("fine_tuning.mace.load_mace_batched_ensemble", {"compile_networks": True}, "compile_networks"),
     ("hippynn.ntk_basis.load_hippynn_ground_state_ntk", {"compile_networks": True}, "compile_networks"),
+    ("hippynn.ntk_basis.load_hippynn_ground_state_ntk", {"hessian_probes": -1}, "hessian_probes"),
+    ("ntk.mace.load_mace_ntk", {"hessian_probes": True}, "hessian_probes"),
+    ("ntk.uma.load_uma_ntk", {"pick_hessian_probes": 1.5}, "pick_hessian_probes"),
     ("hippynn.ntk.load_hippynn_excited_state_ntk", {}, "properties_list"),
     ("ntk.mace.load_mace_ntk", {"ntk_batch_size": 2}, r"batched_calculator_options\.ntk_batch_size=2.*Remove"),
     ("ntk.mace.load_mace_ntk", {"warn_low_distances": False}, "warn_low_distances"),
@@ -1487,3 +1490,59 @@ def test_md_settings_no_trajectory_could_run_with_are_refused(settings, message)
 
     with pytest.raises(ValueError, match=message):
         md_steps(**{"dt": 0.5, "maxt": 0.05, "Ncheck": 5, **settings})
+
+
+@pytest.mark.parametrize("signal", ["ntk_hessian", "ntk_hvp_rms"])
+def test_curvature_terms_need_score_probes_even_if_adaptive_updates_have_probes(signal):
+    from alframework.tools.capabilities import validate_task_config
+
+    task = batched_mlmd.mlmd_trajectories_task
+    loader = "alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk"
+    term = {"uncertainty": signal, "cutoff": 0.5}
+    config = dict(batched_calculator=loader, batched_calculator_options={"pick_hessian_probes": 8},
+                  acquisition={"terms": {"curvature": term}, "strategy": "largest", "eligibility": ["curvature"]})
+    with pytest.raises(ValueError, match=rf"acquisition.terms.curvature.*{signal}.*hessian_probes"):
+        validate_task_config(task, config, {})
+    validate_task_config(task, dict(config, batched_calculator="custom.loader"), {})
+    config["batched_calculator_options"]["hessian_probes"] = 3
+    validate_task_config(task, config, {})
+
+
+@pytest.mark.parametrize("basis, stored, count, allowed", [
+    ({"form": "full"}, None, None, False),
+    ({"form": "projected", "probes": 2}, "full", None, False),
+    ({"form": "projected", "probes": 2}, "projected", 3, False),
+    ({"form": "projected", "probes": 2}, "projected", 2, True),
+    ({"form": "full"}, "full", None, True),
+    (None, None, None, True),
+])
+def test_adaptive_ntk_only_credits_hessian_rows_the_labeler_will_supply(monkeypatch, basis, stored, count, allowed):
+    """The scoring probes are independent of how many projected labels the run will store."""
+    import inspect
+    from alframework.tools.config import build_input_dict
+
+    task = inspect.unwrap(batched_mlmd.mlmd_trajectories_task.func)
+    models = SimpleNamespace(ntk_hessian_label=basis)
+    monkeypatch.setattr(batched_mlmd, "worker_ensemble", lambda *args: models)
+    monkeypatch.setattr(batched_mlmd, "sample_trajectories", lambda structures, *args, **kwargs: structures)
+    selection = dict(mode="cohort_top_k", selector="adaptive_ntk", cohort_size=4, k=1, max_candidates_per_trajectory=1)
+    sampler = dict(BASE, Escut=0.2, device="cpu", batched_calculator_options={"hessian_probes": 3},
+                   acquisition={"selection": selection})
+    properties = {"energy": ["energy", "system", 1.0], "forces": ["forces", "atomic", 1.0]}
+    if stored == "full":
+        properties["hessian"] = ["hessian", "atomic_matrix", 1.0]
+    if stored == "projected":
+        properties.update(hvp=["hvp", "atomic", 1.0], hvp_probes=["directions", "atomic", 1.0])
+    qm = {} if count is None else {"hessian_probes": {"count": count}}
+    structures = [MoleculesObject(SPRING_WATER.copy(), "seed")]
+    args = build_input_dict(task, [{"sampler_config": sampler, "molecule_objects": structures},
+                                   {"properties_list": properties, "model_path": "model-{}", "current_model_id": 0},
+                                   sampler, qm], raise_on_fail=True)
+    if allowed:
+        assert task(**args) == structures
+    else:
+        with pytest.raises(ValueError, match="NTK basis.*properties_list.*hessian_probes"):
+            task(**args)
+        # A fixed ranking need not simulate the effect of acquiring a label.
+        selection["selector"] = "top_k"
+        assert task(**args) == structures

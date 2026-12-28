@@ -164,7 +164,8 @@ def test_ntk_force_probes_replay_the_projected_sampler_score():
 @pytest.mark.parametrize("options", [
     {}, {"forces": False}, {"forces": True}, {"force_probes": 8},
     {"forces": False, "force_probes": 8}, {"forces": True, "force_probes": 8},
-], ids=["default", "off", "exact", "projected", "probes_only", "exact_with_probes"])
+    {"hessian_probes": 3}, {"hessian_probes": 3, "force_probes": 2},
+], ids=["default", "off", "exact", "projected", "probes_only", "exact_with_probes", "curvature", "both"])
 def test_packed_energy_only_ntk_keeps_the_pick_row_when_requesting_force_scores(options, monkeypatch):
     basis = linear_pair_estimator(force_scale=None, sketch_dim=8)
     atoms = molecule(4)
@@ -172,14 +173,21 @@ def test_packed_energy_only_ntk_keeps_the_pick_row_when_requesting_force_scores(
     reference = basis.candidate_rows(atoms.numbers, atoms.positions, atoms.pbc)
     calls, compute = [], estimator_module.compute_rows
     monkeypatch.setattr(estimator_module, "compute_rows", lambda *a, **k: calls.append(a[2]) or compute(*a, **k))
-    observed = NTKPackedEvaluator(basis, **options).observe_uncertainty(*inputs)
+    evaluator = NTKPackedEvaluator(basis, **options)
+    observed = evaluator.observe_uncertainty(*inputs)
     assert len(calls) == 1
     payload, scores = observed["ntk_rows"], observed["uncertainty"]
     assert payload["basis_id"] == basis.basis_id and "forces" not in payload
     np.testing.assert_allclose(payload["energy"]["rows"], reference["energy"]["rows"], rtol=1e-10, atol=1e-14)
     assert scores["ntk_energy"] ** 2 == pytest.approx(initial_score(observed))
+    if options.get("hessian_probes"):
+        assert evaluator.ntk_payload_kinds == ("energy", "hessian")
+        assert payload["hessian"]["scale"] is None
+        assert scores["ntk_hessian"] ** 2 == pytest.approx(initial_score(observed, "hessian"))
+        assert scores["ntk_hvp_rms"] ** 2 == pytest.approx(initial_score(observed, "hvp_rms"))
     if not options.get("force_probes") and not options.get("forces"):
-        assert set(observed) == {"ntk_rows", "uncertainty"} and set(scores) == {"ntk_energy"}
+        expected = {"ntk_energy", "ntk_hessian", "ntk_hvp_rms"} if options.get("hessian_probes") else {"ntk_energy"}
+        assert set(observed) == {"ntk_rows", "uncertainty"} and set(scores) == expected
         assert not calls[0].forces and calls[0].force_probes is None
         return
     replay = basis.predict(atoms, **options)
@@ -196,11 +204,13 @@ def test_packed_ntk_force_probes_use_the_diagnostic_basis_without_changing_energ
     energy = linear_pair_estimator(force_scale=None, sketch_dim=8)
     diagnostics = linear_pair_estimator(sketch_dim=8)
     atoms = molecule(4)
-    packed = NTKPackedEvaluator(energy, force_diagnostics=diagnostics, force_probes=8)
+    packed = NTKPackedEvaluator(energy, force_diagnostics=diagnostics, force_probes=8, hessian_probes=3)
     observed = packed.observe_uncertainty(atoms.numbers, atoms.positions, None, atoms.pbc)
     reference = diagnostics.predict(atoms, force_probes=8)
     assert observed["ntk_rows"]["basis_id"] == energy.basis_id
     assert observed["uncertainty"]["ntk_energy"] ** 2 == pytest.approx(initial_score(observed))
+    for signal in ("hessian", "hvp_rms"):
+        assert observed["uncertainty"]["ntk_" + signal] ** 2 == pytest.approx(initial_score(observed, signal))
     assert observed["uncertainty"]["ntk_force_rms"] == pytest.approx(reference["force_rms_uncertainty"].item())
     assert "ntk_force_max" not in observed["uncertainty"] and not observed.get("atomic_uncertainty")
 
@@ -335,12 +345,15 @@ def test_ntk_probe_estimates_match_exact_uncertainty():
     structure = estimator.structure_from_atoms(query)
     identity = torch.eye(9, dtype=torch.float64).reshape(9, 3, 3)
     _, rows = compute_rows(estimator.adapter, structure, RowRequest(hvp_probes=identity), estimator.sketch)
-    exact_hessian = (estimator.posterior.variance(rows["hvp"][0]).sum() ** 0.5) / 9
+    # The full Hessian has 81 elements. Its product with a Gaussian direction has nine components.
+    total_variance = estimator.posterior.variance(rows["hvp"][0]).sum()
+    exact_hessian, exact_product = (total_variance / 81).sqrt(), (total_variance / 9).sqrt()
     # The probes are seeded, so this is not a convergence check: 200 probes land within about 6%, and the 30%
     # tolerance still catches a wrong normalization (a missing square root, or N in place of 3N).
     sampled = estimator.predict(query, forces=False, force_probes=200, hessian_probes=200)
     assert sampled["force_rms_uncertainty"][0] == pytest.approx(float(exact["force_rms_uncertainty"][0]), rel=0.3)
     assert sampled["hessian_rms_uncertainty"][0] == pytest.approx(float(exact_hessian), rel=0.3)
+    assert sampled["hvp_rms_uncertainty"][0] == pytest.approx(float(exact_product), rel=0.3)
 
 
 def test_ntk_training_geometries_have_small_variance():
@@ -387,7 +400,9 @@ def test_ntk_calculator_reports_probe_scores():
     calculator = NTKASECalculator(linear_pair_estimator(sketch_dim=5), forces=False, force_probes=3,
                                   hessian_probes=3, hvp_probes=1)
     calculator.calculate(molecule(2))
-    assert set(calculator.results["alf_uncertainty"]) == {"ntk_energy", "ntk_force_rms", "ntk_hessian"}
+    scores = calculator.results["alf_uncertainty"]
+    assert set(scores) == {"ntk_energy", "ntk_force_rms", "ntk_hessian", "ntk_hvp_rms"}
+    assert scores["ntk_hvp_rms"] == pytest.approx(3 * scores["ntk_hessian"])
     assert set(calculator.results["alf_atomic_uncertainty"]) == {"ntk_hvp"}
 
 
@@ -405,15 +420,22 @@ def test_ntk_basis_refuses_a_changed_model(tmp_path):
         NTKEstimator.from_basis(changed, tmp_path / "basis.npz")
 
 
-def test_ntk_version_two_basis_loads_unchanged(tmp_path):
-    fitted = linear_pair_estimator(sketch_dim=5)
+@pytest.mark.parametrize("hessian", [False, True])
+def test_ntk_version_two_basis_loads_unchanged(tmp_path, hessian):
+    training = molecule(1)
+    if hessian:
+        training.info["hessian"] = True
+    fitted = NTKEstimator(LinearPairAdapter(), [training], energy_scale=0.3, force_scale=0.7,
+                          hessian_scale=0.5 if hessian else None, sketch_dim=5)
     metadata = fitted.metadata
+    metadata.pop("hessian_label", None)  # Original version two bases lack the label form.
     basis_id = fitted.posterior.basis_id(metadata)
     path = tmp_path / "basis.npz"
     np.savez(path, metadata=json.dumps(metadata), basis_id=basis_id, information=fitted.posterior.information.numpy())
 
     restored = NTKEstimator.from_basis(LinearPairAdapter(), path)
     assert restored.metadata == metadata and restored.basis_id == basis_id
+    assert restored.pick_kinds == (() if hessian else ("energy", "forces"))
     torch.testing.assert_close(restored.predict(molecule(2))["force_uncertainty_score"],
                                fitted.predict(molecule(2))["force_uncertainty_score"])
 
@@ -963,7 +985,8 @@ def test_hippynn_ntk_calculator_reports_every_state(hippynn_ntk, atoms):
     calculator = NTKASECalculator(estimator, selected_state=1, hessian_probes=2)
     calculator.calculate(atoms)
     scores = calculator.results["alf_uncertainty"]
-    assert {"ntk_energy_E0", "ntk_energy_E1", "ntk_force_max_E1", "ntk_hessian_E0", "ntk_dE01"} <= set(scores)
+    assert {"ntk_energy_E0", "ntk_energy_E1", "ntk_force_max_E1", "ntk_hessian_E0", "ntk_dE01",
+            "ntk_hvp_rms_E0", "ntk_hvp_rms_E1"} <= set(scores)
     assert set(calculator.results["alf_atomic_uncertainty"]) == {"ntk_force_E0", "ntk_force_E1"}
     assert calculator.results["energy"] == pytest.approx(float(estimator.predict(atoms, forces=False)["energy"][1]))
 
@@ -1225,13 +1248,18 @@ def _packed_inputs(frames):
 @pytest.mark.real_model
 @pytest.mark.hippynn_only
 @pytest.mark.science
-@pytest.mark.parametrize("mode,engine", [("projected", "reverse"), ("projected", "forward"),
-                                        ("selected", "auto"), ("exact", "auto")])
-def test_batched_ntk_acquisition_reproduces_single_frame_scores_and_pick_rows(hippynn_ntk, mode, engine):
-    basis = hippynn_ntk.EnergyForceNTK(molecular_graph("Hipnn"), [water()], energy_scale=0.2, force_scale=0.8,
-                                       sketch_dim=8, engine=engine)
+@pytest.mark.parametrize("mode,engine,curvature", [
+    ("projected", "reverse", False), ("projected", "forward", False), ("selected", "auto", False),
+    ("exact", "auto", False), ("projected", "reverse", True), ("selected", "forward", True),
+])
+def test_batched_ntk_acquisition_reproduces_single_frame_scores_and_pick_rows(hippynn_ntk, mode, engine, curvature):
+    frame = _hessian_frame(water(), "projected") if curvature else water()
+    basis = hippynn_ntk.EnergyForceNTK(molecular_graph("Hipnn"), [frame], energy_scale=0.2, force_scale=0.8,
+                                       hessian_scale=0.5 if curvature else None, sketch_dim=8, engine=engine)
     inputs = _packed_inputs([water(1.02), water(1.13)[:2], water(0.94)])
     options = dict(force_score=mode, force_probes=2, pick_force_probes=3, energy_score=True)
+    if curvature:
+        options.update(hessian_probes=3, pick_hessian_probes=2)
     selections = [(2, 0), (1,), (0, 1, 2)] if mode == "selected" else None
     serial = estimator_module.GroundStateNTKPackedEvaluator(basis, **options)
     batched = estimator_module.GroundStateNTKPackedEvaluator(basis, ntk_batch_size=2, **options)
@@ -1251,7 +1279,10 @@ def test_batched_ntk_acquisition_reproduces_single_frame_scores_and_pick_rows(hi
         _assert_same_observation(actual, reference)
         assert left["basis_id"] == right["basis_id"] == basis.basis_id
         assert left["n_atoms"] == right["n_atoms"]
-        for key in ("energy", "forces"):
+        if curvature:
+            assert {"ntk_hessian", "ntk_hvp_rms"} <= actual["uncertainty"].keys()
+            assert left["hessian"]["rows"].shape == (2, 8)
+        for key in ("energy", "forces", "hessian", "hessian_score") if curvature else ("energy", "forces"):
             assert left[key]["scale"] == right[key]["scale"]
             np.testing.assert_allclose(left[key]["rows"], right[key]["rows"], atol=1e-12, rtol=1e-9)
 
@@ -1330,10 +1361,97 @@ def test_ground_state_ntk_pick_rows_come_from_the_force_scores_derivative_pass(h
         np.testing.assert_allclose(payload[kind]["rows"], expected[kind]["rows"], rtol=1e-10, atol=1e-14)
 
 
+@pytest.mark.real_model
+@pytest.mark.hippynn_only
+@pytest.mark.science
+@pytest.mark.parametrize("force_score", ["projected", "exact"])
+def test_ground_state_ntk_reports_hessian_uncertainty_from_the_same_pass(hippynn_ntk, graph, atoms, force_score,
+                                                                        monkeypatch):
+    """``ntk_hessian`` at a check is the estimator's Hessian score; the same rows rank adaptive picks, score-only."""
+    from alframework.ml_interfaces.ntk.estimator import GroundStateNTKPackedEvaluator
+
+    basis = hippynn_ntk.EnergyForceNTK(graph, [atoms, water(1.13)], energy_scale=0.2, force_scale=0.8, sketch_dim=16)
+    evaluator = GroundStateNTKPackedEvaluator(basis, force_score=force_score, hessian_probes=3)
+    evaluator.enable_ntk_rows()
+    assert evaluator.ntk_payload_kinds == ("energy", "forces", "hessian")
+    inputs = (torch.tensor(atoms.numbers), torch.tensor(atoms.positions), None, torch.tensor(atoms.pbc))
+    calls, compute = [], estimator_module.compute_rows
+    monkeypatch.setattr(estimator_module, "compute_rows", lambda *a, **k: calls.append(a[2]) or compute(*a, **k))
+    with torch.inference_mode():
+        observed = evaluator.observe_uncertainty(*inputs)
+    assert len(calls) == 1
+    expected = basis.score(basis.structure_from_atoms(atoms), forces=False, hessian_probes=3)
+    for score, result_key in (("hessian", "hessian_rms_uncertainty"), ("hvp_rms", "hvp_rms_uncertainty")):
+        rms = observed["uncertainty"]["ntk_" + score]
+        assert rms == pytest.approx(float(expected[result_key][0]), rel=1e-10)
+        assert initial_score(observed, score) == pytest.approx(rms ** 2, rel=1e-10)
+    block = observed["ntk_rows"]["hessian"]
+    assert block["scale"] is None and block["rows"].shape == (3, 16)
+    rows = basis.candidate_rows(atoms.numbers, atoms.positions, atoms.pbc, force_probes=8, hessian_probes=3)
+    np.testing.assert_allclose(block["rows"], rows["hessian"]["rows"], rtol=1e-10, atol=1e-14)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("form, score_count, pick_count", [
+    ("projected", 3, 8), ("full", 8, 3), ("full", 3, 3), ("projected", 0, 2), ("full", 3, None)])
+def test_ntk_hessian_ranking_keeps_the_score_probes_when_picks_use_other_counts(form, score_count, pick_count):
+    basis = NTKEstimator(LinearPairAdapter(), [_hessian_frame(molecule(1), form)], energy_scale=0.3,
+                         force_scale=0.5, hessian_scale=0.7, sketch_dim=8)
+    options = {"hessian_probes": score_count}
+    if pick_count is not None:
+        options["pick_hessian_probes"] = pick_count
+    evaluator = estimator_module.GroundStateNTKPackedEvaluator(basis, **options)
+    query = molecule(2)
+    inputs = (query.numbers, query.positions, None, query.pbc)
+    plain = evaluator.observe_uncertainty(*inputs)
+    evaluator.enable_ntk_rows()
+    observed = evaluator.observe_uncertainty(*inputs)
+    assert observed["uncertainty"] == pytest.approx(plain["uncertainty"], rel=1e-10)
+    replay = basis.candidate_rows(query.numbers, query.positions, query.pbc, **options)
+    picks = observed["ntk_rows"]["hessian"]
+    count = 8 if pick_count is None else pick_count
+    assert len(picks["rows"]) == count
+    assert picks["scale"] == replay["hessian"]["scale"]
+    np.testing.assert_allclose(picks["rows"], replay["hessian"]["rows"], rtol=1e-10, atol=1e-14)
+    standalone = basis.candidate_rows(query.numbers, query.positions, query.pbc, pick_hessian_probes=count)
+    assert picks["scale"] == standalone["hessian"]["scale"]
+    np.testing.assert_allclose(picks["rows"], standalone["hessian"]["rows"], rtol=1e-10, atol=1e-14)
+    expected = basis.predict(query, forces=False, hessian_probes=score_count or count)
+    for score, result_key in (("hessian", "hessian_rms_uncertainty"), ("hvp_rms", "hvp_rms_uncertainty")):
+        rms = float(expected[result_key][0])
+        if score_count:
+            assert plain["uncertainty"]["ntk_" + score] == pytest.approx(rms, rel=1e-10)
+        else:
+            assert "ntk_" + score not in observed["uncertainty"]
+        assert initial_score(observed, score) == pytest.approx(rms ** 2, rel=1e-10)
+        assert initial_score({"ntk_rows": replay}, score) == pytest.approx(rms ** 2, rel=1e-10)
+
+
 def _pool(basis, frames, **options):
     return [{"trajectory_id": "replay", "step": index,
              "ntk_rows": basis.candidate_rows(frame.numbers, frame.positions, frame.pbc, **options)}
             for index, frame in enumerate(frames)]
+
+
+@pytest.mark.science
+def test_adaptive_hessian_replay_matches_later_choices_with_default_update_count():
+    basis = NTKEstimator(LinearPairAdapter(), [_hessian_frame(molecule(1), "full")], energy_scale=0.3,
+                         force_scale=0.5, hessian_scale=0.7, sketch_dim=8)
+    evaluator = estimator_module.GroundStateNTKPackedEvaluator(basis, hessian_probes=3)
+    evaluator.enable_ntk_rows()
+    frames = [molecule(i) for i in (7, 9, 5, 18)]
+    online = []
+    for index, atoms in enumerate(frames):
+        report = evaluator.observe_uncertainty(atoms.numbers, atoms.positions, None, atoms.pbc)
+        online.append({"trajectory_id": "online", "step": index, "ntk_rows": report["ntk_rows"]})
+    replay = _pool(basis, frames, hessian_probes=3)
+    for score in ("hessian", "hvp_rms"):
+        live = select_ntk_candidates(online, 3, score=score)
+        repeated = select_ntk_candidates(replay, 3, score=score)
+        assert len(live) == len(repeated) == 3
+        assert [row["step"] for row in repeated] == [row["step"] for row in live]
+        np.testing.assert_allclose([row["adaptive_ntk"]["selection_score"] for row in repeated],
+                                   [row["adaptive_ntk"]["selection_score"] for row in live], rtol=1e-10)
 
 
 @pytest.mark.real_model
@@ -1370,6 +1488,95 @@ def test_force_pick_rows_estimate_what_refitting_with_the_frame_adds(hippynn_ntk
     assert abs(estimated - expected) < 0.05 * (before - expected)
 
 
+def _hessian_frame(atoms, form, probes=3):
+    frame = atoms.copy()
+    if form == "full":
+        frame.info["hessian"] = np.zeros((3 * len(atoms), 3 * len(atoms)))
+    else:
+        frame.info["hessian_probes"] = np.random.default_rng(0).normal(size=(probes, len(atoms), 3))
+    return frame
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("form", ["full", "projected"])
+def test_ntk_hessian_label_information_scales_as_the_inverse_square_of_hessian_scale(form):
+    def information(**options):
+        return NTKEstimator(LinearPairAdapter(), [_hessian_frame(water(), form)], energy_scale=0.3, force_scale=0.5,
+                            sketch_dim=8, **options).posterior.information
+
+    without, unit, half = information(), information(hessian_scale=1.0), information(hessian_scale=0.5)
+    assert (unit - without).diagonal().sum() > 0
+    torch.testing.assert_close(half - without, 4 * (unit - without))
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("form", ["full", "projected"])
+def test_a_basis_records_its_hessian_label_form(form, tmp_path):
+    atoms, adapter = water(), LinearPairAdapter()
+    basis = NTKEstimator(adapter, [_hessian_frame(atoms, form), _hessian_frame(water(1.1), form)], energy_scale=0.3,
+                         force_scale=0.5, hessian_scale=0.7, sketch_dim=8)
+    expected = {"form": "full"} if form == "full" else {"form": "projected", "probes": 3}
+    assert basis.hessian_label == expected and basis.pick_kinds == ("energy", "forces", "hessian")
+    evaluator = estimator_module.GroundStateNTKPackedEvaluator(basis)
+    assert evaluator.ntk_hessian_label == expected
+    evaluator.ntk_hessian_label.clear()
+    assert basis.hessian_label == expected
+    basis.save_basis(tmp_path / "basis.npz")
+    assert NTKEstimator.from_basis(adapter, tmp_path / "basis.npz").hessian_label == expected
+    default_rows = basis.candidate_rows(atoms.numbers, atoms.positions, atoms.pbc)
+    assert default_rows["hessian"]["rows"].shape == (8, 8)
+    with pytest.raises(ValueError, match="pick_hessian_probes"):
+        basis.candidate_rows(atoms.numbers, atoms.positions, atoms.pbc, pick_hessian_probes=0)
+    rows = basis.candidate_rows(atoms.numbers, atoms.positions, atoms.pbc, force_probes=2, pick_hessian_probes=5)
+    k = 1 if form == "full" else 3
+    assert rows["hessian"]["scale"] == pytest.approx(0.7 * np.sqrt(5 / k)) and rows["hessian"]["rows"].shape == (5, 8)
+    metadata = basis.metadata
+    metadata["hessian_label"]["probes"] = 0
+    np.savez(tmp_path / "invalid.npz", metadata=json.dumps(metadata), basis_id=basis.posterior.basis_id(metadata),
+             information=basis.posterior.information.numpy())
+    with pytest.raises(ValueError, match="Invalid hessian_label"):
+        NTKEstimator.from_basis(adapter, tmp_path / "invalid.npz")
+
+
+def test_ntk_rejects_mixed_and_empty_hessian_labels():
+    atoms = molecule(1)
+    full = _hessian_frame(atoms, "full")
+    projected = _hessian_frame(atoms, "projected")
+    with pytest.raises(ValueError, match="one Hessian label form"):
+        NTKEstimator(LinearPairAdapter(), [full, projected], hessian_scale=0.7, sketch_dim=8)
+    for key, value in (("hessian_states", []), ("hessian_probes", np.empty((0, 3, 3))), ("hessian", True)):
+        invalid = projected.copy()
+        invalid.info[key] = value
+        with pytest.raises(ValueError, match=key):
+            NTKEstimator(LinearPairAdapter(), [invalid], hessian_scale=0.7, sketch_dim=8)
+
+
+@pytest.mark.real_model
+@pytest.mark.hippynn_only
+@pytest.mark.slow
+@pytest.mark.science
+def test_hessian_pick_rows_estimate_what_refitting_with_the_frame_adds(hippynn_ntk, atoms):
+    """Many projections uᵀHw, scaled by hessian_scale·√m, recover a full Hessian label's information, which the
+    fit's randomized scheme estimates with many probes too."""
+    adapter = hippynn_ntk.HippynnNTKAdapter(molecular_graph("Hipnn"))
+    options = dict(energy_scale=0.3, force_scale=0.5, hessian_scale=0.2, hessian_fit_probes=400, ridge=0.2,
+                   sketch_dim=16, seed=3)
+    basis = NTKEstimator(adapter, [_hessian_frame(atoms, "full")], **options)
+    picked, other = water(1.13), water(0.9)
+    with torch.inference_mode():
+        rows = basis.candidate_rows(picked.numbers, picked.positions, picked.pbc, force_probes=400,
+                                    pick_hessian_probes=400)
+        query = basis.candidate_rows(other.numbers, other.positions, other.pbc, force_probes=1, pick_hessian_probes=1)
+    scaled = np.concatenate([rows[kind]["rows"] / rows[kind]["scale"] for kind in ("energy", "forces", "hessian")])
+    energy = query["energy"]["rows"][0]
+    estimated = basis.ridge * energy @ np.linalg.solve(np.eye(len(energy)) + scaled.T @ scaled, energy)
+    refit = NTKEstimator(adapter, [_hessian_frame(atoms, "full"), _hessian_frame(picked, "full")], **options)
+    expected = initial_score({"ntk_rows": refit.candidate_rows(other.numbers, other.positions, other.pbc,
+                                                               force_probes=1, pick_hessian_probes=1)})
+    before = initial_score({"ntk_rows": query})
+    assert abs(estimated - expected) < 0.1 * (before - expected)
+
+
 @pytest.mark.real_model
 def test_energy_only_selection_does_not_depend_on_the_energy_scale(hippynn_ntk, graph, atoms):
     """The ridge is relative to the training rows, and picks are scaled like them, so the scale cancels."""
@@ -1385,8 +1592,10 @@ def test_energy_only_selection_does_not_depend_on_the_energy_scale(hippynn_ntk, 
 
 
 @pytest.mark.real_model
-@pytest.mark.parametrize("score", ["energy", "information_gain"])
-def test_adaptive_cohort_with_a_force_basis_matches_offline_selection(hippynn_ntk, score):
+@pytest.mark.slow
+@pytest.mark.parametrize("score, hessian_basis", [("energy", False), ("information_gain", False), ("hessian", False),
+                                                  ("information_gain", True), ("hessian", True), ("hvp_rms", True)])
+def test_adaptive_cohort_with_a_force_basis_matches_offline_selection(hippynn_ntk, score, hessian_basis):
     """Two TorchSim workers with a force-fitted basis retain energy and force pick rows; the coordinator selects
     from them exactly as offline selection does on the same candidates."""
     require_engine("torchsim")
@@ -1395,15 +1604,21 @@ def test_adaptive_cohort_with_a_force_basis_matches_offline_selection(hippynn_nt
     from alframework.tools.molecules import MoleculesObject
     from alframework.tools.sampler_coordinator import SamplerCoordinator
 
-    basis = hippynn_ntk.EnergyForceNTK(molecular_graph("Hipnn"), [water(), water(1.1)], energy_scale=0.05,
-                                       force_scale=0.1, sketch_dim=32)
+    if hessian_basis:
+        basis = NTKEstimator(hippynn_ntk.HippynnNTKAdapter(molecular_graph("Hipnn")),
+                             [_hessian_frame(water(), "projected"), _hessian_frame(water(1.1), "projected")],
+                             energy_scale=0.05, force_scale=0.1, hessian_scale=0.5, sketch_dim=32)
+    else:
+        basis = hippynn_ntk.EnergyForceNTK(molecular_graph("Hipnn"), [water(), water(1.1)], energy_scale=0.05,
+                                           force_scale=0.1, sketch_dim=32)
+    signal = "ntk_hvp_rms" if score == "hvp_rms" else "ntk_force_rms"
     config = {
         "driver": {"engine": "torchsim"}, "dt": 0.25, "maxt": 0.003, "Ncheck": 2, "distcut": 0.3,
         "random_seed": 7, "metadata_files": "none",
         "srt_temp": [300.0, 300.0], "end_temp": [300.0, 300.0], "amp_temp": [0.0, 0.0],
         "per_temp": [1.0, 1.0], "amp_dens": None, "per_dens": None, "end_dens": None,
         "acquisition": {
-            "terms": {"check": {"uncertainty": "ntk_force_rms", "cutoff": 1e-12}},
+            "terms": {"check": {"uncertainty": signal, "cutoff": 1e-12}},
             "eligibility": ["check"], "strategy": "largest", "trajectory_policy": "continue",
             "selection": {"mode": "cohort_top_k", "selector": "adaptive_ntk", "ntk_score": score,
                           "cohort_size": 2, "k": 3, "max_candidates_per_trajectory": 3},
@@ -1414,7 +1629,10 @@ def test_adaptive_cohort_with_a_force_basis_matches_offline_selection(hippynn_nt
     coordinator = SamplerCoordinator(mlmd_trajectories_task, "batched", config)
     for item in molecules:
         coordinator.pool.admit(item, 0)
-    results = [sample_trajectories([item], GroundStateNTKPackedEvaluator(basis, pick_force_probes=4), config,
+    hessian = 3 if score in ("hessian", "hvp_rms") else 0
+    results = [sample_trajectories([item], GroundStateNTKPackedEvaluator(basis, pick_force_probes=4,
+                                                                         hessian_probes=hessian,
+                                                                         pick_hessian_probes=2), config,
                                    device="cpu")[0] for item in molecules]
     pool = []
     for result in results:
@@ -1426,7 +1644,8 @@ def test_adaptive_cohort_with_a_force_basis_matches_offline_selection(hippynn_nt
     expected = select_ntk_candidates(pool, 3, score=score)
     assert [frame.get_metadata()["frame_id"] for frame in chosen] == [row["frame_id"] for row in expected]
     record = chosen[0].get_metadata()["adaptive_ntk"]
-    assert record["pick_rows"] == {"energy": 1, "forces": 4} and record["score"] == score
+    expected_rows = {"energy": 1, "forces": 4, **({"hessian": 2} if hessian_basis else {})}
+    assert record["pick_rows"] == expected_rows and record["score"] == score
 
 
 @pytest.mark.real_model
@@ -1583,7 +1802,7 @@ def test_mace_ntk_loader_reports_pick_rows_of_its_basis_kinds(mace_model, tmp_pa
 
     fitted = prepare_mace_ntk(mace_copy(tmp_path / "model-00", mace_model, [water(0.95), water(1.05)], rows=rows))
     assert fitted.energy_only == (rows == ["energy"])
-    evaluator = load_mace_ntk(tmp_path, device="cpu", pick_force_probes=3)
+    evaluator = load_mace_ntk(tmp_path, device="cpu", pick_force_probes=3, hessian_probes=2)
     assert evaluator.ntk_pick_kinds == tuple(rows)
     atoms = water(1.1)
     inputs = (torch.tensor(atoms.numbers), torch.tensor(atoms.positions), None, torch.tensor(atoms.pbc))
@@ -1592,8 +1811,8 @@ def test_mace_ntk_loader_reports_pick_rows_of_its_basis_kinds(mace_model, tmp_pa
     observed = evaluator.observe_uncertainty(*inputs)
     payload = observed["ntk_rows"]
     assert payload["basis_id"] == fitted.basis_id
-    assert set(payload) - {"basis_id", "ridge", "n_atoms"} == set(rows)
-    assert np.isfinite(observed["uncertainty"]["ntk_force_rms"])
+    assert set(payload) - {"basis_id", "ridge", "n_atoms"} == {*rows, "hessian"}
+    assert np.isfinite(observed["uncertainty"]["ntk_force_rms"]) and observed["uncertainty"]["ntk_hessian"] > 0
     if "forces" in rows:
         assert payload["forces"]["rows"].shape == (3, 8)
 
@@ -1804,10 +2023,11 @@ def test_uma_ntk_energy_only_basis_reports_energy_pick_rows(tmp_path, task):
     fitted = prepare_uma_ntk(tiny_uma_member(tmp_path / 'model-00', task, frames,
                                              ntk={'rows': ['energy'], 'force_scale': None}), device='cpu')
     assert fitted.energy_only
-    evaluator = load_uma_ntk(tmp_path, device='cpu')
+    evaluator = load_uma_ntk(tmp_path, device='cpu', hessian_probes=2)
     evaluator.enable_ntk_rows()
     observed = evaluator.observe_uncertainty(*uma_inputs(build(7))[:4])
-    assert set(observed['ntk_rows']) == {'basis_id', 'ridge', 'n_atoms', 'energy'}
+    assert set(observed['ntk_rows']) == {'basis_id', 'ridge', 'n_atoms', 'energy', 'hessian'}
+    assert observed['uncertainty']['ntk_hessian'] > 0
     assert np.isfinite(observed['uncertainty']['ntk_force_rms'])
 
 
@@ -1854,8 +2074,8 @@ def test_a_posterior_copy_has_its_own_information_matrix(copy_of):
 
 @pytest.mark.real_model
 def test_ground_state_ntk_reports_pick_rows_of_each_basis_kind(hippynn_ntk, graph, atoms):
-    """A basis's picks add its own row kinds. A basis with Hessian rows has none: adaptive selection takes bases of
-    energy rows, or energy and force rows."""
+    """A basis's picks add its own row kinds. Hessian rows need their recorded label form; a basis fit before ALF
+    recorded it has none to add."""
     from alframework.ml_interfaces.ntk.estimator import GroundStateNTKPackedEvaluator
 
     hessian = atoms.copy()
@@ -1865,6 +2085,8 @@ def test_ground_state_ntk_reports_pick_rows_of_each_basis_kind(hippynn_ntk, grap
              "hessian": hippynn_ntk.EnergyForceNTK(graph, [hessian], energy_scale=0.2, force_scale=0.8,
                                                    hessian_scale=0.5, sketch_dim=8)}
     kinds = {name: GroundStateNTKPackedEvaluator(basis).ntk_pick_kinds for name, basis in bases.items()}
-    assert kinds == {"energy": ("energy",), "forces": ("energy", "forces"), "hessian": ()}
-    with pytest.raises(ValueError, match="energy rows, or energy and force rows"):
+    assert kinds == {"energy": ("energy",), "forces": ("energy", "forces"),
+                     "hessian": ("energy", "forces", "hessian")}
+    bases["hessian"].hessian_label = None  # As in a basis saved before ALF recorded the form.
+    with pytest.raises(ValueError, match="record their label form"):
         GroundStateNTKPackedEvaluator(bases["hessian"]).enable_ntk_rows()

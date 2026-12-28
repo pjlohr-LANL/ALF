@@ -112,7 +112,8 @@ with the cutoffs before you rely on the first rounds, and train longer with ``st
        ``seed``, and ``ridge_factor``. Defaults in the block are ``["energy", "forces"]``, ``0.05``,
        ``0.1``, ``64``, ``0``, and ``0.001``. ``rows`` chooses what each training frame adds to the basis:
        ``["energy", "forces"]`` (default) or ``["energy"]``, whose ``force_scale`` is unused; see
-       :ref:`adaptive-ntk-selection`.
+       :ref:`adaptive-ntk-selection`. Hessian rows need a model trained on Hessian labels, which only the
+       HIPPYNN fine-tuner does.
 
 Single-Model NTK Acquisition
 ----------------------------

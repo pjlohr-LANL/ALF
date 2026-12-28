@@ -15,7 +15,10 @@ Select ``teacher_batch_task`` (with ``"batching": {"mode": "native"}``) or ``tea
 A loader is called as ``loader(settings, device)`` and returns a teacher: an object with
 ``evaluate(atoms_list)`` returning energies in eV and forces in eV/Å, in input order, plus
 ``package``, ``supported_numbers`` (or ``None``), ``supports_charge_spin``, and optionally
-``supports_periodic`` (``True`` if absent). Labels count as
+``supports_periodic`` (``True`` if absent). A teacher that can give Hessians also has ``hessians(atoms_list)``,
+returning each structure's Hessian in eV/Å²; an ASE teacher has it when its calculator has ``get_hessian``. Without
+it, label Hessians with ``alframework.qm_interfaces.finite_difference_hessian``, which sends the displaced
+structures to the teacher in one batch. Labels count as
 converged when they are finite.
 
 A teacher labels stress, in eV/Å³ in ASE's Voigt order and sign, only if its loader declares
@@ -32,6 +35,8 @@ from importlib import metadata, util
 from pathlib import Path
 
 import numpy as np
+from alframework.qm_interfaces.hessian_labels import (hessian_form, label_settings, labels_from_hessian,
+                                                      probe_settings, source_settings, without_hessian)
 from alframework.tools.config import integer, load_module_from_string
 from alframework.tools.files import cached_sha256, resolve_path
 from alframework.tools.label_sources import LABEL_SOURCE
@@ -90,11 +95,12 @@ def teacher_label_settings(QM_config, master_config=None):
     from alframework.tools.label_settings import LABELER, MIXED
 
     settings = teacher_settings(QM_config, (master_config or {}).get("master_directory"))
+    probes, explicit = label_settings(QM_config)
     if settings["allow_mixed_labels"]:
-        return {LABELER: MIXED}, {LABELER}
+        return {LABELER: MIXED, **probes}, {LABELER} | explicit
     identity = dict(zip(("checkpoint_sha256", "task", "loader"),
                         (cached_sha256(settings["checkpoint"]), settings.get("task"), settings["loader"])))
-    return {"teacher": identity, "teacher_head": _head(settings)}, {"teacher", "teacher_head"}
+    return {"teacher": identity, "teacher_head": _head(settings), **probes}, {"teacher", "teacher_head"} | explicit
 
 
 def validate_teacher_config(QM_config, master_config=None):
@@ -116,6 +122,10 @@ def validate_teacher_config(QM_config, master_config=None):
     properties = master_config.get("properties_list")
     if properties is not None:
         _validate_properties(properties)
+        probe_settings(QM_config, properties)
+        if hessian_form(properties) and getattr(loader, "supports_hessian", None) is False:
+            raise ValueError(f"Teacher loader {settings['loader']!r} cannot give analytic Hessians. Use "
+                             "finite_difference_hessian_task with this teacher as inner_task.")
         if _stress_requested(settings, properties) and not getattr(loader, "supports_stress", False):
             raise ValueError(f"properties_list asks for stress, but teacher.loader {settings['loader']!r} doesn't "
                              "declare supports_stress; use a loader that does, such as load_mace_teacher or "
@@ -148,7 +158,7 @@ def _model_options(settings):
 def _validate_properties(properties):
     if "energy" not in properties:
         raise ValueError("Teacher labeling needs an 'energy' entry in properties_list.")
-    for key, spec in properties.items():
+    for key, spec in without_hessian(properties).items():
         if key not in TEACHER_PROPERTIES:
             raise ValueError(f"A teacher labels only {sorted(TEACHER_PROPERTIES)}, not {key!r}.")
         if str(spec[1]).lower() != TEACHER_PROPERTIES[key]:
@@ -169,7 +179,10 @@ def _refuse_mixed_labels(settings, h5_dir):
     resolve = getattr(load_module_from_string(settings["loader"]), "resolve_head", lambda settings, head: head)
     head = resolve(settings, _head(settings))
     for path in discover_label_shards(h5_dir):
-        sources = read_label_sources(path)
+        # A finite-difference label records the teacher of its forces inside the displacement settings.
+        # Check both the checkpoint and the head against that same source.
+        sources = [source.get("inner_label_source", {}) if source.get("labeler") == "finite_difference_hessian_task"
+                   else source for source in read_label_sources(path)]
         if not sources and not shard_frames(path):
             continue  # A store in which no label converged holds nothing to mix with.
         if not sources or any(_identity(source) != expected for source in sources):
@@ -264,19 +277,35 @@ class AseTeacher:
         self.supported_numbers = None if supported_numbers is None else {int(z) for z in supported_numbers}
         self.supports_charge_spin, self.supports_periodic = supports_charge_spin, supports_periodic
 
+    def _prepare(self, atoms):
+        # ASE's cache compares geometry but ignores atoms.info, which carries charge and spin.
+        atoms = atoms.copy()
+        self.calculator.reset()
+        atoms.calc = self.calculator
+        return atoms
+
     def evaluate(self, atoms_list):
         energies, forces, stresses = [], [], []
         for atoms in atoms_list:
-            atoms = atoms.copy()
-            # ASE's cache compares geometry but not atoms.info, where a structure's charge and spin go: a result
-            # for one state must never answer for another at the same geometry.
-            self.calculator.reset()
-            atoms.calc = self.calculator
+            atoms = self._prepare(atoms)
             energies.append(float(atoms.get_potential_energy()))
             forces.append(np.asarray(atoms.get_forces(), dtype=float))
             if self.stress:
                 stresses.append(np.asarray(atoms.get_stress(), dtype=float))
         return (energies, forces, stresses) if self.stress else (energies, forces)
+
+    def __getattr__(self, name):
+        # hessians() exists only where the calculator can give a Hessian.
+        if name == "hessians" and callable(getattr(self.__dict__.get("calculator"), "get_hessian", None)):
+            return self._hessians
+        raise AttributeError(name)
+
+    def _hessians(self, atoms_list):
+        hessians = []
+        for atoms in atoms_list:
+            atoms = self._prepare(atoms)
+            hessians.append(np.asarray(self.calculator.get_hessian(atoms), dtype=float))
+        return hessians
 
 
 def _torch_dtype(settings):
@@ -298,6 +327,7 @@ def load_mace_teacher(settings, device):
 
 
 load_mace_teacher.supports_stress = True
+load_mace_teacher.supports_hessian = False
 
 
 def _refuse_mace_task(settings):
@@ -376,6 +406,7 @@ def load_uma_teacher(settings, device):
 
 
 load_uma_teacher.supports_stress = True
+load_uma_teacher.supports_hessian = False
 
 
 def uma_task_supports_periodic(task):
@@ -438,7 +469,7 @@ def _evaluate(teacher, molecules, stress=False, batch_error=None):
     try:
         returned = teacher.evaluate([_atoms(molecule, teacher) for molecule in molecules])
     except Exception as exc:
-        return _split(teacher, molecules, stress, batch_error, exc)
+        return _split(teacher, molecules, batch_error, exc, _evaluate, stress)
     # A loader's mistake, not a structure's: splitting the batch would only repeat it for every structure.
     if len(returned) != (3 if stress else 2):
         loader = getattr(teacher, "label_source", {}).get("loader", type(teacher).__name__)
@@ -450,9 +481,9 @@ def _evaluate(teacher, molecules, stress=False, batch_error=None):
     stresses = returned[2] if stress else [None] * len(molecules)
     if len(energies) != len(molecules) or len(forces) != len(molecules) or len(stresses) != len(molecules):
         # Pairing them up would leave the extra structures without a label or a reason.
-        return _split(teacher, molecules, stress, batch_error,
-                      ValueError(f"Teacher returned {len(energies)} energies, {len(forces)} forces and "
-                                 f"{len(stresses)} stresses for {len(molecules)} structures"))
+        error = ValueError(f"Teacher returned {len(energies)} energies, {len(forces)} forces and "
+                           f"{len(stresses)} stresses for {len(molecules)} structures")
+        return _split(teacher, molecules, batch_error, error, _evaluate, stress)
     for molecule, energy, force, stress_value in zip(molecules, energies, forces, stresses):
         energy, force = float(energy), np.asarray(force, dtype=float)
         result = {"energy": energy, "forces": force}
@@ -468,7 +499,34 @@ def _evaluate(teacher, molecules, stress=False, batch_error=None):
     return None
 
 
-def _split(teacher, molecules, stress, batch_error, exc):
+def _add_hessians(teacher, molecules, properties_list, QM_config, batch_error=None):
+    """Store each converged molecule's Hessian labels, in the form ``properties_list`` asks for."""
+    molecules = [molecule for molecule in molecules if molecule.check_convergence()]
+    if not molecules:
+        return
+    if not callable(getattr(teacher, "hessians", None)):
+        for molecule in molecules:
+            _fail(molecule, "This teacher gives no Hessians; label them with "
+                            "alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task")
+        return
+    try:
+        hessians = list(teacher.hessians([_atoms(molecule, teacher) for molecule in molecules]))
+        if len(hessians) != len(molecules):
+            raise ValueError(f"Expected {len(molecules)} Hessians, got {len(hessians)}.")
+    except Exception as exc:
+        error = ValueError(f"Teacher Hessian failed: {type(exc).__name__}: {exc}")
+        return _split(teacher, molecules, batch_error, error, _add_hessians, properties_list, QM_config)
+    for molecule, hessian in zip(molecules, hessians, strict=True):
+        try:
+            labels = labels_from_hessian(hessian, properties_list, QM_config, molecule.get_moleculeid(),
+                                         n_atoms=len(molecule.get_atoms()))
+        except (TypeError, ValueError) as exc:
+            _fail(molecule, f"Teacher Hessian failed: {exc}")
+            continue
+        molecule.store_results(labels)
+
+
+def _split(teacher, molecules, batch_error, exc, evaluate, *args):
     """Record ``exc`` as a lone structure's failure, or label each half of a failed batch on its own."""
     _free_memory()
     if len(molecules) == 1:
@@ -476,7 +534,7 @@ def _split(teacher, molecules, stress, batch_error, exc):
         return _fail(molecules[0], f"{type(exc).__name__}: {exc}{first}")
     half = len(molecules) // 2
     for part in (molecules[:half], molecules[half:]):
-        _evaluate(teacher, part, stress, batch_error or f"{type(exc).__name__}: {exc}")
+        evaluate(teacher, part, *args, batch_error=batch_error or f"{type(exc).__name__}: {exc}")
     return None
 
 
@@ -507,13 +565,19 @@ def label_with_teacher(molecule_objects, QM_config, properties_list=None, gpus_p
     settings = teacher_settings(QM_config, master_directory)
     if properties_list is not None:
         _validate_properties(properties_list)
+    form = hessian_form(properties_list)
+    probes = probe_settings(QM_config, properties_list)
     # The loader builds its model to compute stress when the run stores it.
     settings["compute_stress"] = _stress_requested(settings, properties_list)
     with _LOCK:
         teacher = load_teacher(settings, _device(settings, gpus_per_node))
+        source = teacher.label_source
+        if form:
+            units = {"hessian": "eV/Å²"} if form == "full" else {"hvp": "eV/Å²", "hvp_probes": "1"}
+            source = {**source, **source_settings(form, probes), "units": {**source["units"], **units}}
         groups = {}
         for molecule in molecule_objects:
-            molecule.update_metadata({LABEL_SOURCE: teacher.label_source})
+            molecule.update_metadata({LABEL_SOURCE: source})
             reason = _unsupported(teacher, molecule, settings)
             if reason is not None:
                 _fail(molecule, reason)
@@ -521,6 +585,8 @@ def label_with_teacher(molecule_objects, QM_config, properties_list=None, gpus_p
                 groups.setdefault(tuple(bool(p) for p in molecule.get_atoms().get_pbc()), []).append(molecule)
         for group in groups.values():
             _evaluate(teacher, group, settings["compute_stress"])
+            if form:
+                _add_hessians(teacher, group, properties_list, QM_config)
     return molecule_objects
 
 

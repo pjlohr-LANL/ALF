@@ -7,6 +7,8 @@ calculator's settings; see ``alframework.qm_interfaces.pyscf.calculator``. Prope
 * ``E1``/``F1``, ... and gaps ``dE01``, ...: TDA excited states, for molecules, with ``nroots`` set to the
   number of excited states.
 * ``stress``: the periodic stress, in ASE's Voigt order and eV/Å³.
+* ``hessian``, or ``hvp`` with ``hvp_probes``: the analytic ground-state Hessian of a molecule, stored whole or as
+  its products along ``hessian_probes``; see ``alframework.qm_interfaces.hessian_labels``.
 
 The first element of each property is the shard's dataset name. For ground-state training or fine-tuning,
 store ``"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0]``. For nonadiabatic couplings,
@@ -26,12 +28,14 @@ from typing import Any
 
 import numpy as np
 
+from alframework.qm_interfaces.hessian_labels import (HESSIAN_PROPERTIES, hessian_form, label_settings,
+                                                      labels_from_hessian, probe_settings, source_settings)
 from alframework.tools.label_sources import LABEL_SOURCE
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.tasks import alf_task
 
 STRESS_KEY = "stress"
-QM_CONFIG_EXTRAS = ("batching", "energy_offset_eV")
+QM_CONFIG_EXTRAS = ("batching", "energy_offset_eV", "hessian_probes")
 
 
 def validate_pyscf_properties(properties_list, *, nroots):
@@ -45,6 +49,14 @@ def validate_pyscf_properties(properties_list, *, nroots):
     gaps = derive_gap_property_table(properties_list)
     known = {row[key] for row in states for key in ("energy_key", "force_key") if row[key]}
     known |= {row["gap_key"] for row in gaps}
+    if hessian_form(properties_list):
+        if nroots:
+            raise ValueError("pyscf_task gives Hessians for ground states only; TDA Hessians aren't available. Drop "
+                             "the Hessian from properties_list or set nroots to 0.")
+        if STRESS_KEY in properties_list:
+            raise ValueError("PySCF analytic Hessians require molecules and stress requires periodic cells. "
+                             "Choose one for properties_list or use finite_difference_hessian_task.")
+        known |= set(HESSIAN_PROPERTIES)
     if STRESS_KEY in properties_list:
         if str(properties_list[STRESS_KEY][1]).lower() != "system":
             raise ValueError("properties_list['stress'] must be a system property.")
@@ -54,8 +66,8 @@ def validate_pyscf_properties(properties_list, *, nroots):
         known.add(STRESS_KEY)
     unknown = sorted(set(properties_list) - known)
     if unknown:
-        raise ValueError(f"pyscf_task gives only E#, F#, dE##, and stress, not {unknown}. For couplings or optical "
-                         "properties, use gpu4pyscf_excited_state_task.")
+        raise ValueError(f"pyscf_task gives only E#, F#, dE##, stress, and Hessians, not {unknown}. For couplings or "
+                         "optical properties, use gpu4pyscf_excited_state_task.")
     return states, gaps, STRESS_KEY in properties_list
 
 
@@ -74,6 +86,7 @@ def validate_pyscf_config(QM_config, master_config=None):
     properties = (master_config or {}).get("properties_list")
     if properties is not None:
         validate_pyscf_properties(properties, nroots=options["nroots"])
+        probe_settings(QM_config, properties)
         df = options["periodic"]["df"]
         if STRESS_KEY in properties and options["backend"] == "cpu" and df != "fftdf":
             raise ValueError(f"properties_list asks for stress, which PySCF gives on the CPU only with periodic.df "
@@ -97,7 +110,9 @@ def pyscf_label_settings(QM_config):
         method["smearing_spin"] = "fixed"
     # The coordinator gives QM tasks no sampler configuration, so the offset is the QM configuration's or 0.
     offset, _ = _offset(QM_config, None)
-    return {"pyscf_method": method, "energy_offset_eV": offset}, {"pyscf_method", "energy_offset_eV"}
+    probes, _ = label_settings(QM_config)
+    record = {"pyscf_method": method, "energy_offset_eV": offset, **probes}
+    return record, set(record)
 
 
 def pyscf_label_source(labeler, options, *, basis, offset, offset_source, **settings):
@@ -170,6 +185,8 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
         calculator = PySCFCalculator(**options)
         wanted = ["energy"] + (["forces"] if any(row["force_key"] for row in states) else [])
         wanted += [STRESS_KEY] if want_stress else []
+        form = hessian_form(properties_list)
+        wanted += ["hessian"] if form else []
         calculator.calculate(atoms, wanted)
         results = {}
         for row in states:
@@ -180,6 +197,9 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
             results[row["gap_key"]] = results[row["upper_energy_key"]] - results[row["lower_energy_key"]]
         if want_stress:
             results[STRESS_KEY] = np.asarray(calculator.results[STRESS_KEY], dtype=float)
+        if form:
+            results.update(labels_from_hessian(calculator.results["hessian"], properties_list, QM_config,
+                                               molecule_object.get_moleculeid(), n_atoms=len(atoms)))
     except Exception as exc:
         molecule_object.set_converged_flag(False)
         molecule_object.update_metadata({
@@ -196,6 +216,7 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
     molecular = calculator.metadata["qm_system"] == "molecule"
     source = pyscf_label_source("pyscf_task", options, basis=options["basis"] if molecular else options["periodic"],
                                 offset=offset, offset_source=offset_source,
+                                **source_settings(form, probe_settings(QM_config, properties_list)),
                                 **(ecp_setting(options) if molecular else {}))
     molecule_object.update_metadata({
         LABEL_SOURCE: source,

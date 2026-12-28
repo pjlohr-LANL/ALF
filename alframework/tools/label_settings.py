@@ -82,7 +82,8 @@ def check_references(master, ml):
     settings = ml.get('fine_tune') or ml
     targets = [settings.get('energy_dataset', settings.get('energy_key', 'energy')),
                settings.get('forces_dataset', settings.get('force_key', 'forces' if ml.get('fine_tune') else None)),
-               settings.get('stress_dataset', settings.get('stress_key'))]
+               settings.get('stress_dataset', settings.get('stress_key')),
+               settings.get('hessian_key'), settings.get('hvp_key')]
     datasets = {spec[0] for spec in master['properties_list'].values()}
     selected = [key for key in targets if key is not None]
     if set(selected) - datasets:
@@ -161,6 +162,15 @@ def check(master_config, settings, explicit=()):
     unrecorded = [key for key in settings if recorded is None or key not in recorded]
     from alframework.tools.label_hdf5 import discover_label_shards
     if unrecorded and path.parent.is_dir() and discover_label_shards(path.parent):
+        from alframework.qm_interfaces.hessian_labels import hessian_form
+        if hessian_form(settings.get(PROPERTIES)):
+            # A shard's array shape cannot tell us the displacement, random seed or wrapped method.
+            missing = sorted(set(unrecorded) & {PROPERTIES, LABELER, 'hessian_probes',
+                                               'finite_difference_step', 'finite_difference_inner_task'})
+            if missing:
+                raise ValueError(f'Hessian labels in {path.parent} lack the original settings {missing} in {path}. '
+                                 'Restore the label settings record from the original run inputs or start a '
+                                 'separate label directory.')
         defaults = sorted(key for key in unrecorded if key not in set(explicit))
         if defaults:
             raise ValueError(f'{path.parent} holds labels made before ALF recorded {", ".join(defaults)}, so they '

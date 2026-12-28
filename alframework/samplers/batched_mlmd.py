@@ -64,7 +64,7 @@ from alframework.tools.gpu import sampling_device, use_device
 from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_settings, state_settings,
                                                   resolve_selected_state)
 from alframework.tools.annealing import annealing_schedule, check_step as md_check_step, md_steps
-from alframework.tools.config import finite_float, load_module_from_config
+from alframework.tools.config import finite_float, integer, load_module_from_config
 from alframework.tools.tasks import alf_task
 from alframework.tools.velocities import initialize_velocities, kinetic_temperature, seeded_rng
 
@@ -676,14 +676,18 @@ def sample_trajectories(molecule_objects, models, sampler_config, engine_class=N
         if not has_observations or states is not None or (driver['engine'] == 'ase' and engine_class is None):
             raise ValueError("Adaptive NTK needs a ground-state packed evaluator that reports ntk_rows.")
         if not getattr(models, 'reports_ntk_rows', True):
-            raise ValueError("Adaptive NTK needs a one-state basis of energy rows, or energy and force rows. This "
-                             "evaluator's basis has several states or Hessian rows; see Adaptive NTK Selection in "
-                             "the acquisition guide.")
+            raise ValueError("Adaptive NTK needs a one-state NTK basis. This evaluator's basis has several states, "
+                             "or Hessian rows without their label form; see Adaptive NTK Selection in the "
+                             "acquisition guide.")
         kinds = getattr(models, 'ntk_payload_kinds', None)
         score = selection.get('ntk_score')
         if score == 'forces' and kinds is not None and 'forces' not in kinds:
             raise ValueError('acquisition.selection.ntk_score "forces" needs a basis fitted on forces; set '
                              'fine_tune.ntk.rows to ["energy", "forces"].')
+        from alframework.samplers.adaptive_ntk import HESSIAN_SCORES
+        if score in HESSIAN_SCORES and kinds is not None and 'hessian' not in kinds:
+            raise ValueError(f'acquisition.selection.ntk_score {score!r} needs Hessian rows. '
+                             'Set batched_calculator_options.hessian_probes to a positive count.')
         enable = getattr(models, 'enable_ntk_rows', None)
         if callable(enable):
             enable()
@@ -853,11 +857,12 @@ _LOADER_MODULES = (
 # These loaders import PyTorch at module scope. Check only the required arguments and
 # misplaced options we can diagnose on a coordinator without PyTorch.
 _LOCAL_NOVELTY = 'alframework.samplers.local_novelty.load_local_novelty_batched'
+_WORKER_NTK_LOADERS = ('alframework.ml_interfaces.ntk.mace.load_mace_ntk',
+                       'alframework.ml_interfaces.ntk.uma.load_uma_ntk')
 _WORKER_LOADER_REQUIRED = {
     _LOCAL_NOVELTY: ('base_loader', 'reference_path'),
     'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk': ('properties_list',),
-    'alframework.ml_interfaces.ntk.mace.load_mace_ntk': (),
-    'alframework.ml_interfaces.ntk.uma.load_uma_ntk': (),
+    **dict.fromkeys(_WORKER_NTK_LOADERS, ()),
 }
 
 
@@ -877,6 +882,13 @@ def _validate_loader_options(path, options):
         return
     if 'model_directory' in options:
         raise ValueError(f"{path} receives model_directory from the worker. Remove it from the loader options.")
+    for key in ('hessian_probes', 'pick_hessian_probes'):
+        if key in options:
+            if path in (_LOCAL_NOVELTY, 'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk'):
+                nested = 'base_options' if path == _LOCAL_NOVELTY else 'scores'
+                raise ValueError(f"{path} cannot take batched_calculator_options.{key}={options[key]!r}. "
+                                 f"Check the options supported under {nested} or remove this setting.")
+            integer(options[key], f'{path} batched_calculator_options.{key}', minimum=0)
     if path in _WORKER_LOADER_REQUIRED:
         for key in _WORKER_LOADER_REQUIRED[path]:
             if key not in options:
@@ -906,14 +918,15 @@ def _validate_loader_options(path, options):
 
 
 def _batched_calculator_options(config):
-    """Check that the worker will pass ntk_batch_size to a loader. The loader owns its value."""
-    if 'ntk_batch_size' in config:
-        raise ValueError(f"This sampler does not read top-level ntk_batch_size={config['ntk_batch_size']!r}. "
-                         "Set batched_calculator_options.ntk_batch_size instead.")
+    """Check that NTK options reach a batched loader."""
     options = config.get('batched_calculator_options')
-    if config.get('batched_calculator') is None and isinstance(options, dict) and 'ntk_batch_size' in options:
-        raise ValueError(f"batched_calculator_options.ntk_batch_size={options['ntk_batch_size']!r} "
-                         "requires batched_calculator. Supply a batched loader or remove the option.")
+    for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes'):
+        if key in config:
+            raise ValueError(f"This sampler does not read top-level {key}={config[key]!r}. "
+                             f"Set batched_calculator_options.{key} instead.")
+        if config.get('batched_calculator') is None and isinstance(options, dict) and key in options:
+            raise ValueError(f"batched_calculator_options.{key}={options[key]!r} "
+                             "requires batched_calculator. Supply a batched loader or remove the option.")
     return options
 
 
@@ -924,14 +937,40 @@ def _validate_batched_calculator(config, master_config):
     # A mistake in either screen would otherwise fail every sampler task, or leave the screen off.
     check_topology_settings(config)
     anomaly_check_settings(config)
-    _validate_loader_options(config.get('batched_calculator'), _batched_calculator_options(config))
+    loader, options = config.get('batched_calculator'), _batched_calculator_options(config)
+    _validate_loader_options(loader, options)
+    # A prepared basis can carry update rows without a scalar score. Custom loaders define their own signals.
+    if loader in (*_WORKER_NTK_LOADERS, 'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk'):
+        count = (options or {}).get('hessian_probes', 0)
+        for name, term in custom_terms(config).items():
+            if term['uncertainty'] in ('ntk_hessian', 'ntk_hvp_rms') and not count:
+                raise ValueError(f"acquisition.terms.{name} requests {term['uncertainty']!r}, but "
+                                 f"batched_calculator_options.hessian_probes is {count!r}. Set a positive count.")
+
+
+def _check_ntk_labels(models, sampler_config, properties_list, hessian_probes):
+    """An adaptive update must not credit a pick with Hessian observations that QM will never supply."""
+    fitted = getattr(models, 'ntk_hessian_label', None)
+    if fitted is None or properties_list is None:
+        return
+    if acquisition_settings(sampler_config)['selection'].get('selector') != 'adaptive_ntk':
+        return
+    from alframework.qm_interfaces.hessian_labels import hessian_form, probe_settings
+
+    expected = {'form': hessian_form(properties_list)}
+    if expected['form'] == 'projected':
+        expected['probes'] = probe_settings({'hessian_probes': hessian_probes}, properties_list)['count']
+    if fitted != expected:
+        raise ValueError(f'The NTK basis expects Hessian labels {fitted!r}, but properties_list and '
+                         f'QM_config.hessian_probes specify {expected!r}. Use a matching basis, refit without '
+                         'Hessian rows or choose a nonadaptive selector.')
 
 
 @alf_task('sampler', declares=('returned_metadata', 'returned_momenta', 'metadata_files', 'frame_spool',
                                'MLMD_calculator_options'),
           validate_config=_validate_batched_calculator)
 def mlmd_trajectories_task(molecule_objects, sampler_config, model_path, current_model_id, gpus_per_node=None,
-                           frame_spool=None):
+                           frame_spool=None, properties_list=None, hessian_probes=None):
     """Run MLMD for several trajectories in one task.
 
     Args:
@@ -942,6 +981,9 @@ def mlmd_trajectories_task(molecule_objects, sampler_config, model_path, current
         model_path (str): Model path pattern from the master configuration.
         current_model_id (int): Model generation to sample with.
         gpus_per_node (int): GPU assignment cap when worker visibility is unmasked.
+        properties_list (dict): Label schema used to check adaptive NTK updates against the loaded basis.
+        hessian_probes (dict): The QM configuration's stored probe settings, independent of the sampler's
+            score and update projection counts.
 
     Returns:
         (list): One MoleculesObject per input. ``atoms`` is the selected frame
@@ -967,6 +1009,7 @@ def mlmd_trajectories_task(molecule_objects, sampler_config, model_path, current
                                            sampling_engine=driver_settings(sampler_config)['engine']))
     if load_models is None:
         models = worker_ensemble(sampler_config, model_path.format(current_model_id) + '/', device)
+    _check_ntk_labels(models, sampler_config, properties_list, hessian_probes)
     results = sample_trajectories(list(molecule_objects), models, sampler_config, device=device)
     if frame_spool is not None:
         from alframework.tools.sampled_frames import stage_sampled_frames
