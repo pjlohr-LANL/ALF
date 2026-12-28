@@ -220,27 +220,96 @@ unchanged.
   in proportion to their sizes. ``group_by`` takes ``"composition"`` (default,
   the count of each element) or ``"shard"`` (the source HDF5 file). A small group
   can go unrepresented.
+* ``"method": "fps"`` uses :ref:`training-fps` to cover a range of geometries.
 * For a rule of your own, set ``method`` to a Python function's import path.
   See :ref:`extending-training-selectors`.
 
-Both built-in methods need one positive integer limit. Use ``max_structures`` to
-count frames or ``max_atoms`` to count atoms across frames of different sizes.
-With an atom limit, ALF skips whole frames that do not fit, so some of the
-budget can go unused. If a draw misses an element, ALF starts again by reserving
-frames for each element, rarest first, then fills the remaining space in the
-original draw order. This choice can miss a feasible combination. If it fails to
-cover all elements, increase the limit or supply a selector. For a small HIPPYNN
+Choose one positive integer limit for a built-in method.
+
+* ``max_structures`` keeps up to that many frames per member. With a limit of
+  100, FPS takes the first 100 diversity picks, random draws 100 frames and
+  stratified divides those 100 picks among groups. All three keep the full
+  training split if it has 100 or fewer frames.
+* ``max_atoms`` limits the total atoms across the selected structures. ALF
+  skips whole frames that do not fit, so some of the budget can go unused.
+
+If a draw misses an element, ALF starts again by reserving
+frames for each element, rarest first. Random and stratified selection fill the
+remaining space in the original draw order. FPS restarts with the reserved
+frames. This can change which frames are kept and can miss a feasible
+combination. If ALF fails to cover all elements, increase the limit or
+supply a selector. For a small HIPPYNN
 subset, also check ``controller_options.fraction_train_eval`` below.
 
 ALF combines ``training_selection.seed`` (a nonnegative integer, default 0) with
 the member's split seed. With selection enabled, ground-state HIPPYNN training
-from scratch uses a repeatable split seed for each member. Change the selection
-seed to redraw from the same split for the same input data.
+from scratch uses a repeatable split seed for each member. For methods that draw
+randomly, change the selection seed to redraw from the same split for the same data.
 
 Each member's ``training_selection.json`` records the settings, split seed,
 eligible and selected frame counts, selected atom count, source file fingerprints
 and selected HDF5 groups and rows. A member retry checks the settings and inputs
 before reusing a saved selection. A new training round makes a new selection.
+
+.. _training-fps:
+
+Farthest-Point Sampling
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Use FPS when many training frames look alike and you want to retain distinct
+geometries. ALF represents each training frame by a vector. Among frames that
+fit the remaining budget, it picks the one farthest from its **nearest** selected
+neighbor. This can favor outliers, so apply any quality filters before selection.
+
+This ML configuration uses local environments to compare frames of different
+sizes, including periodic cells. The atom budget counts all atoms in the subset.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "fps",
+       "max_atoms": 50000,
+       "features": {"method": "radial", "cutoff": 5.0, "radial_bins": 12},
+       "metric": "euclidean",
+       "start": "centroid"
+     }
+   }
+
+Choose a representation in ``features`` (required). Both built-ins use geometry
+alone and need no extra packages.
+
+* ``{"method": "radial"}`` works across compositions. For each atom, ALF sums
+  contributions from neighbors by element and distance, including periodic
+  images within ``cutoff`` (positive, default 5 Å). It uses ``radial_bins``
+  Gaussian functions (default 12, minimum 2) evenly spaced from zero through
+  the cutoff, with a smooth cosine taper. ``pooling`` is fixed at
+  ``"element_mean"``. ALF averages the vectors separately for centers of each
+  element, using zeros for missing elements. For *S* elements in the training
+  split, each vector has *S* × *S* × ``radial_bins`` entries. Averaging can
+  hide rare local environments.
+* ``{"method": "pair_distances"}`` requires nonperiodic structures of the same
+  composition with at least two atoms. ALF sorts distances in Å within each
+  element pair, so reordering atoms leaves the vector unchanged. Its length
+  grows quadratically with the number of atoms.
+
+``metric`` defaults to ``"euclidean"``. Choose ``"cosine"`` to compare directions
+independently of vector length. Cosine distance requires nonzero vectors. For
+example, a radial vector is zero if no atom has a neighbor within the cutoff.
+For other representations or distances, see :ref:`extending-training-fps`.
+
+``start`` defaults to ``"centroid"``. ALF chooses the frame that fits the budget
+and lies closest to the arithmetic mean of all training vectors. With cosine
+distance and a zero mean, ALF starts with the first eligible frame.
+Set ``"start": "random"`` to draw the first frame using the selection seed and
+split seed. Ties go to the first eligible frame in training order. Training
+receives the selected frames in their original order.
+
+For each new selection, ALF computes the *N* × *D* feature matrix in memory
+for all *N* training frames with *D* features each. If all frames fit, ALF
+skips the search. Otherwise it updates the nearest distances in batches,
+without storing all pairwise frame distances. For the built-in metrics, the
+search cost scales as *N* × *K* × *D* for *K* selected frames.
 
 HIPPYNN Interface
 -----------------
@@ -506,6 +575,8 @@ You can link from this guide directly to API pages:
 
 * :doc:`ML interfaces package API <../api_documentation/alframework.ml_interfaces>`
 * :doc:`Training selection module <../api_documentation/alframework.tools.training_selection>`
+* :doc:`Structure features <../api_documentation/alframework.tools.structure_features>`
+* :doc:`Farthest-point sampling <../api_documentation/alframework.tools.farthest_point>`
 * :doc:`HIPPYNN interface module <../api_documentation/alframework.ml_interfaces.hippynn.interface>`
 * :doc:`NeuroChem interface module <../api_documentation/alframework.ml_interfaces.neurochem_interface>`
 * :doc:`Fine-tuning module <../api_documentation/alframework.ml_interfaces.fine_tuning>`, with its

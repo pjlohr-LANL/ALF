@@ -1,0 +1,113 @@
+"""Structural features preserve geometric symmetries and comparable channels across training rows."""
+
+import numpy as np
+import pytest
+from ase import Atoms
+
+from alframework.tools.structure_features import feature_matrix, validate_features
+
+
+@pytest.mark.science
+def test_pair_distances_sort_each_element_pair_independently_of_atom_order_and_orientation():
+    original = Atoms('OHH', positions=[[0, 0, 0], [0, 4, 0], [3, 0, 0]])
+    moved = original[[2, 0, 1]]
+    moved.rotate(40, 'y')
+    moved.translate([2, -3, 4])
+    features = validate_features({'method': 'pair_distances'})
+    result = feature_matrix(iter([original, moved]), features, species=(1, 8))
+    np.testing.assert_allclose(result, [[5, 3, 4], [5, 3, 4]])
+
+
+@pytest.mark.parametrize('other, reason', [
+    (Atoms('H'), 'at least two'),
+    (Atoms('OH', cell=[6, 6, 6], pbc=[False, True, False]), 'nonperiodic'),
+    (Atoms('H2'), 'composition'),
+])
+def test_pair_distances_refuse_incompatible_geometries(other, reason):
+    with pytest.raises(ValueError, match=reason):
+        feature_matrix([Atoms('OH'), other], validate_features({'method': 'pair_distances'}), species=(1, 8))
+
+
+@pytest.mark.science
+def test_radial_means_count_periodic_images_and_average_over_centers_of_each_element():
+    # One of two H centers has an O neighbor. The isolated O sees its two nearest periodic images.
+    molecule = Atoms('OHH', positions=[[0, 0, 0], [1, 0, 0], [5, 0, 0]])
+    chain = Atoms('O', cell=[2, 5, 5], pbc=[True, False, False])
+    features = validate_features({'method': 'radial', 'cutoff': 4, 'radial_bins': 3})
+    result = feature_matrix([molecule, chain], features, species=(1, 8))
+    neighbor = (0.5 + np.sqrt(2) / 4) * np.exp([-1 / 8, -1 / 8, -9 / 8])
+    images = np.array([np.exp(-0.5), 1, np.exp(-0.5)])
+    zero = np.zeros(3)
+    np.testing.assert_allclose(result, [np.r_[zero, neighbor / 2, neighbor, zero],
+                                        np.r_[zero, zero, zero, images]])
+
+
+@pytest.mark.science
+def test_radial_features_are_invariant_under_periodic_wrapping_and_atom_permutation():
+    frame = Atoms('HO', positions=[[0, 0, 0], [0.8, 1.2, 0]], cell=[[6, 0, 0], [1, 7, 0], [0, 0, 8]], pbc=True)
+    moved = frame[[1, 0]]
+    moved.positions[0] += frame.cell[1]
+    features = validate_features({'method': 'radial'})
+    assert features == dict(method='radial', cutoff=5., radial_bins=12, pooling='element_mean')
+    result = feature_matrix([frame, moved], features, species=(1, 8))
+    assert result.shape == (2, 48) and result[0].max() > 0
+    np.testing.assert_allclose(result[1], result[0], atol=1e-12)
+
+
+def describe(atoms, *, species, settings):
+    assert species == (1, 8)
+    return settings.get('output', atoms.positions[:, :2] * settings.get('scale', 1))
+
+
+CUSTOM = f'{__name__}.describe'
+
+
+def test_custom_features_accept_structure_vectors_or_pool_per_atom_rows_by_element():
+    frames = [Atoms('OHH', positions=[[1, 2, 7], [3, 4, 7], [7, 8, 7]]), Atoms('H', positions=[[1, 3, 0]])]
+    options = validate_features(dict(method=CUSTOM, settings={'output': [3, 1]}))
+    np.testing.assert_array_equal(feature_matrix(frames, options, species=(1, 8)), [[3, 1], [3, 1]])
+    options = validate_features(dict(method=CUSTOM, pooling='element_mean', settings={'scale': 2}))
+    np.testing.assert_array_equal(feature_matrix(frames, options, species=(1, 8)), [[10, 12, 2, 4], [2, 6, 0, 0]])
+
+
+def atom_numbers(atoms, *, species, settings):
+    return atoms.numbers
+
+
+def test_custom_structure_vectors_must_have_the_same_width_across_compositions():
+    features = validate_features(dict(method=f'{__name__}.atom_numbers'))
+    with pytest.raises(ValueError, match='frame 1.*width 1.*width 2'):
+        feature_matrix([Atoms('OH'), Atoms('H')], features, species=(1, 8))
+
+
+@pytest.mark.parametrize('block, key', [
+    (None, 'features'), ({}, 'method'), (dict(method='numpy.pi'), 'method'),
+    (dict(method='numpy.mean'), 'method'), (dict(method='pair_distances', cutoff=3), 'cutoff'),
+    (dict(method='radial', cutoff=0), 'cutoff'), (dict(method='radial', cutoff=np.inf), 'cutoff'),
+    (dict(method='radial', radial_bins=1), 'radial_bins'), (dict(method='radial', radial_bins=True), 'radial_bins'),
+    (dict(method='radial', pooling='none'), 'pooling'), (dict(method=CUSTOM, pooling='sum'), 'pooling'),
+    (dict(method=CUSTOM, settings=[]), 'settings'),
+])
+def test_features_reject_unsupported_settings_before_training(block, key):
+    with pytest.raises(ValueError, match=f'training_selection.*{key}'):
+        validate_features(block)
+
+
+@pytest.mark.parametrize('pooling, output', [
+    ('none', []), ('none', 1), ('none', [np.nan]), ('none', [1j]), ('none', [[1, 2]]),
+    ('element_mean', [[1], [np.inf]]), ('element_mean', [[1, 2]]), ('element_mean', [1, 2]),
+    ('element_mean', [[1], [2, 3]]),
+])
+def test_features_reject_nonfinite_or_misshapen_custom_outputs(pooling, output):
+    features = validate_features(dict(method=CUSTOM, pooling=pooling, settings={'output': output}))
+    with pytest.raises(ValueError, match='training_selection.features'):
+        feature_matrix([Atoms('OH')], features, species=(1, 8))
+
+
+@pytest.mark.parametrize('structure, reason', [
+    (Atoms(), 'contain atoms'), (Atoms('O', positions=[[0, np.nan, 1]]), 'coordinates'),
+    (Atoms('H', pbc=[True, False, False]), 'cell'), (Atoms('He'), 'atomic numbers'),
+])
+def test_feature_errors_locate_the_malformed_structure(structure, reason):
+    with pytest.raises(ValueError, match=f'training_selection.features.*frame 1.*{reason}'):
+        feature_matrix([Atoms('H'), structure], validate_features({'method': 'radial'}), species=(1, 8))

@@ -5,19 +5,23 @@ retry can use the same selection, even for a custom method. The next round start
 """
 
 import hashlib
-import inspect
 import json
 from collections import defaultdict
 from copy import deepcopy
+from itertools import zip_longest
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
+from ase import Atoms
 
-from alframework.tools.config import integer, load_module_from_string
+from alframework.tools.config import configured_callable, integer, load_module_from_string
 from alframework.tools.ensemble_training import previous_member_file
+from alframework.tools.farthest_point import (distance_function, farthest_point_order, validate_metric_features,
+                                               validate_start)
 from alframework.tools.files import write_json_atomic
 from alframework.tools.label_hdf5 import shard_fingerprint
+from alframework.tools.structure_features import feature_matrix, validate_features
 
 #: The selection for one ensemble member.
 MANIFEST = 'training_selection.json'
@@ -30,16 +34,6 @@ class TrainingFrame(NamedTuple):
     group: str
     row: int
     numbers: tuple
-
-
-def _selector(method):
-    try:
-        function = load_module_from_string(method)
-        inspect.signature(function).bind((), rng=None, settings={})
-    except (ValueError, AttributeError, ImportError, TypeError) as exc:
-        raise ValueError(f"training_selection.method {method!r} must be 'random', 'stratified' or the dotted name "
-                         f"of a function accepting (frames, *, rng, settings). {exc}") from exc
-    return function
 
 
 def validate_training_selection(ML_config):
@@ -56,14 +50,22 @@ def validate_training_selection(ML_config):
         if group not in ('composition', 'shard'):
             raise ValueError(f"training_selection.group_by must be 'composition' or 'shard'. Received {group!r}.")
         options['group_by'] = group
+    elif method == 'fps':
+        options['features'] = validate_features(block.get('features'))
+        options['metric'] = block.get('metric', 'euclidean')
+        distance_function(options['metric'])
+        options['start'] = validate_start(block.get('start', 'centroid'))
     elif method != 'random':
-        _selector(method)
+        if not isinstance(method, str) or '.' not in method:
+            raise ValueError(f"training_selection.method received {method!r}. Use 'random', 'stratified', 'fps' "
+                             "or the dotted name of a function accepting (frames, *, rng, settings).")
+        configured_callable(method, 'training_selection.method', (), rng=None, settings={})
         settings = block.get('settings', {})
         if not isinstance(settings, dict):
             raise ValueError(f'training_selection.settings must be an object. Received {settings!r}.')
         options['settings'] = settings
     limits = {'max_structures', 'max_atoms'} & block.keys()
-    if len(limits) > 1 or (not limits and method in ('random', 'stratified')):
+    if len(limits) > 1 or (not limits and method in ('random', 'stratified', 'fps')):
         raise ValueError(f'Set one of training_selection.max_structures or training_selection.max_atoms. '
                          f'Received {block!r}.')
     for key in limits:
@@ -93,15 +95,38 @@ def _elements(frames):
     return {z for frame in frames for z in frame.numbers}
 
 
-def _budgeted(frames, options, rng):
+def _geometries(frames, structures):
+    """Isolate custom features from labels, metadata and mutable training data."""
+    if structures is None:
+        raise ValueError('training_selection FPS needs structures. Supply one ASE Atoms per training frame.')
+    for i, (frame, atoms) in enumerate(zip_longest(frames, structures)):
+        if frame is None or not isinstance(atoms, Atoms):
+            raise ValueError(f'training_selection expects {len(frames)} ASE structures. Check entry {i}.')
+        if tuple(atoms.numbers) != frame.numbers:
+            raise ValueError(f'training_selection structures must match the atomic numbers in training order. '
+                             f'Received {atoms.numbers!r} for frame {i}, expected {frame.numbers!r}.')
+        yield Atoms(numbers=atoms.numbers, positions=atoms.positions, cell=atoms.cell, pbc=atoms.pbc)
+
+
+def _budgeted(frames, options, rng, structures):
     by_atoms = 'max_atoms' in options
     cost = [len(frame.numbers) if by_atoms else 1 for frame in frames]
     budget = options['max_atoms' if by_atoms else 'max_structures']
+    features = None
+    if options['method'] == 'fps':
+        features = feature_matrix(_geometries(frames, structures), options['features'],
+                                  species=tuple(sorted(_elements(frames))))
     if sum(cost) <= budget:
+        # Validate the representation now, even if the first round needs no distance traversal.
+        if features is not None:
+            validate_metric_features(features, options['metric'])
         return range(len(frames))
-    order = _order(frames, rng, options.get('group_by'))
+    order = range(len(frames)) if features is not None else _order(frames, rng, options.get('group_by'))
 
     def fill(chosen):
+        if features is not None:
+            return farthest_point_order(features, len(frames), metric=options['metric'], start=options['start'],
+                                        rng=rng, costs=cost, budget=budget, initial=sorted(chosen))
         left = budget - sum(cost[i] for i in chosen)
         for i in order:
             if left == 0:
@@ -154,15 +179,15 @@ def _checked_positions(positions, frames, options):
     return np.asarray(sorted(rows), dtype=int)
 
 
-def training_positions(options, frames, split_seed):
+def training_positions(options, frames, split_seed, *, structures=None):
     """Run a validated selector on a tuple of TrainingFrame objects. Return sorted positions."""
     if not frames:
         raise ValueError('training_selection needs at least one training frame. Received 0 after splitting.')
     rng = np.random.default_rng([options['seed'], int(split_seed)])
-    if options['method'] in ('random', 'stratified'):
-        chosen = _budgeted(frames, options, rng)
+    if options['method'] in ('random', 'stratified', 'fps'):
+        chosen = _budgeted(frames, options, rng, structures)
     else:
-        chosen = _selector(options['method'])(frames, rng=rng, settings=deepcopy(options['settings']))
+        chosen = load_module_from_string(options['method'])(frames, rng=rng, settings=deepcopy(options['settings']))
     return _checked_positions(chosen, frames, options)
 
 
@@ -175,11 +200,12 @@ def _selected_files(frames, positions, sources):
             for path, by_group in groups.items()]
 
 
-def select_rows(selection, frames, species, directory, *, split_seed):
+def select_rows(selection, frames, species, directory, *, split_seed, structures=None):
     """Select or replay positions within one member's eligible training rows, in their original order.
 
     Each entry in frames gives the shard, group and row of one frame. Species gives its atomic numbers, optionally
-    padded with zeros. Only trainers that can trace their split back to the original rows can use this feature.
+    padded with zeros. FPS consumes one ASE structure per eligible frame on the first draw only.
+    Only trainers that can trace their split back to the original rows can use this feature.
     """
     options = validate_training_selection({'training_selection': selection})
     eligible = tuple(TrainingFrame(str(f['shard']), f['group'], int(f['row']), tuple(int(z) for z in numbers if z))
@@ -203,7 +229,7 @@ def select_rows(selection, frames, species, directory, *, split_seed):
             raise ValueError(f'{previous} does not match the training split. Restore the original inputs.') from exc
     else:
         saved = None
-        positions = training_positions(options, eligible, split_seed)
+        positions = training_positions(options, eligible, split_seed, structures=structures)
     record.update(selected_count=len(positions), selected_atoms=sum(len(eligible[i].numbers) for i in positions),
                   files=_selected_files(eligible, positions, sources))
     if saved is not None and record != saved:

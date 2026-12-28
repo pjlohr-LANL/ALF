@@ -93,6 +93,7 @@ def __getattr__(name):
             self.max_inflight_bytes = max_inflight_bytes
             self.alf_frame_manifest = []
             self.alf_frame_groups = [] if record_frame_groups else None
+            self._explicit_boundaries = {}
             self.atom_keys = tuple(dict.fromkeys(('coordinates', 'forces', 'charges', coordinates_key,
                                                  *(key for key in atom_keys if key is not None))))
             if not files:
@@ -147,6 +148,13 @@ def __getattr__(name):
             self.restarter.kwargs.update(split_indices={name: [int(i) for i in indices]
                                                         for name, indices in split_indices.items()})
 
+        def _record_boundary(self, file, group):
+            # An explicit pbc can override a box. Neither pbc nor an isolated molecule's box is a model input.
+            if 'pbc' in group:
+                address = (str(Path(file).resolve()), group['path'])
+                self._explicit_boundaries[address] = {key: group[key] for key in ('pbc', self.cell_key or 'cell')
+                                                      if key in group}
+
         def _extract_groups(self, file, species_key, permit_only):
             from collections import Counter
             wanted = set(self.inputs or ()) | set(self.targets or ())
@@ -155,7 +163,7 @@ def __getattr__(name):
             keys = set(permit_only) | {species_key} if permit_only and species_key is not None else None
             if keys is not None and self.cell_key is None:
                 keys |= {'pbc', 'cell'}
-            elif keys is not None and self.stress_key is not None:
+            elif keys is not None and (self.stress_key is not None or self.alf_frame_groups is not None):
                 keys |= {'pbc', self.cell_key}
             group_keys = {self.coordinates_key, species_key} - {None}
             n_atoms_max, batches, counter = 0, [], Counter()
@@ -187,6 +195,7 @@ def __getattr__(name):
                     counter[key] += value.shape[0]
                     batch[key] = value
                 if self.alf_frame_groups is not None:
+                    self._record_boundary(file, group)
                     self.alf_frame_groups.append((str(Path(file).resolve()), group['path'],
                                                   len(batch[self.coordinates_key])))
                 batches.append(batch)
@@ -211,6 +220,7 @@ def __getattr__(name):
                 workers = 1
             for batch in read_shard(file, keys, workers, group_keys={self.coordinates_key, species_key},
                                     sort_groups=True, max_inflight_bytes=self.max_inflight_bytes):
+                self._record_boundary(file, batch)
                 name = batch.pop('path').lstrip('/') or '/'
                 context = f'{file}:{name}'
                 if self.coordinates_key not in batch or species_key not in batch:
@@ -1142,6 +1152,23 @@ def make_held_out_splits(database, *, valid_size, test_size, seed):
             database.make_explicit_split(name, torch.as_tensor(indices[positions]))
 
 
+def _selection_structures(database, frames, species):
+    """Use the screened training coordinates in the model's atom order, without zero padding."""
+    from ase import Atoms
+    from alframework.tools.label_hdf5 import frame_boundary
+
+    train = database.splits['train']
+    positions = train[database.coordinates_key].cpu().numpy()
+    for i, (frame, numbers, xyz) in enumerate(zip(frames, species, positions, strict=True)):
+        source = database._explicit_boundaries.get((frame['shard'], frame['group']))
+        if source is None:
+            cell, pbc = frame_boundary(train, i, database.cell_key)
+        else:
+            cell, pbc = frame_boundary(source, frame['row'], database.cell_key or 'cell')
+        keep = numbers != 0
+        yield Atoms(numbers=numbers[keep], positions=xyz[keep], cell=cell, pbc=pbc)
+
+
 def apply_training_selection(database, selection, original_indices, species_key, split_seed, *,
                              energy_key='energy', quadrupole_key=None, h5_test_dir=None):
     """Select among this member's training rows after screening and splitting. Store the exact original positions
@@ -1171,7 +1198,9 @@ def apply_training_selection(database, selection, original_indices, species_key,
     else:
         frames = [dict(shard=frame['file'], group='/' + frame['group'].lstrip('/'), row=frame['frame'])
                   for frame in (database.alf_frame_manifest[i] for i in positions)]
-    selected = select_rows(selection, frames, train[species_key].cpu().numpy(), Path.cwd(), split_seed=split_seed)
+    species = train[species_key].cpu().numpy()
+    structures = _selection_structures(database, frames, species) if selection.get('method') == 'fps' else None
+    selected = select_rows(selection, frames, species, Path.cwd(), split_seed=split_seed, structures=structures)
     if len(selected) < len(indices):
         for key, values in train.items():
             train[key] = values[selected]

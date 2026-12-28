@@ -145,3 +145,86 @@ def test_preflight_refuses_an_ignored_training_selection(tmp_path, monkeypatch, 
     with pytest.raises(ValueError, match=f'training_selection.*{reason}'):
         run_alf_driver(tmp_path, monkeypatch, **restart_tasks(tmp_path, []), **LOOP, **options)
     assert not list((tmp_path / 'h5').glob('*.h5'))
+
+
+@pytest.mark.parametrize('overrides, key', [
+    ({'features': None}, 'features'), ({'start': 'first'}, 'start'), ({'metric': None}, 'metric'),
+    ({'metric': 'numpy.pi'}, 'metric'), ({'metric': 'math.sin'}, 'metric'), ({'metric': 'bad'}, 'metric'),
+    ({'group_by': 'composition'}, 'group_by'), ({'max_atoms': 8}, 'max_atoms'),
+])
+def test_fps_rejects_invalid_options_before_training(overrides, key):
+    block = dict(method='fps', features={'method': 'pair_distances'}, max_structures=3)
+    with pytest.raises(ValueError, match=f'training_selection.*{key}'):
+        validate_training_selection({'training_selection': {**block, **overrides}})
+
+
+def _dimers():
+    from ase import Atoms
+
+    return [Atoms('H2', positions=[[0, 0, 0], [r, 0, 0]]) for r in [1, 3, 5, 6, 9]]
+
+
+def test_training_fps_returns_the_draw_in_split_order_and_seeds_only_random_starts():
+    frames = tuple(TrainingFrame('a', '/g', i, (1, 1)) for i in range(5))
+    block = dict(method='fps', features={'method': 'pair_distances'}, max_structures=2)
+    assert list(check_training_selector(block, frames, structures=iter(_dimers()))) == [0, 2]
+    block.update(start='random', max_structures=1, seed=17)
+    for split in (1, 2, 3):
+        expected = np.random.default_rng([17, split]).integers(5)
+        assert list(check_training_selector(block, frames, structures=_dimers(), split_seed=split)) == [expected]
+
+
+def geometry(atoms, *, species, settings):
+    assert not atoms.info and atoms.calc is None and set(atoms.arrays) == {'positions', 'numbers'}
+    return atoms.positions[0]
+
+
+def test_fps_repairs_element_coverage_by_measuring_from_reserved_structures():
+    from ase import Atoms
+
+    # The centroid and the two extremes all lack O. From the reserved OH, 0 and 10 are farthest.
+    structures = [Atoms(formula, positions=[[x, 0, 0]] * 2) for x, formula in
+                  [(0, 'H2'), (3, 'H2'), (4, 'H2'), (5, 'OH'), (10, 'H2')]]
+    frames = tuple(TrainingFrame('a', 'g', i, tuple(a.numbers)) for i, a in enumerate(structures))
+    for atoms in structures:
+        atoms.info['energy'] = 4
+        atoms.set_array('forces', np.ones((2, 3)))
+    block = dict(method='fps', features={'method': f'{__name__}.geometry'}, max_atoms=6)
+    assert list(check_training_selector(block, frames, structures=structures)) == [0, 3, 4]
+    assert structures[0].info and 'forces' in structures[0].arrays
+    with pytest.raises(ContractError, match='max_atoms'):
+        check_training_selector(dict(block, max_atoms=1), frames, structures=structures)
+
+
+@pytest.mark.parametrize('structures', [None, [], _dimers()[:-1], _dimers() * 2, [object()]])
+def test_fps_needs_exactly_one_matching_geometry_per_row(structures):
+    frames = tuple(TrainingFrame('a', '/g', i, (1, 1)) for i in range(5))
+    block = dict(method='fps', features={'method': 'radial'}, max_structures=2)
+    with pytest.raises(ContractError, match='structures'):
+        check_training_selector(block, frames, structures=structures)
+    with pytest.raises(ContractError, match='numbers'):
+        check_training_selector(block, _frames(), structures=_dimers())
+
+
+def test_fps_replay_uses_normalized_settings_and_needs_no_geometries(tmp_path):
+    shard = tmp_path / 'train.h5'
+    with h5py.File(shard, 'w') as handle:
+        handle['g/energy'] = np.arange(5)
+    frames = [dict(shard=str(shard), group='/g', row=i) for i in range(5)]
+    policy = dict(method='fps', features={'method': 'pair_distances'}, max_atoms=4)
+    args = (frames, [[1, 1, 0]] * 5, tmp_path)
+    assert list(select_rows(policy, *args, split_seed=2, structures=_dimers())) == [0, 2]
+    replay = dict(policy, metric='euclidean', start='centroid')
+    assert list(select_rows(replay, *args, split_seed=2)) == [0, 2]
+    for changes in [dict(metric='cosine'), dict(features={'method': 'radial'}), dict(start='random')]:
+        with pytest.raises(ValueError, match='settings'):
+            select_rows(dict(policy, **changes), *args, split_seed=2)
+
+
+def test_fps_checks_geometry_and_metric_compatibility_before_a_budget_is_binding():
+    from ase import Atoms
+
+    block = dict(method='fps', features={'method': 'radial'}, metric='cosine', max_structures=2)
+    frames = (TrainingFrame('a', 'g', 0, (1,)),)
+    with pytest.raises(ContractError, match='cosine.*nonzero'):
+        check_training_selector(block, frames, structures=[Atoms('H')])

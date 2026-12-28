@@ -232,8 +232,9 @@ def split_frames(frames, fraction, seed, *, selection=None, member_dir=None):
     if selection is not None:
         from alframework.tools.training_selection import select_rows
 
+        structures = (frames[i] for i in train) if selection.get('method') == 'fps' else None
         rows = select_rows(selection, [frames[i].info['alf_frame'] for i in train],
-                           [frames[i].numbers for i in train], member_dir, split_seed=seed)
+                           [frames[i].numbers for i in train], member_dir, split_seed=seed, structures=structures)
         train = train[rows]
     return [frames[i] for i in train], [frames[i] for i in valid]
 
