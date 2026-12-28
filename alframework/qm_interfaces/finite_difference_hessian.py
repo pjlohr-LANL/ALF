@@ -30,9 +30,10 @@ import inspect
 
 import numpy as np
 
-from alframework.qm_interfaces.hessian_labels import (HESSIAN_PROPERTIES, SETTING as PROBES, hessian_form,
-                                                      label_settings, labels_from_hessian, probe_settings, probes,
-                                                      source_settings, stored_products, without_hessian)
+from alframework.qm_interfaces.hessian_labels import (HESSIAN_PROPERTIES, SETTING as PROBES, clear_derivatives,
+                                                      hessian_form, label_settings, labels_from_hessian,
+                                                      probe_settings, probes, source_settings, stored_products,
+                                                      without_hessian)
 from alframework.tools.config import finite_float, load_module_from_string
 from alframework.tools.label_sources import LABEL_SOURCE, LEGACY_LABEL_PROVENANCE, label_source
 from alframework.tools.label_validation import hessian_force_key, validate_label
@@ -219,9 +220,10 @@ def label_with_finite_differences(molecule_object, QM_config, properties_list, *
             if result.get_atoms() != expected:
                 raise ValueError(f'QM_config.inner_task {path!r} changed the geometry of {identifier!r}. '
                                  'Return each label at its input geometry and in its original atom order.')
-            forces[name] = np.asarray(result.get_results()[force_key], dtype=float)
-            if forces[name].shape != (len(atoms), 3) or not np.isfinite(forces[name]).all():
-                raise ValueError(f'Expected finite forces of shape ({len(atoms)}, 3) for {name}.')
+            force = np.asarray(result.get_results()[force_key])
+            if force.dtype.kind not in 'iuf' or force.shape != (len(atoms), 3) or not np.isfinite(force).all():
+                raise ValueError(f'Expected finite real forces of shape ({len(atoms)}, 3) for {name}.')
+            forces[name] = force.astype(float, copy=False)
         stage = 'differences'
         center = by_id[frame_id]
         if form == 'projected':
@@ -242,12 +244,14 @@ def label_with_finite_differences(molecule_object, QM_config, properties_list, *
         molecule_object.update_metadata({'qm_error': f'{type(error).__name__}: {error}',
                                          'qm_error_type': type(error).__name__, 'qm_failed_stage': stage})
         return molecule_object
+    clear_derivatives(molecule_object)
     molecule_object.store_results(results)
     molecule_object.update_metadata(deepcopy(center.metadata))
     source = label_source(center)
     molecule_object.metadata[LABEL_SOURCE] = {
         'labeler': 'finite_difference_hessian_task', 'inner_task': path, 'step': step,
-        **source_settings(form, settings), **({'inner_label_source': source} if source is not None else {})}
+        **source_settings(form, settings, method='finite_difference'),
+        **({'inner_label_source': source} if source is not None else {})}
     molecule_object.set_converged_flag(True)
     for key in ('qm_error', 'qm_error_type', 'qm_failed_stage'):
         molecule_object.metadata.pop(key, None)

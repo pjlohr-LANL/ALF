@@ -357,3 +357,27 @@ def test_restarting_hessian_labeling_needs_the_original_probe_and_displacement_s
     changed = dict(config, finite_difference={"step": 0.02})
     with pytest.raises(ValueError, match="records finite_difference_step = 0.01.*0.02"):
         label_settings.check_task(run, finite_difference_hessian_task, changed)
+
+
+def test_hessian_restart_compares_the_effective_method_and_detects_removing_the_policy(tmp_path):
+    from alframework.qm_interfaces.pyscf import pyscf_task
+
+    run = schema_master(tmp_path)
+    run["properties_list"] = {"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0],
+                              "hvp": ["hvp", "atomic", 1.0], "hvp_probes": ["directions", "atomic", 1.0]}
+    legacy = {"backend": "cpu", "hessian_probes": {"count": 2}}
+    auto = dict(legacy, hessian={"method": "auto", "finite_difference_step": 0.005})
+    label_settings.record_task(run, pyscf_task, auto)
+    assert recorded(tmp_path)["hessian_method"] == "native_hvp"
+    label_settings.check_task(run, pyscf_task, dict(legacy, hessian={"method": "native_hvp"}))
+    for changed in (legacy, dict(legacy, hessian={"method": "native"}), dict(auto, backend="gpu")):
+        with pytest.raises(ValueError, match="hessian_method.*native_hvp.*native"):
+            label_settings.check_task(run, pyscf_task, changed)
+    # The original matrix-only implementation recorded probes but had no method setting.
+    old = recorded(tmp_path)
+    del old["hessian_method"]
+    label_settings.record_path(run).write_text(json.dumps(old))
+    shard_with_schema(tmp_path, run["properties_list"])
+    label_settings.check_task(run, pyscf_task, legacy)
+    with pytest.raises(ValueError, match="lack the original settings.*hessian_method"):
+        label_settings.check_task(run, pyscf_task, auto)

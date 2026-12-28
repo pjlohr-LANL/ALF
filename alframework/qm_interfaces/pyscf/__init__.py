@@ -8,7 +8,8 @@ calculator's settings; see ``alframework.qm_interfaces.pyscf.calculator``. Prope
   number of excited states.
 * ``stress``: the periodic stress, in ASE's Voigt order and eV/Å³.
 * ``hessian``, or ``hvp`` with ``hvp_probes``: the analytic ground-state Hessian of a molecule, stored whole or as
-  its products along ``hessian_probes``; see ``alframework.qm_interfaces.hessian_labels``.
+  its products along ``hessian_probes``. CPU calculations can obtain the products directly from PySCF's
+  response operator. See ``alframework.qm_interfaces.hessian_labels``.
 
 The first element of each property is the shard's dataset name. For ground-state training or fine-tuning,
 store ``"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0]``. For nonadiabatic couplings,
@@ -28,14 +29,15 @@ from typing import Any
 
 import numpy as np
 
-from alframework.qm_interfaces.hessian_labels import (HESSIAN_PROPERTIES, hessian_form, label_settings,
-                                                      labels_from_hessian, probe_settings, source_settings)
+from alframework.qm_interfaces.hessian_labels import (HESSIAN_PROPERTIES, clear_derivatives, hessian_form,
+                                                      label_settings, labels_from_hessian, native_method,
+                                                      probe_settings, probes, source_settings, stored_products)
 from alframework.tools.label_sources import LABEL_SOURCE
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.tasks import alf_task
 
 STRESS_KEY = "stress"
-QM_CONFIG_EXTRAS = ("batching", "energy_offset_eV", "hessian_probes")
+QM_CONFIG_EXTRAS = ("batching", "energy_offset_eV", "hessian_probes", "hessian")
 
 
 def validate_pyscf_properties(properties_list, *, nroots):
@@ -75,6 +77,26 @@ def _settings(QM_config):
     return {key: value for key, value in dict(QM_config or {}).items() if key not in QM_CONFIG_EXTRAS}
 
 
+def pyscf_hessian_methods(QM_config, properties_list):
+    """Native molecular ground-state derivatives available for a configuration.
+
+    A periodic settings block or stress request signals periodic calculations. The calculator checks each
+    structure's boundary conditions too. PySCF's response operator excludes additive dispersion and geometric
+    counterpoise corrections, so keep those on the full Hessian path.
+    """
+    from alframework.qm_interfaces.pyscf.calculator import validate_pyscf_settings
+
+    settings = _settings(QM_config)
+    options = validate_pyscf_settings(settings)
+    if "periodic" in settings or STRESS_KEY in properties_list or options["nroots"]:
+        return set()
+    xc = options["xc"].lower()
+    corrected = "-d3" in xc or "-d4" in xc or xc.endswith(("-3c", "_3c")) or xc in ("cf22d", "coach")
+    if options["backend"] == "cpu" and not corrected:
+        return {"native", "native_hvp"}
+    return {"native"}
+
+
 def validate_pyscf_config(QM_config, master_config=None):
     """Check a ``pyscf_task`` configuration when ALF starts, so a mistake doesn't fail every task."""
     from alframework.qm_interfaces.pyscf.calculator import (refuse_periodic_hybrid_on_multigrid,
@@ -87,6 +109,7 @@ def validate_pyscf_config(QM_config, master_config=None):
     if properties is not None:
         validate_pyscf_properties(properties, nroots=options["nroots"])
         probe_settings(QM_config, properties)
+        native_method(QM_config, properties, pyscf_hessian_methods)
         df = options["periodic"]["df"]
         if STRESS_KEY in properties and options["backend"] == "cpu" and df != "fftdf":
             raise ValueError(f"properties_list asks for stress, which PySCF gives on the CPU only with periodic.df "
@@ -186,8 +209,13 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
         wanted = ["energy"] + (["forces"] if any(row["force_key"] for row in states) else [])
         wanted += [STRESS_KEY] if want_stress else []
         form = hessian_form(properties_list)
-        wanted += ["hessian"] if form else []
-        calculator.calculate(atoms, wanted)
+        method = native_method(QM_config, properties_list, pyscf_hessian_methods)
+        settings = probe_settings(QM_config, properties_list)
+        if method == "native_hvp":
+            directions = probes(settings, len(atoms), molecule_object.get_moleculeid())
+            calculator.calculate(atoms, wanted, hvp_directions=directions)
+        else:
+            calculator.calculate(atoms, wanted + (["hessian"] if form else []))
         results = {}
         for row in states:
             results[row["energy_key"]] = float(calculator.results["state_energies"][row["state"]]) - offset
@@ -197,7 +225,9 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
             results[row["gap_key"]] = results[row["upper_energy_key"]] - results[row["lower_energy_key"]]
         if want_stress:
             results[STRESS_KEY] = np.asarray(calculator.results[STRESS_KEY], dtype=float)
-        if form:
+        if method == "native_hvp":
+            results.update(stored_products(calculator.results["hvp"], directions))
+        elif form:
             results.update(labels_from_hessian(calculator.results["hessian"], properties_list, QM_config,
                                                molecule_object.get_moleculeid(), n_atoms=len(atoms)))
     except Exception as exc:
@@ -211,12 +241,15 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
         })
         return molecule_object
 
+    if form:
+        clear_derivatives(molecule_object)
     molecule_object.store_results(results)
     molecule_object.set_converged_flag(True)
     molecular = calculator.metadata["qm_system"] == "molecule"
+    recorded_method = method if "hessian" in (QM_config or {}) else None
     source = pyscf_label_source("pyscf_task", options, basis=options["basis"] if molecular else options["periodic"],
                                 offset=offset, offset_source=offset_source,
-                                **source_settings(form, probe_settings(QM_config, properties_list)),
+                                **source_settings(form, settings, method=recorded_method),
                                 **(ecp_setting(options) if molecular else {}))
     molecule_object.update_metadata({
         LABEL_SOURCE: source,
@@ -230,7 +263,8 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
     return molecule_object
 
 
-@alf_task('QM', validate_config=validate_pyscf_config, label_settings=pyscf_label_settings)
+@alf_task('QM', validate_config=validate_pyscf_config, label_settings=pyscf_label_settings,
+          hessian_methods=pyscf_hessian_methods)
 def pyscf_task(molecule_object, QM_config, properties_list, sampler_config=None, gpus_per_node=None):
     """Label one structure with PySCF or GPU4PySCF on ALF's QM executor. Works with ``"mode": "sequential"``."""
     return label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_config, gpus_per_node)

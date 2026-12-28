@@ -50,9 +50,9 @@ Supported QM Packages
    * - Foundation models, such as MACE and UMA
      - ``alframework.qm_interfaces.teacher_interface.teacher_batch_task`` or ``teacher_task``,
        to label with a model instead of QM. See :ref:`qm-teacher-labeling`.
-   * - Hessians from a ground-state force labeler
-     - ``alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task``
-       computes second derivatives from displaced forces. See :ref:`qm-hessian-labels` for analytic options too.
+   * - Ground-state Hessians or Hessian-vector products
+     - Keep the force labeler and choose a derivative with ``hessian.method`` in the QM configuration.
+       See :ref:`qm-hessian-labels` for native derivatives and finite differences.
 
 When a QM engine already has a reliable ASE calculator, the generic ASE task is
 usually the easiest integration route. Write a small QM config that identifies
@@ -215,6 +215,10 @@ mix the two. ``ASE_calculator``, ``QM_run_command``, ``batching``,
 ALF settings, never calculator options, and ALF sets ``atoms``, ``directory`` and ``command`` itself, so
 ``input`` can't contain them. ``label`` may be a file name, without a directory.
 Calculators that run in ALF's process, such as EMT, need no ``QM_run_command``.
+
+For :ref:`Hessian labels <qm-hessian-labels>`, choose the derivative with ``hessian.method``.
+Top-level ``hessian`` and ``hessian_probes`` belong to ALF. A calculator's own options with those
+names go inside ``input``.
 
 ALF checks the configuration when the coordinator starts. For each label it then creates a fresh
 calculator in a fresh scratch directory (moving one left by an earlier attempt to ``.previous-N``),
@@ -1246,38 +1250,26 @@ relabel those frames in a separate label directory. HIPPYNN training pads each f
 it holds frames × (3N\ :sub:`max`)² numbers in memory. Use the projected form for datasets with many frames or a few
 large ones.
 
-Labelers that compute Hessians give them in either form. Their projected labels are exact products of the
-computed Hessian.
+Choosing A Derivative
+~~~~~~~~~~~~~~~~~~~~~
 
-- ``pyscf_task`` computes analytic Hessians of molecules in their ground state. It calls the converged
-  Kohn–Sham method's Hessian implementation in PySCF or GPU4PySCF (``backend: "gpu"``). Choose a method
-  and backend that support this derivative. PySCF stress requires periodic cells, so the same run cannot
-  request both stress and analytic Hessians.
-- ``teacher_task`` and ``teacher_batch_task`` can use any teacher with ``hessians(atoms_list)``, such as an ASE
-  teacher whose calculator has ``get_hessian``. Return one finite matrix per structure, as ``[3N, 3N]``,
-  ``[N, 3, N, 3]`` or ``[3N, N, 3]``, in eV/Å². ALF resets the ASE calculator for each Hessian so that
-  structures at the same geometry can have different charges or spin multiplicities.
-
-For labelers without analytic Hessians, including the MACE and UMA teachers, VASP and ground-state PySEQM,
-``finite_difference_hessian_task`` computes Hessian labels by central differences of their forces.
-Set ``QM_task`` in the master configuration to
-``alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task``.
-In the file named by ``QM_config_path``, set ``inner_task`` to the force labeler and include
-its settings alongside the displacement and probe settings.
+Keep your ground-state force labeler as ``QM_task``. In the file named by ``QM_config_path``, add
+``hessian`` to choose how ALF obtains the labels. For example, these settings for ``pyscf_task``
+request eight products and allow a displacement of 0.005 Å if finite differences are needed.
 
 .. code-block:: json
 
    {
-     "inner_task": "alframework.qm_interfaces.pyscf.pyscf_task",
-     "finite_difference": {"step": 0.005},
-     "hessian_probes": {"count": 8, "seed": 0},
+     "backend": "cpu",
      "basis": "def2-svp",
-     "xc": "pbe0"
+     "xc": "pbe0",
+     "hessian": {"method": "auto", "finite_difference_step": 0.005},
+     "hessian_probes": {"count": 8, "seed": 0}
    }
 
-Use the following ``properties_list`` in the master configuration for these projected labels.
-In the ML configuration, set ``energy_key``, ``force_key``, ``hvp_key`` and ``hvp_probe_key``
-to ``energy``, ``forces``, ``hvp`` and ``hvp_probes``, respectively.
+Use these entries in ``properties_list`` in the master configuration. In the ML configuration,
+set ``energy_key``, ``force_key``, ``hvp_key`` and ``hvp_probe_key`` to ``energy``, ``forces``, ``hvp``
+and ``hvp_probes``, respectively.
 
 .. code-block:: json
 
@@ -1288,9 +1280,64 @@ to ``energy``, ``forces``, ``hvp`` and ``hvp_probes``, respectively.
      "hvp_probes": ["hvp_probes", "atomic", 1.0]
    }
 
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - ``hessian.method``
+     - Calculation
+   * - ``auto``
+     - For products, prefer direct products, then project a native full matrix. For a full Hessian,
+       request the native matrix. If the labeler advertises neither suitable route, use ALF finite differences.
+   * - ``native``
+     - Require the labeler's full Hessian. ALF projects it if the run stores products.
+   * - ``native_hvp``
+     - Require direct Hessian-vector products. Use only with ``hvp`` and ``hvp_probes``.
+   * - ``finite_difference``
+     - Displace the structure and use the configured force labeler, even if it supplies native derivatives.
+
+Set a positive ``hessian.finite_difference_step`` in Å for finite differences. With ``auto``, omitting the
+step stops preflight if ALF would need displacements. Omit the step for both native methods.
+``--check_config`` reports the selected method and extra force evaluations requested by ALF. A native
+calculation may do additional work internally. ALF chooses once for the run. A solver failure,
+unsupported structure or malformed derivative fails the label without switching methods.
+
+Native Derivatives
+~~~~~~~~~~~~~~~~~~
+
+- ``pyscf_task`` supports molecular ground states. On CPU, ``native_hvp`` reuses one converged SCF
+  calculation and one PySCF ``Hessian().gen_hop()`` response operator for all probes. This avoids
+  assembling the final matrix, though PySCF can still allocate quadratic intermediates. Use ``native``
+  for methods with dispersion or geometric counterpoise corrections and for GPU4PySCF. Choose a method
+  and backend that support the derivative. For periodic runs, set the ``periodic`` block or request
+  ``finite_difference`` explicitly. A periodic block or a stress request rules out native PySCF derivatives
+  during method selection.
+- ``ase_calculator_task`` accepts a generic calculator that advertises the ASE property ``hessian`` or
+  provides ``get_hessian(atoms)``. Direct products require ``get_hessian_vector_products(atoms, directions)``.
+  Both the dimensionless directions and the products have shape ``[probes, atoms, 3]``. Return real
+  Cartesian derivatives in eV/Å² in the input atom order, without mass weighting. Use finite differences
+  for calculators handled by ALF's code-specific ASE adapters.
+- ``teacher_task`` and ``teacher_batch_task`` can use any teacher with ``hessians(atoms_list)``, such as an ASE
+  teacher whose calculator has ``get_hessian``. Return one finite matrix per structure, as ``[3N, 3N]``,
+  ``[N, 3, N, 3]`` or ``[3N, N, 3]``, in eV/Å². ALF resets the ASE calculator for each Hessian so that
+  structures at the same geometry can have different charges or spin multiplicities. For the method
+  selector to use this route, the loader must declare ``supports_hessian = True``.
+
+Without a ``hessian`` block, PySCF and compatible teachers use the full matrix for either stored form.
+Generic ASE requires an explicit block for Hessian labels.
+
+Finite Differences
+~~~~~~~~~~~~~~~~~~
+
+ALF takes central differences of forces for labelers such as the MACE and UMA teachers, VASP and
+ground-state PySEQM. You can also configure the wrapper directly. Set ``QM_task`` to
+``alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task``, omit the
+``hessian`` block, and set ``inner_task`` to the force task's import string and ``finite_difference``
+to ``{"step": 0.005}`` in the QM configuration. Keep the force labeler's settings and any probes.
+
 With finite differences, the **projected form** costs two force calculations per probe, at x ± εv,
 for a total of 2k + 1 per frame.
-The **full form** costs two per Cartesian coordinate, for a total of 6N + 1. The displacement ``step`` is ε
+The **full form** costs two per Cartesian coordinate, for a total of 6N + 1. The displacement step is ε
 in Å. Central differences are exact for a quadratic energy and otherwise err by about ε². The SCF convergence
 tolerance limits how small ε can usefully be.
 
@@ -1301,7 +1348,7 @@ each ID once with its original geometry and atom order. ALF checks these before 
 A failed displaced calculation fails the frame. Check ``qm_failed_stage`` for the displacement
 and ``qm_error`` for the reason the force labeler reported.
 
-Each label source records the stored form and any probe count and seed. Finite differences also record
+ALF records the effective method, stored form and any probe count and seed. Finite differences also record
 the displacement step, inner task and its label source. On restart ALF checks the inner teacher's checkpoint
 and model head even when the calculation used finite differences. Use a separate label directory to change
 these settings.

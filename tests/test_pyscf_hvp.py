@@ -1,0 +1,116 @@
+"""PySCF direct Hessian-vector products on molecular ground states.
+
+Known atomic-unit outputs check probe order, sign and units. A small solver call exercises PySCF's response operator.
+"""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from ase import Atoms
+
+from alframework.qm_interfaces import pyscf
+from alframework.qm_interfaces.hessian_labels import probes
+from alframework.testing import check_labeler_task
+from alframework.tools.molecules import MoleculesObject
+from tests.helpers.ase_qm import FakeSCF, distinct_gradient, with_fake_scf
+
+PROJECTED = {"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0],
+             "hvp": ["hvp", "atomic", 1.0], "hvp_probes": ["hvp_probes", "atomic", 1.0]}
+PROBES = {"count": 4, "seed": 3}
+
+
+def _label(method):
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.72, 0.12, -0.08]])
+    config = {"basis": "sto-3g", "xc": "pbe", "hessian_probes": PROBES, "hessian": {"method": method}}
+    [result] = check_labeler_task(pyscf.pyscf_task, [MoleculesObject(atoms, "mol-0000-0000000001")],
+                                   QM_config=config, properties_list=PROJECTED)
+    return result
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("method", ["auto", "native_hvp"])
+def test_pyscf_reuses_one_response_operator_for_all_probes_without_a_full_hessian(monkeypatch, method):
+    calls = []
+    matrix = np.arange(36).reshape(6, 6)
+    matrix = matrix + matrix.T + np.diag(np.arange(6))
+
+    def gen_hop():
+        calls.append("gen_hop")
+        return lambda x: matrix @ x, matrix.diagonal()
+
+    scf = FakeSCF(gradient=distinct_gradient(2), kernel=lambda: calls.append("scf"),
+                  Hessian=lambda: SimpleNamespace(gen_hop=gen_hop))
+    with_fake_scf(monkeypatch, scf)
+    molecule = _label(method)
+    assert molecule.check_convergence(), molecule.get_metadata()
+    assert calls == ["scf", "gen_hop"]
+    results = molecule.get_results()
+    directions = probes(PROBES, 2, molecule.get_moleculeid())
+    expected = np.einsum("aibj,kbj->aki", matrix.reshape(2, 3, 2, 3), directions)
+    np.testing.assert_array_equal(results["hvp_probes"], directions.transpose(1, 0, 2))
+    np.testing.assert_allclose(results["hvp"], expected * 27 / 0.5 ** 2)
+    np.testing.assert_allclose(results["F0"], -distinct_gradient(2) * 27 / 0.5)
+    assert molecule.get_metadata()["qm_hessian_seconds"] >= 0
+    assert molecule.get_metadata()["label_source"]["hessian_method"] == "native_hvp"
+
+
+@pytest.mark.parametrize("failure, message", [
+    ("shape", "malformed"), ("nonfinite", "non-finite"), ("complex", "malformed"), ("solver", "response failed"),
+])
+def test_pyscf_refuses_a_failed_product_without_retrying_with_a_full_hessian(monkeypatch, failure, message):
+    def action(direction):
+        if failure == "solver":
+            raise RuntimeError("response failed")
+        if failure == "complex":
+            return direction + 1j
+        return direction.reshape(2, 3) if failure == "shape" else np.full_like(direction, np.nan)
+
+    hessian = SimpleNamespace(gen_hop=lambda: (action, np.ones(6)),
+                              kernel=lambda: pytest.fail("Retried with a full Hessian."))
+    with_fake_scf(monkeypatch, FakeSCF(gradient=distinct_gradient(2), Hessian=lambda: hessian))
+    molecule = _label("auto")
+    assert not molecule.check_convergence()
+    assert message in molecule.get_metadata()["qm_error"]
+
+
+@pytest.mark.parametrize("settings, methods", [
+    ({}, {"native", "native_hvp"}), ({"backend": "gpu"}, {"native"}), ({"periodic": {}}, set()),
+    ({"xc": "pbe-d3bj"}, {"native"}), ({"xc": "B97-3c"}, {"native"}),
+])
+def test_pyscf_offers_only_derivatives_compatible_with_the_configured_method(settings, methods):
+    assert pyscf.pyscf_hessian_methods(settings, PROJECTED) == methods
+
+
+@pytest.mark.parametrize("correction", ["do_disp", "do_gcp"])
+def test_pyscf_does_not_return_products_missing_a_solver_correction(monkeypatch, correction):
+    with_fake_scf(monkeypatch, FakeSCF(gradient=distinct_gradient(2), **{correction: lambda: True}))
+    molecule = _label("native_hvp")
+    assert not molecule.check_convergence()
+    assert "counterpoise" in molecule.get_metadata()["qm_error"]
+
+
+def test_a_failed_pyscf_request_cannot_reuse_products_from_other_directions(monkeypatch):
+    from alframework.qm_interfaces.pyscf.calculator import PySCFCalculator
+    from alframework.qm_interfaces.pyscf.gpu4pyscf import GPU4PySCFDependencyError
+
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    hessian = SimpleNamespace(gen_hop=lambda: (lambda v: v, np.ones(6)))
+    with_fake_scf(monkeypatch, FakeSCF(Hessian=lambda: hessian))
+    calc = PySCFCalculator()
+    calc.calculate(atoms, hvp_directions=np.ones((1, 2, 3)))
+    assert "hvp" in calc.results
+    del hessian.gen_hop
+    with pytest.raises(GPU4PySCFDependencyError, match="gen_hop"):
+        calc.calculate(atoms, hvp_directions=-np.ones((1, 2, 3)))
+    assert "hvp" not in calc.results
+
+
+@pytest.mark.real_qm(backend="pyscf")
+@pytest.mark.slow
+def test_pyscf_labels_a_molecule_with_native_hessian_products():
+    pytest.importorskip("pyscf")
+    molecule = _label("native_hvp")
+    assert molecule.check_convergence(), molecule.get_metadata()
+    products = molecule.get_results()["hvp"]
+    assert products.shape == (2, PROBES["count"], 3) and np.isfinite(products).all()

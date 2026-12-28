@@ -6,6 +6,11 @@ then gives every label a fresh calculator, a fresh scratch directory and a copy 
 
 Profile-based calculators (ASE's ``GenericFileIOCalculator`` subclasses, such as Quantum ESPRESSO, ABINIT and
 FHI-aims) get a profile built from ``QM_run_command`` and the options in ``profile``, such as ``pseudo_dir``.
+
+An explicit ``hessian`` block enables native Cartesian derivatives. The calculator can advertise ``hessian`` as
+an ASE property, supply ``get_hessian(atoms)``, or implement ``get_hessian_vector_products(atoms, directions)``.
+The last method takes dimensionless directions and returns their products, both shaped ``[probes, atoms, 3]``.
+Return derivatives in eV/Å², in the input atom order and without mass weighting.
 """
 from copy import deepcopy
 import glob
@@ -20,8 +25,9 @@ import numpy as np
 from ase.calculators.calculator import BaseCalculator, all_changes
 from ase.data import chemical_symbols
 
+from alframework.qm_interfaces import hessian_labels
 from alframework.tools.label_sources import LABEL_SOURCE
-from alframework.tools.label_validation import validate_geometry, validate_label
+from alframework.tools.label_validation import check_properties_list, validate_geometry, validate_label
 from alframework.tools.molecules import MoleculesObject, checked_state
 from alframework.tools.config import finite_float, load_module_from_config
 from alframework.tools.tasks import alf_task
@@ -147,7 +153,8 @@ def _profile_options(config, calculator_class, command):
 
 def _calculator_options(config):
     """The calculator's constructor options: ``input``, or every key that isn't an ALF setting."""
-    flat = set(config) - ALF_SETTINGS
+    # A calculator may have its own options with these names inside input.
+    flat = set(config) - ALF_SETTINGS - {'hessian', 'hessian_probes'}
     if 'input' not in config:
         options = {key: config[key] for key in flat}
     elif not isinstance(config['input'], dict):
@@ -208,8 +215,6 @@ def _check_properties(properties, calculator_class):
     """Each property needs ``[dataset, scope, multiplier]``, and the calculator must say it computes it."""
     if not isinstance(properties, dict) or not properties:
         raise ValueError('properties_list must be a nonempty dictionary.')
-    from alframework.qm_interfaces.hessian_labels import require_finite_differences
-    require_finite_differences(properties, 'ase_calculator_task')
     for key, schema in properties.items():
         if not isinstance(key, str) or not key or not isinstance(schema, (list, tuple)) or len(schema) != 3:
             raise ValueError('Each property needs a name and [dataset, scope, multiplier].')
@@ -224,17 +229,9 @@ def _check_properties(properties, calculator_class):
             raise ValueError(f'{calculator_class.__name__} does not implement {sorted(missing)}.')
 
 
-def _configuration(QM_config, properties=None):
-    """Check a QM configuration and return ``(calculator class, options, command, moments)``; nothing runs."""
-    if not isinstance(QM_config, dict):
-        raise TypeError('QM_config must be a dictionary.')
-    config = deepcopy(QM_config)
+def _calculator_class(config):
     if not isinstance(config.get('ASE_calculator'), str) or not config['ASE_calculator'].strip():
         raise ValueError('ASE_calculator must name a calculator class.')
-    options = _calculator_options(config)
-    command = _run_command(config)
-    moments = configured_moments(config, options)
-    _remove_scratch(config)
     try:
         calculator_class = load_module_from_config(config, 'ASE_calculator')
     except ImportError as error:
@@ -244,7 +241,46 @@ def _configuration(QM_config, properties=None):
         raise
     if not isinstance(calculator_class, type) or not issubclass(calculator_class, BaseCalculator):
         raise TypeError('ASE_calculator must be an ASE BaseCalculator subclass.')
+    return calculator_class
+
+
+def ase_hessian_methods(QM_config, properties_list):
+    """Native derivatives advertised by a generic calculator before constructing it."""
+    calculator = _calculator_class(QM_config)
+    if _backend(calculator) is not None:
+        # ALF's backend modules each validate the settings and outputs of their own single-point runs.
+        return set()
+    methods = set()
+    advertised = getattr(calculator, 'implemented_properties', ())
+    if (callable(getattr(calculator, 'get_hessian', None))
+            or isinstance(advertised, (list, tuple, set, frozenset)) and 'hessian' in advertised):
+        methods.add('native')
+    if callable(getattr(calculator, 'get_hessian_vector_products', None)):
+        methods.add('native_hvp')
+    return methods
+
+
+def _configuration(QM_config, properties=None):
+    """Validate and return the calculator class, options, command, moments and native derivative method."""
+    if not isinstance(QM_config, dict):
+        raise TypeError('QM_config must be a dictionary.')
+    config = deepcopy(QM_config)
+    calculator_class = _calculator_class(config)
+    options = _calculator_options(config)
+    command = _run_command(config)
+    moments = configured_moments(config, options)
+    _remove_scratch(config)
+    method = None
     if properties is not None:
+        if 'hessian' in config:
+            method = hessian_labels.native_method(config, properties, ase_hessian_methods)
+            check_properties_list(properties)
+            properties = hessian_labels.without_hessian(properties)
+        elif hessian_labels.hessian_form(properties):
+            raise ValueError(f'For ASE Hessian labels, set QM_config.hessian.method to one of '
+                             f'{hessian_labels.METHODS}, or use finite_difference_hessian_task.')
+        else:
+            hessian_labels.probe_settings(config, properties)
         _check_properties(properties, calculator_class)
     # A class ALF has a backend for gets ALF's checks; any other class may provide its own.
     backend = _backend(calculator_class)
@@ -262,7 +298,7 @@ def _configuration(QM_config, properties=None):
         finite_float(config[CELL_SPACING], CELL_SPACING, positive=True, unit='in 1/Å')
         if any(options.get(key) is not None for key in ('kpts', 'kspacing')):
             raise ValueError(f'{CELL_SPACING} cannot be combined with kpts or kspacing.')
-    return calculator_class, options, command, moments
+    return calculator_class, options, command, moments, method
 
 
 def ase_label_source(labeler, calculator, options, moments=None):
@@ -285,7 +321,7 @@ def method_record(config):
     settings name machines and files, so they're left out."""
     import json
 
-    calculator_class, options, _, moments = _configuration(config)
+    calculator_class, options, _, moments, _ = _configuration(config)
     backend = _backend(calculator_class)
     method = backend.method_options(deepcopy(options)) if hasattr(backend, 'method_options') else options
     record = {'calculator': config['ASE_calculator'].strip(), 'input': method}
@@ -313,7 +349,9 @@ def normalize_stored_method(method):
 def ase_label_settings(QM_config):
     """What sets an ``ase_calculator_task`` label's meaning, for :mod:`alframework.tools.label_settings`: its
     :func:`method_record`, as ``ase_method``. It comes from the configuration itself, so it counts as explicit."""
-    return {'ase_method': method_record(QM_config)}, {'ase_method'}
+    settings, _ = hessian_labels.label_settings(QM_config)
+    record = {'ase_method': method_record(QM_config), **settings}
+    return record, set(record)
 
 
 def validate_ase_config(QM_config, master_config=None):
@@ -426,14 +464,31 @@ def _check_same_geometry(atoms, original):
         raise ValueError('Calculator changed the labeling geometry.')
 
 
-def _checked_results(calc, atoms, molecule_object, properties_list):
+def _native_labels(calc, atoms, molecule_id, method, properties, config, settings):
+    """Evaluate native derivatives on the same calculator and geometry as the ground-state forces."""
+    if method == 'native_hvp':
+        directions = hessian_labels.probes(settings, len(atoms), molecule_id)
+        products = calc.get_hessian_vector_products(atoms, directions.copy())
+        return hessian_labels.stored_products(products, directions)
+    # Only a requested ASE property promises Cartesian derivatives in ASE units. Ignore private cache entries.
+    if 'hessian' in calc.implemented_properties:
+        if 'hessian' not in calc.results:
+            raise ValueError('ASE calculator omitted the requested hessian from its results.')
+        matrix = calc.results['hessian']
+    else:
+        matrix = calc.get_hessian(atoms)
+    return hessian_labels.labels_from_hessian(matrix, properties, config, molecule_id, n_atoms=len(atoms),
+                                             check_symmetry=True)
+
+
+def _checked_results(results, atoms, molecule_object, properties_list):
     """This calculation's results, as a label ALF can store; earlier results never fill a gap."""
     candidate = MoleculesObject(atoms, molecule_object.get_moleculeid())
-    candidate.store_results(deepcopy(dict(calc.results)))
+    candidate.store_results(results)
     for key in properties_list:
-        if key in calc.results and np.asarray(calc.results[key]).dtype.kind not in 'iuf':
+        if key in results and np.asarray(results[key]).dtype.kind not in 'iuf':
             raise ValueError(f'ASE property {key!r} must be real numeric data.')
-    if 'dipole' in properties_list and 'dipole' in calc.results and np.shape(calc.results['dipole']) != (3,):
+    if 'dipole' in properties_list and 'dipole' in results and np.shape(results['dipole']) != (3,):
         raise ValueError('dipole must have shape (3,).')
     validate_label(candidate, properties_list)
     return candidate.get_results()
@@ -473,7 +528,8 @@ def label_one(molecule_object, QM_config, QM_scratch_dir, properties_list, *, di
     molecule_object.set_converged_flag(False)
     stage = 'configuration'
     try:
-        calc_class, options, command, moments = _configuration(QM_config, properties_list)
+        calc_class, options, command, moments, method = _configuration(QM_config, properties_list)
+        settings = hessian_labels.probe_settings(QM_config, properties_list) if method else None
         atoms = _working_atoms(molecule_object, moments)
         validate_geometry(atoms)
         default_directory = molecule_directory(molecule_object, QM_scratch_dir)  # Also checks the molecule ID.
@@ -493,30 +549,47 @@ def label_one(molecule_object, QM_config, QM_scratch_dir, properties_list, *, di
         state = backend.labeled_state(structure_options, atoms) if hasattr(backend, 'labeled_state') else {}
         calc = _calculator(calc_class, atoms, directory, structure_options, command,
                            _profile_options(QM_config, calc_class, command))
-        missing = set(properties_list) - set(calc.implemented_properties)
+        requested = list(hessian_labels.without_hessian(properties_list)) if method else list(properties_list)
+        if method == 'native' and 'hessian' in calc.implemented_properties:
+            requested.append('hessian')
+        missing = set(requested) - set(calc.implemented_properties)
         if missing:
             raise ValueError(f'Calculator does not implement {sorted(missing)}.')
         stage = 'calculation'
-        calc.calculate(atoms=atoms, properties=list(properties_list), system_changes=all_changes)
+        calc.calculate(atoms=atoms, properties=requested, system_changes=all_changes)
         if hasattr(backend, 'check_completed'):
             backend.check_completed(calc, atoms)
         stage = 'validation'
         _check_converged(calc)
         _check_same_geometry(atoms, molecule_object.get_atoms())
-        results = _checked_results(calc, atoms, molecule_object, properties_list)
+        # A separate derivative call can replace the calculator cache. Keep the original energies and forces,
+        # and avoid copying a full matrix when only its products belong in this label.
+        results = deepcopy(hessian_labels.without_hessian(calc.results) if method else dict(calc.results))
+        metadata = getattr(calc, 'metadata', None)
+        metadata = deepcopy(metadata) if isinstance(metadata, dict) else {}
+        if method:
+            stage = 'hessian'
+            results.update(_native_labels(calc, atoms, molecule_object.get_moleculeid(), method, properties_list,
+                                          QM_config, settings))
+            _check_converged(calc)
+            _check_same_geometry(atoms, molecule_object.get_atoms())
+            stage = 'validation'
+        results = _checked_results(results, atoms, molecule_object, properties_list)
     except Exception as error:
         return record_failure(molecule_object, error, stage)
-    # Record the electronic state the calculator used so the shard stores the same state.
-    metadata = getattr(calc, 'metadata', None)
-    metadata = deepcopy(metadata) if isinstance(metadata, dict) else {}
     # The configured settings, the same for every label; per-structure settings follow from them.
     source = ase_label_source('ase_calculator_task', QM_config['ASE_calculator'], options, moments)
+    if method:
+        source.update(hessian_labels.source_settings(hessian_labels.hessian_form(properties_list), settings,
+                                                    method=method))
+        hessian_labels.clear_derivatives(molecule_object)
     if QM_config.get(CELL_SPACING) is not None:
         source[CELL_SPACING] = QM_config[CELL_SPACING]
     return finish_label(molecule_object, results, {**metadata, **state, LABEL_SOURCE: source}, QM_config, directory)
 
 
-@alf_task('QM', validate_config=validate_ase_config, label_settings=ase_label_settings)
+@alf_task('QM', validate_config=validate_ase_config, label_settings=ase_label_settings,
+          hessian_methods=ase_hessian_methods)
 def ase_calculator_task(molecule_object, QM_config, QM_scratch_dir, properties_list):
     """Label one molecule through upstream ASE and ALF's shared validation."""
     return label_one(molecule_object, QM_config, QM_scratch_dir, properties_list)

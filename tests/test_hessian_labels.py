@@ -108,7 +108,7 @@ def test_labels_from_hessian_stores_the_matrix_or_its_exact_products():
     assert not np.allclose(other["hvp_probes"], projected["hvp_probes"])
 
 
-@pytest.mark.parametrize("bad", [np.zeros((2, 2, 3, 3)), np.zeros(36), np.full((6, 6), np.nan)])
+@pytest.mark.parametrize("bad", [np.zeros((2, 2, 3, 3)), np.zeros(36), np.full((6, 6), np.nan), np.eye(6) * 1j])
 def test_hessian_shape_is_checked_before_reshaping(bad):
     with pytest.raises(ValueError, match="finite Hessian"):
         hessian_labels.labels_from_hessian(bad, FULL, {}, "mol-1")
@@ -208,6 +208,125 @@ def test_ase_teacher_hessians_follow_the_electronic_state_even_at_identical_posi
     assert not plain.check_convergence() and "finite_difference" in plain.get_metadata()["qm_error"]
 
 
+# --- Choosing a derivative -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("requested, available, projected, expected", [
+    ("auto", {"native", "native_hvp"}, True, "native_hvp"),
+    ("auto", {"native", "native_hvp"}, False, "native"),
+    ("auto", {"native"}, True, "native"),
+    ("native", {"native", "native_hvp"}, True, "native"),
+    ("native_hvp", {"native_hvp"}, True, "native_hvp"),
+])
+def test_a_custom_qm_task_can_declare_its_configured_derivatives(monkeypatch, requested, available,
+                                                               projected, expected):
+    from alframework.tools.label_settings import task_settings
+    from alframework.tools.tasks import alf_task
+
+    def capabilities(config, properties):
+        assert properties == (PROJECTED if projected else FULL)
+        return available if config["supported"] else set()
+
+    @alf_task("QM", hessian_methods=capabilities)
+    def custom_task(molecule_object, QM_config, properties_list):
+        pytest.fail("Choosing a derivative ran the labeler.")
+
+    monkeypatch.setattr(quadratic_labeler, "custom_task", custom_task, raising=False)
+    path = "tests.helpers.quadratic_labeler.custom_task"
+    config = {"hessian": {"method": requested}, "supported": True}
+    if projected:
+        config["hessian_probes"] = PROBES
+    if requested == "auto":
+        config["hessian"]["finite_difference_step"] = 0.003
+    assert hessian_labels.resolve_task(path, config, PROJECTED if projected else FULL) == path
+    assert config["hessian"] == {"method": expected}
+    assert "inner_task" not in config and "finite_difference" not in config
+    record, _ = task_settings({"properties_list": PROJECTED if projected else FULL}, custom_task, config)
+    assert record["hessian_method"] == expected
+    if projected:
+        assert record["hessian_probes"] == PROBES
+
+
+@pytest.mark.parametrize("policy, properties, message", [
+    (None, FULL, "QM_config.hessian"),
+    ({"method": "autoo"}, FULL, "autoo"),
+    ({"method": "auto", "step": 0.01}, FULL, "finite_difference_step"),
+    ({"method": "auto"}, GROUND, "properties_list"),
+    ({"method": "native_hvp"}, FULL, "hvp_probes"),
+    ({"method": "native"}, FULL, "unsupported"),
+    ({"method": "native_hvp"}, PROJECTED, "unsupported"),
+    ({"method": "native", "finite_difference_step": 0.01}, FULL, "Remove"),
+    ({"method": "auto"}, FULL, "finite_difference_step"),
+    ({"method": "finite_difference", "finite_difference_step": True}, FULL, "positive"),
+    ({"method": "auto", "finite_difference_step": 0}, FULL, "positive"),
+])
+def test_hessian_method_errors_are_caught_before_the_first_force_call(policy, properties, message):
+    config = {"hessian": policy}
+    if properties is PROJECTED:
+        config["hessian_probes"] = PROBES
+    with pytest.raises(ValueError, match=message):
+        hessian_labels.resolve_task("tests.helpers.quadratic_labeler.single_task", config, properties)
+    assert not quadratic_labeler.REFERENCE
+
+
+def test_auto_does_not_hide_an_error_in_the_adapters_capability_check(monkeypatch):
+    def invalid(config, properties):
+        raise ValueError("Invalid backend setting")
+
+    monkeypatch.setattr(quadratic_labeler.single_task, "hessian_methods", invalid, raising=False)
+    config = {"hessian": {"method": "auto", "finite_difference_step": 0.001}}
+    with pytest.raises(ValueError, match="Invalid backend setting"):
+        hessian_labels.resolve_task("tests.helpers.quadratic_labeler.single_task", config, FULL)
+    assert "inner_task" not in config
+
+
+@pytest.mark.parametrize("policy", ["auto", "finite_difference"])
+def test_configured_force_tasks_resolve_to_the_existing_displacement_wrapper(monkeypatch, policy):
+    from alframework.tools.config import load_module_from_string
+    from alframework.tools.capabilities import validate_task_config
+
+    path = "tests.helpers.quadratic_labeler.batch_task"
+    if policy == "finite_difference":
+        monkeypatch.setattr(quadratic_labeler.batch_task, "hessian_methods",
+                            lambda config, properties: {"native", "native_hvp"}, raising=False)
+    config = {"hessian": {"method": policy, "finite_difference_step": 0.002}, "hessian_probes": PROBES}
+    task = load_module_from_string(hessian_labels.resolve_task(path, config, PROJECTED))
+    assert task is finite_difference_hessian_task
+    assert config == {"inner_task": path, "finite_difference": {"step": 0.002}, "hessian_probes": PROBES}
+    validate_task_config(task, config, {"properties_list": PROJECTED})
+    frame = MoleculesObject(WATER.copy(), "mol-0000-0000000002")
+    frame.store_results({"hessian": np.zeros((3, 3, 3, 3))})
+    [label] = check_labeler_task(task, [frame], QM_config=config, properties_list=PROJECTED)
+    assert label.check_convergence(), label.get_metadata()
+    assert "hessian" not in label.get_results()
+    source = label.get_metadata()["label_source"]
+    assert source["hessian_method"] == "finite_difference" and source["step"] == 0.002
+    assert quadratic_labeler.batch_task.sizes == [7]
+
+
+def test_an_explicit_displacement_wrapper_cannot_be_wrapped_again():
+    path = "alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task"
+    config = fd_config("single_task")
+    assert hessian_labels.resolve_task(path, config, FULL) == path
+    with pytest.raises(ValueError, match="original QM_task"):
+        hessian_labels.resolve_task(path, dict(config, hessian={"method": "auto"}), FULL)
+
+
+def test_auto_checks_the_teacher_loader_without_loading_its_checkpoint(monkeypatch):
+    from tests.helpers.teachers import load_scripted_teacher
+
+    task = "alframework.qm_interfaces.teacher_interface.teacher_task"
+    teacher = {"loader": "tests.helpers.teachers.load_scripted_teacher", "checkpoint": "weights"}
+    settings = {"method": "auto", "finite_difference_step": 0.005}
+    config = {"teacher": teacher, "hessian": settings}
+    monkeypatch.setattr(load_scripted_teacher, "supports_hessian", True, raising=False)
+    assert hessian_labels.resolve_task(task, config, FULL) == task
+    assert config["hessian"] == {"method": "native"}
+    monkeypatch.setattr(load_scripted_teacher, "supports_hessian", False)
+    config = {"teacher": teacher, "hessian": settings}
+    assert hessian_labels.resolve_task(task, config, FULL).endswith(".finite_difference_hessian_task")
+    assert config["inner_task"] == task
+
+
 # --- Finite differences -------------------------------------------------------------------------------------
 
 def fd_config(inner, **extra):
@@ -265,6 +384,19 @@ def test_finite_differences_reject_displacements_with_the_wrong_identity(monkeyp
     result = label_with_finite_differences(frame, fd_config("invalid_batch"), FULL)
     assert not result.check_convergence()
     assert problem in result.get_metadata()["qm_error"]
+
+
+def test_finite_differences_refuse_complex_forces_before_taking_differences(monkeypatch):
+    def complex_forces(molecule_object, QM_config, properties_list):
+        label = quadratic_labeler.single_task(molecule_object, QM_config, properties_list)
+        label.get_results()["forces"] = label.get_results()["forces"] * (1 + 5j)
+        return label
+
+    monkeypatch.setattr(quadratic_labeler, "complex_forces", complex_forces, raising=False)
+    frame = MoleculesObject(WATER.copy(), "mol-test")
+    result = label_with_finite_differences(frame, fd_config("complex_forces"), FULL)
+    assert not result.check_convergence()
+    assert "real forces" in result.get_metadata()["qm_error"]
 
 
 @pytest.mark.science

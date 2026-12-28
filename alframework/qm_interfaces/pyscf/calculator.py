@@ -11,6 +11,9 @@ The system type follows ``atoms.pbc``: no periodic direction gives a molecule, a
 periodic cell. Results are in eV, eV/Å, and eV/Å³ (ASE's stress convention, ``(1/V) dE/dε``).
 
 * ``energy`` and ``forces`` are the ground state's.
+* For molecular ground states, ``hessian`` requests the full matrix. On CPU, pass dimensionless
+  ``hvp_directions`` of shape ``[k, atoms, 3]`` to ``calculate`` for direct Hessian products in
+  ``results["hvp"]``, the same shape in eV/Å².
 * ``stress`` is available for periodic cells calculated with ``df: "fftdf"``, or on the GPU.
 * With ``nroots > 0``, for molecules, ``state_energies`` ``[nroots + 1]`` and ``state_forces``
   ``[nroots + 1, atoms, 3]`` hold the ground state and the TDA excited states.
@@ -195,6 +198,17 @@ def _system_kind(atoms):
     raise ValueError(f"PySCFCalculator needs all or none of the directions periodic, not pbc={pbc.tolist()}.")
 
 
+def _hessian_values(raw, shape, nist):
+    """Check a matrix or vector in the backend's own layout and convert from Hartree/Bohr² to eV/Å²."""
+    values = np.asarray(raw)
+    if values.shape != shape or values.dtype.kind not in "iuf":
+        raise GPU4PySCFOutputError(f"PySCF returned malformed Hessian data. Expected real values of shape {shape}.")
+    converted = values.astype(float, copy=False) * float(nist.HARTREE2EV) / float(nist.BOHR) ** 2
+    if not np.isfinite(converted).all():
+        raise GPU4PySCFOutputError("PySCF returned non-finite Hessian data.")
+    return converted
+
+
 class PySCFCalculator(_ElectronicStateCalculator):
     """ASE calculator for PySCF and GPU4PySCF DFT. See the module docstring."""
 
@@ -208,19 +222,31 @@ class PySCFCalculator(_ElectronicStateCalculator):
         super().__init__(restart=restart, label=label, atoms=atoms, directory=directory)
         self.metadata: dict[str, Any] = {}
 
-    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes, *, hvp_directions=None):
         super().calculate(atoms, properties, system_changes)
+        # ASE tracks atom changes, but the requested directions can change at fixed geometry.
+        self.results.pop("hvp", None)
         kind = _system_kind(self.atoms)
         if kind == "periodic" and self.options["nroots"] > 0:
             raise ValueError("Excited states (nroots > 0) are available for molecules only.")
         want_hessian = "hessian" in properties
-        if want_hessian and (kind != "molecule" or self.options["nroots"] > 0):
+        if (want_hessian or hvp_directions is not None) and (kind != "molecule" or self.options["nroots"] > 0):
             raise ValueError("PySCF gives analytic Hessians for molecular ground states only.")
+        if hvp_directions is not None:
+            if self.options["backend"] != "cpu" or want_hessian:
+                raise ValueError("PySCF hvp_directions requires backend 'cpu' and no full Hessian request.")
+            hvp_directions = np.asarray(hvp_directions)
+            if (hvp_directions.dtype.kind not in "iuf" or hvp_directions.ndim != 3
+                    or hvp_directions.shape[1:] != (len(self.atoms), 3)
+                    or not len(hvp_directions) or not np.isfinite(hvp_directions).all()):
+                raise ValueError("PySCF hvp_directions needs finite [k, atoms, 3] probes with k positive.")
+            hvp_directions = hvp_directions.astype(float, copy=False)
         if self.options["nroots"] > 0:
             self._excited_states()
         else:
             self._ground_state(kind, want_forces="forces" in properties or "state_forces" in properties,
-                               want_stress="stress" in properties, want_hessian=want_hessian)
+                               want_stress="stress" in properties, want_hessian=want_hessian,
+                               hvp_directions=hvp_directions)
 
     # The ground state, for molecules and periodic cells, on either backend.
 
@@ -299,7 +325,7 @@ class PySCFCalculator(_ElectronicStateCalculator):
             mf = mf.multigrid_numint()
         return mf
 
-    def _ground_state(self, kind, want_forces, want_stress, want_hessian=False):
+    def _ground_state(self, kind, want_forces, want_stress, want_hessian=False, hvp_directions=None):
         if want_stress and kind != "periodic":
             raise ValueError("stress is defined for periodic cells only.")
         if want_stress and self.options["backend"] == "cpu" and self.options["periodic"]["df"] != "fftdf":
@@ -353,35 +379,48 @@ class PySCFCalculator(_ElectronicStateCalculator):
                                              failed_states=(0,)) from exc
         gradient_seconds = time.time() - start
         hessian_seconds = None
-        if want_hessian:
+        if want_hessian or hvp_directions is not None:
             hessian_start = time.time()
-            self.results["hessian"] = self._hessian(mf, nist, cupy)
+            key = "hessian" if want_hessian else "hvp"
+            self.results[key] = self._hessian(mf, nist, cupy, hvp_directions)
             hessian_seconds = time.time() - hessian_start
         self.metadata = {
             "qm_backend": backend_name(self.options["backend"]),
             "qm_system": kind, "qm_method": type(mf).__name__, "charge": charge, "mult": mult,
             "qm_numint": f"{type(getattr(mf, '_numint', None)).__module__}.{type(getattr(mf, '_numint', None)).__name__}",
             "qm_scf_seconds": scf_seconds, "qm_gradient_seconds": gradient_seconds,
-            **({"qm_hessian_seconds": hessian_seconds} if want_hessian else {}),
+            **({"qm_hessian_seconds": hessian_seconds} if hessian_seconds is not None else {}),
             **({"smearing_eV": self.options["periodic"]["smearing_eV"], "smearing_entropy": float(mf.entropy),
                 "energy_is": "free energy, E - sigma*S"} if smeared else {}),
             "pyscf_version": str(getattr(pyscf, "__version__", "unknown")),
         }
 
-    def _hessian(self, mf, nist, cupy):
-        """The analytic Hessian of the converged SCF, ``[atoms, 3, atoms, 3]`` in eV/Å². PySCF returns
-        ``[atoms, atoms, 3, 3]`` in Hartree/Bohr²; GPU4PySCF's methods give their own GPU Hessians."""
+    def _hessian(self, mf, nist, cupy, directions=None):
+        """The analytic Hessian or its products from the converged SCF. PySCF returns the matrix in
+        ``[atoms, atoms, 3, 3]`` blocks, or a flat ``[3N]`` product per direction, both in Hartree/Bohr²."""
+        n = len(self.atoms)
         try:
-            raw = np.asarray(_to_numpy(mf.Hessian().kernel(), cupy), dtype=float)
+            if directions is not None:
+                # Hessian.kernel() adds dispersion and geometric counterpoise terms outside gen_hop.
+                if any(getattr(mf, name, lambda: False)() for name in ("do_disp", "do_gcp")):
+                    raise GPU4PySCFGradientError("PySCF gen_hop omits dispersion and counterpoise corrections. "
+                                                 "Use hessian.method 'native' to project the full Hessian.")
+                gen_hop = getattr(mf.Hessian(), "gen_hop", None)
+                if not callable(gen_hop):
+                    raise GPU4PySCFDependencyError("This PySCF method lacks Hessian.gen_hop(). Use "
+                                                   "hessian.method 'native' to project the full Hessian.")
+                action, _ = gen_hop()
+                products = np.empty_like(directions)
+                for product, direction in zip(products, directions, strict=True):
+                    product[:] = _hessian_values(action(direction.ravel()), (3 * n,), nist).reshape(n, 3)
+                return products
+            raw = _to_numpy(mf.Hessian().kernel(), cupy)
+            return _hessian_values(raw, (n, n, 3, 3), nist).transpose(0, 2, 1, 3)
         except GPU4PySCFError:
             raise
         except Exception as exc:
             raise GPU4PySCFGradientError(f"PySCF Hessian failed: {type(exc).__name__}: {exc}",
                                          failed_states=(0,)) from exc
-        n = len(self.atoms)
-        if raw.shape != (n, n, 3, 3) or not np.isfinite(raw).all():
-            raise GPU4PySCFOutputError("PySCF returned a malformed or non-finite Hessian.")
-        return raw.transpose(0, 2, 1, 3) * float(nist.HARTREE2EV) / float(nist.BOHR) ** 2
 
     # Excited states, for molecules: the shared RKS/TDA path.
 

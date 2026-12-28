@@ -7,6 +7,7 @@ from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 
+from alframework.qm_interfaces.hessian_labels import resolve_task as resolve_hessian_task
 from alframework.samplers.acquisition import SINGLE_MEMBER, uses_spread
 from alframework.tools import config, config_keys, label_settings, memory
 from alframework.tools.batching import StartupSettings
@@ -246,6 +247,12 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
     executors = {executor.label: executor for executor in parsl_config.executors}
     builder, sampler, qm, ml = (bind_task(master[key], executors)
                                 for key in ('builder_task', 'sampler_task', 'QM_task', 'ML_task'))
+    qm_path = resolve_hessian_task(master['QM_task'], qm_config, master['properties_list'], report=True)
+    if qm_path != master['QM_task']:
+        # A finite-difference calculation runs on the configured force task's executors, including standby.
+        wrapper = copy(config.load_module_from_string(qm_path))
+        wrapper.executors = qm.executors
+        qm = wrapper
     validate_task_config(builder, builder_config, master)
     validate_task_config(sampler, sampler_config, master)
     readers = [builder, sampler, qm, ml]
@@ -290,7 +297,7 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
         handoff = dict(directory=str(incoming_directory(Path(master['h5_path'].format(0)).resolve())),
                        properties=master['properties_list'], schema=json.dumps(master['properties_list'], sort_keys=True),
                        h5_options=h5_options, label_units=label_units)
-    labeling = LabelingCoordinator(qm, master['QM_task'], qm_config, master,
+    labeling = LabelingCoordinator(qm, qm_path, qm_config, master,
                                    sampled_frame_handoff=sampling.spool_root is not None, label_handoff=handoff)
     if not debug:
         label_settings.check_task(master, qm, qm_config)

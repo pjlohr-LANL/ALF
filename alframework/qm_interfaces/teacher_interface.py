@@ -35,8 +35,9 @@ from importlib import metadata, util
 from pathlib import Path
 
 import numpy as np
-from alframework.qm_interfaces.hessian_labels import (hessian_form, label_settings, labels_from_hessian,
-                                                      probe_settings, source_settings, without_hessian)
+from alframework.qm_interfaces.hessian_labels import (clear_derivatives, hessian_form, label_settings,
+                                                      labels_from_hessian, native_method, probe_settings,
+                                                      source_settings, without_hessian)
 from alframework.tools.config import integer, load_module_from_string
 from alframework.tools.files import cached_sha256, resolve_path
 from alframework.tools.label_sources import LABEL_SOURCE
@@ -103,6 +104,12 @@ def teacher_label_settings(QM_config, master_config=None):
     return {"teacher": identity, "teacher_head": _head(settings), **probes}, {"teacher", "teacher_head"} | explicit
 
 
+def teacher_hessian_methods(QM_config, properties_list):
+    """A loader can advertise a native Hessian without loading its checkpoint on the coordinator."""
+    loader = load_module_from_string(teacher_settings(QM_config)['loader'])
+    return {'native'} if getattr(loader, 'supports_hessian', False) else set()
+
+
 def validate_teacher_config(QM_config, master_config=None):
     """Check a teacher configuration when ALF starts, so that a mistake doesn't fail every task.
 
@@ -123,6 +130,7 @@ def validate_teacher_config(QM_config, master_config=None):
     if properties is not None:
         _validate_properties(properties)
         probe_settings(QM_config, properties)
+        native_method(QM_config, properties, teacher_hessian_methods)
         if hessian_form(properties) and getattr(loader, "supports_hessian", None) is False:
             raise ValueError(f"Teacher loader {settings['loader']!r} cannot give analytic Hessians. Use "
                              "finite_difference_hessian_task with this teacher as inner_task.")
@@ -304,7 +312,7 @@ class AseTeacher:
         hessians = []
         for atoms in atoms_list:
             atoms = self._prepare(atoms)
-            hessians.append(np.asarray(self.calculator.get_hessian(atoms), dtype=float))
+            hessians.append(np.asarray(self.calculator.get_hessian(atoms)))
         return hessians
 
 
@@ -523,6 +531,7 @@ def _add_hessians(teacher, molecules, properties_list, QM_config, batch_error=No
         except (TypeError, ValueError) as exc:
             _fail(molecule, f"Teacher Hessian failed: {exc}")
             continue
+        clear_derivatives(molecule)
         molecule.store_results(labels)
 
 
@@ -566,6 +575,7 @@ def label_with_teacher(molecule_objects, QM_config, properties_list=None, gpus_p
     if properties_list is not None:
         _validate_properties(properties_list)
     form = hessian_form(properties_list)
+    method = native_method(QM_config, properties_list, teacher_hessian_methods)
     probes = probe_settings(QM_config, properties_list)
     # The loader builds its model to compute stress when the run stores it.
     settings["compute_stress"] = _stress_requested(settings, properties_list)
@@ -574,7 +584,8 @@ def label_with_teacher(molecule_objects, QM_config, properties_list=None, gpus_p
         source = teacher.label_source
         if form:
             units = {"hessian": "eV/Å²"} if form == "full" else {"hvp": "eV/Å²", "hvp_probes": "1"}
-            source = {**source, **source_settings(form, probes), "units": {**source["units"], **units}}
+            derivatives = source_settings(form, probes, method=method if 'hessian' in QM_config else None)
+            source = {**source, **derivatives, "units": {**source["units"], **units}}
         groups = {}
         for molecule in molecule_objects:
             molecule.update_metadata({LABEL_SOURCE: source})
@@ -590,13 +601,15 @@ def label_with_teacher(molecule_objects, QM_config, properties_list=None, gpus_p
     return molecule_objects
 
 
-@alf_task('QM', validate_config=validate_teacher_config, label_settings=teacher_label_settings)
+@alf_task('QM', validate_config=validate_teacher_config, label_settings=teacher_label_settings,
+          hessian_methods=teacher_hessian_methods)
 def teacher_task(molecule_object, QM_config, properties_list, gpus_per_node=None, master_directory=None):
     """Label one structure with the configured teacher. Also used by ``"mode": "sequential"`` batching."""
     return label_with_teacher([molecule_object], QM_config, properties_list, gpus_per_node, master_directory)[0]
 
 
-@alf_task('QM', validate_config=validate_teacher_config, label_settings=teacher_label_settings)
+@alf_task('QM', validate_config=validate_teacher_config, label_settings=teacher_label_settings,
+          hessian_methods=teacher_hessian_methods)
 def teacher_batch_task(molecule_objects, QM_config, properties_list, gpus_per_node=None, master_directory=None):
     """Label a batch with one forward pass of the configured teacher, for ``"mode": "native"`` batching."""
     return label_with_teacher(molecule_objects, QM_config, properties_list, gpus_per_node, master_directory)

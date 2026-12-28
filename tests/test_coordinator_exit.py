@@ -184,6 +184,23 @@ def test_check_config_never_starts_the_run(tmp_path, extra, error):
 
 @pytest.mark.integration
 @pytest.mark.slow
+def test_check_config_resolves_hessian_displacements_without_running_the_force_task(tmp_path):
+    settings = {"hessian": {"method": "auto", "finite_difference_step": 0.004},
+                "hessian_probes": {"count": 3}}
+    (tmp_path / "derivatives.json").write_text(json.dumps(settings))
+    extra = dict(QM_config_path="derivatives.json",
+                 properties_list={"energy": ["energy", "system", 1.0], "forces": ["forces", "atomic", 1.0],
+                                  "hvp": ["products", "atomic", 1.0], "hvp_probes": ["probes", "atomic", 1.0]})
+    process = start_coordinator(tmp_path, "trains", arguments=["--check_config"], trained_labels=False,
+                                master_extra=extra)
+    output = process.communicate(timeout=120)[0]
+    assert process.returncode == 0, output
+    assert "finite_difference" in output and "6 extra force calculations" in output and "0.004 Å" in output
+    assert not (tmp_path / "runinfo").exists() and not (tmp_path / "h5").exists()
+
+
+@pytest.mark.integration
+@pytest.mark.slow
 def test_check_config_warns_about_separate_methods_and_names_the_selected_target(tmp_path):
     extra = dict(properties_list={"energy": ["energy", "system", 1.0], "other": ["cc", "system", 1.0]},
                  label_references={"energy": "DFT", "cc": "CC"})

@@ -165,12 +165,16 @@ def check(master_config, settings, explicit=()):
         from alframework.qm_interfaces.hessian_labels import hessian_form
         if hessian_form(settings.get(PROPERTIES)):
             # A shard's array shape cannot tell us the displacement, random seed or wrapped method.
-            missing = sorted(set(unrecorded) & {PROPERTIES, LABELER, 'hessian_probes',
-                                               'finite_difference_step', 'finite_difference_inner_task'})
+            missing = set(unrecorded) & {PROPERTIES, LABELER, 'hessian_probes',
+                                         'finite_difference_step', 'finite_difference_inner_task'}
+            # Earlier records distinguish finite differences by the inner task and step. Other Hessian
+            # runs projected a native matrix. Neither record establishes the use of direct products.
+            if 'hessian_method' in unrecorded and settings['hessian_method'] == 'native_hvp':
+                missing.add('hessian_method')
             if missing:
-                raise ValueError(f'Hessian labels in {path.parent} lack the original settings {missing} in {path}. '
-                                 'Restore the label settings record from the original run inputs or start a '
-                                 'separate label directory.')
+                raise ValueError(f'Hessian labels in {path.parent} lack the original settings {sorted(missing)} '
+                                 f'in {path}. Restore the record from the original run inputs or start a separate '
+                                 'label directory.')
         defaults = sorted(key for key in unrecorded if key not in set(explicit))
         if defaults:
             raise ValueError(f'{path.parent} holds labels made before ALF recorded {", ".join(defaults)}, so they '
@@ -182,8 +186,21 @@ def task_settings(master_config, task, config):
     """``(settings, explicit)`` for a run: its labeler, the label schema of ``master_config``, and the label settings
     the labeler ``task`` declares for ``config``, which may give the labeler :data:`MIXED`."""
     from alframework.tools.capabilities import task_label_settings
+    from alframework.qm_interfaces.hessian_labels import hessian_form, native_method, probe_settings
     settings, explicit = task_label_settings(task, config, master_config)
     run = {LABELER: labeler_name(task), **schema_settings(master_config)}
+    if hessian_form(run.get(PROPERTIES)):
+        probes = probe_settings(config, run[PROPERTIES])
+        if probes is not None:
+            run['hessian_probes'] = probes
+        if 'finite_difference_step' in settings:
+            run['hessian_method'] = 'finite_difference'
+        else:
+            method = (config or {}).get('hessian', {}).get('method', 'native')
+            if method == 'auto':  # Direct calls outside preflight can still have an unresolved policy.
+                methods = getattr(getattr(task, 'func', task), 'hessian_methods', None)
+                method = native_method(config, run[PROPERTIES], methods)
+            run['hessian_method'] = method
     return {**run, **settings}, set(explicit) | set(run)
 
 
