@@ -274,6 +274,9 @@ Improvements
 - ``--check_config`` now catches missing arguments and misplaced options for
   built-in batched loaders before ALF submits sampling tasks. For local
   novelty, put the wrapped loader's options in ``base_options``.
+- Use ``adaptive_builder_task`` to favor starting structures that yield more
+  frames for QM. Define weighted alternatives or combinations of settings.
+  ALF records the choices on each structure and restores counts on restart.
 - Build coordination complexes with ``metal_complex_builder_task``. It draws
   from weighted Architector inputs and carries each selected conformer's
   charge and multiplicity to labeling. Set ``architector_python`` to run

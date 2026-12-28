@@ -36,18 +36,7 @@ def load_config_file(path, master_directory=None, *, working_directory=None):
         config["master_directory"] = master_directory
 
     if isinstance(config, dict):
-        dir_dict = {}
-        for entry in config:
-            if not isinstance(config[entry], str) or not config[entry]:
-                continue  # Such as "h5_test_dir": null, an optional directory left unset.
-            if (entry[-3:].lower() == 'dir') and config[entry][0] != '/':
-                config[entry] = master_directory + config[entry]
-            elif entry[-4:].lower() == 'path':
-                if config[entry][0] != '/':
-                    config[entry] = master_directory + config[entry]
-                # For every 'path' entry, make a corresponding 'dir' entry that holds files in the path
-                dir_dict[entry[:-4]+'dir'] = '/'.join(config[entry].split('/')[:-1]) + '/'
-        config.update(dir_dict)
+        resolve_directory_keys(config, master_directory)
         topology = config.get('topology_check')
         if isinstance(topology, dict) and topology.get('enabled'):
             root = Path(master_directory or Path(path).resolve().parent)
@@ -60,6 +49,27 @@ def load_config_file(path, master_directory=None, *, working_directory=None):
                     for identity, reference in topology['references'].items()
                 }
 
+    return config
+
+
+def resolve_directory_keys(config, master_directory):
+    """Resolve a configuration's ``*dir`` and ``*path`` keys in place, as every loaded configuration file's are.
+
+    A relative value gets ``master_directory`` prepended, and each ``*path`` key adds a ``*dir`` key naming the
+    directory that holds it. Returns ``config``.
+    """
+    dir_dict = {}
+    for entry in config:
+        if not isinstance(config[entry], str) or not config[entry]:
+            continue  # Such as "h5_test_dir": null, an optional directory left unset.
+        if (entry[-3:].lower() == 'dir') and config[entry][0] != '/':
+            config[entry] = master_directory + config[entry]
+        elif entry[-4:].lower() == 'path':
+            if config[entry][0] != '/':
+                config[entry] = master_directory + config[entry]
+            # For every 'path' entry, make a corresponding 'dir' entry that holds files in the path
+            dir_dict[entry[:-4]+'dir'] = '/'.join(config[entry].split('/')[:-1]) + '/'
+    config.update(dir_dict)
     return config
 
 

@@ -29,6 +29,11 @@ didn't converge, and ``lifetime_failed_sampler_structures`` for trajectories tha
 ``lifetime_failed_ML_tasks`` counts trainings that gave no model, because the task or one of its
 ensemble members failed. ALF prints which, and sampling continues with the older model.
 
+With :ref:`builders-adaptive`, ``builder_arm_probabilities`` holds how likely each arm is to be built
+next. Its ``builder_arm_counts`` entry gives frames selected for QM and trials, discounted at each
+model change according to ``adaptation.memory``. With factors, both fields hold ``{factor: {level: ...}}``.
+When a choice yields few labels, check the trajectory summary for rejections and failures.
+
 Beside the status file, ``alf_versions.jsonl`` gets one line each time the coordinator starts the run: the
 time, ALF's version and, from a git checkout, its commit and whether tracked files had uncommitted
 changes. A run restarted on newer code lists every version it used, and the run report includes them.

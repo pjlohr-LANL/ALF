@@ -54,6 +54,7 @@ from alframework.tools.retraining import (
 )
 from alframework.tools.scaling import SCALING
 from alframework.tools.training_results import collect_trainings, failed_members, newest_training_has_no_model
+from alframework.tools.builder_arms import BuilderArms
 from alframework.tools.builder_outputs import builder_outputs, builder_width
 from alframework.tools.builder_preview import preview_builder
 from alframework.tools.sampled_frames import SampledFrame
@@ -172,6 +173,7 @@ if restarting:
     for change in reconcile_status(status, master_config, held):
         print('Restart: ' + change)
 
+builder_arms = BuilderArms.for_run(builder_task, builder_config, status, master_config)
 trajectories = TrajectoryCounts(status, held)
 if sampling.pool is not None:
     QM_task_queue.trajectory_counts = trajectories
@@ -241,6 +243,8 @@ def save_finished_work():
     before, model = held.successful(), status['current_model_id']
     hold_finished_labels(drain=True, drain_seconds=SAVE_SECONDS)
     collect_trainings(ML_task_queue, status)
+    if builder_arms is not None:
+        builder_arms.update(status, builder_config)
     status_file.write(master_config['status_path'], status)
     saved, left = held.successful() - before, QM_task_queue.get_completed_number()
     trained = ' and model {:04d}'.format(status['current_model_id']) if status['current_model_id'] != model else ''
@@ -583,6 +587,8 @@ while True:
             master_config = reloaded.master
             poll_interval = poll_interval_new
             retraining = retraining_new
+            if builder_arms is not None and reloaded.builder != builder_config:
+                builder_arms.update(status, reloaded.builder)
             builder_config = reloaded.builder
             sampler_config = sampling.apply_window(reloaded.sampler, status.get('lifetime_stored_labels', 0))
             QM_config = reloaded.QM
@@ -639,6 +645,8 @@ while True:
                 assert isinstance(structure, (MoleculesObject, SampledFrame)), 'invalid sampled frame'
             # Without cohort selection this is every result whose atoms is set, as before.
             frames = sampling.harvest(sampler_results)
+            if builder_arms is not None:
+                builder_arms.observe(sampler_results, frames, sampling.status())
             # Structures whose sampling ended without a frame to label, for retraining that counts them.
             status[SAMPLED_WITHOUT_LABEL] = status.get(SAMPLED_WITHOUT_LABEL, 0) + sampling.take_without_label(lost)
             if sampling.pool is not None and trajectories.register(frames):
@@ -701,6 +709,9 @@ while True:
         sampler_task_queue.print_status()
         if sampling.status() is not None:
             print("cohorts: " + json.dumps(sampling.status()))
+        if builder_arms is not None:
+            builder_arms.update(status, builder_config)
+            print("builder arms: " + builder_arms.describe())
         print("QM status:")
         QM_task_queue.print_status()
         print("ML status:")
