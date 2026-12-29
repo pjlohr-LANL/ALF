@@ -392,6 +392,11 @@ Batched Sampling
   driving the trajectory. The half-squared gap uses eV²/Å² for both scores.
   All targets share orthogonal probes by default. Set
   ``"hessian_probe_method": "gaussian"`` for independent Gaussian draws.
+- **Reserve QM labels by predicted gap.** In excited-state ``cohort_top_k``
+  sampling, set ``selection.selector`` to ``"gap_stratified"`` and choose one
+  ``gap_uncertainty.pair``. Set ``gap_edges_eV`` and ``gap_quotas`` in ``selection``.
+  ALF fills unused places from the highest-ranked remaining eligible frames.
+  With ``gap_uncertainty``, ALF checks the built-in loader and available states at startup.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it

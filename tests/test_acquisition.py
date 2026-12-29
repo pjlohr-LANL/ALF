@@ -465,6 +465,57 @@ def test_invalid_gap_cutoffs_are_rejected(cutoff):
         acquisition_settings(config)
 
 
+def _gap_cohort(**overrides):
+    selection = dict(mode="cohort_top_k", selector="gap_stratified", cohort_size=10, k=4,
+                     gap_edges_eV=[0.1, 0.5], gap_quotas=[2, 1, 1])
+    selection.update(overrides)
+    # The gap groups frames independently of the trigger and score. No gap_std_cut is needed.
+    return dict(model_mode="excited_state", gap_uncertainty={"pair": [1, 2]}, Fscut=0.2,
+                acquisition=dict(strategy="largest", eligibility=["force_rms"], selection=selection))
+
+
+@pytest.mark.parametrize("edges", [None, [], 0.1, [0, 1], [0.5, 0.1], [0.1, 0.1], [0.1, np.inf], [np.nan, 1]])
+def test_gap_stratified_edges_must_be_positive_and_increasing(edges):
+    with pytest.raises(ValueError, match=r"selection\.gap_edges_eV"):
+        acquisition_settings(_gap_cohort(gap_edges_eV=edges))
+
+
+@pytest.mark.parametrize("quotas", [None, 4, [2, 2], [1, 1, 1], [2, -1, 3], [1, True, 2], [1, 2.5, 0.5]])
+def test_gap_stratified_quotas_must_allocate_k_over_all_intervals(quotas):
+    with pytest.raises(ValueError, match=r"selection\.gap_quotas"):
+        acquisition_settings(_gap_cohort(gap_quotas=quotas))
+
+
+def test_gap_stratification_needs_one_pair_and_its_own_selector():
+    with pytest.raises(ValueError, match="excited_state"):
+        acquisition_settings(dict(_gap_cohort(), model_mode="ground_state"))
+    config = _gap_cohort()
+    del config["gap_uncertainty"]
+    with pytest.raises(ValueError, match="gap_uncertainty"):
+        acquisition_settings(config)
+    with pytest.raises(ValueError, match="gap_uncertainty"):
+        acquisition_settings(dict(config, gap_uncertainty={"pairs": "adjacent"}))
+    with pytest.raises(ValueError, match="gap_stratified"):
+        acquisition_settings(_gap_cohort(selector="top_k"))
+
+
+def test_gap_stratified_selection_fills_unused_slots_by_global_score():
+    selection = acquisition_settings(_gap_cohort(gap_quotas=[2, 0, 2]))["selection"]
+    # No small gaps. Both wide-gap frames are reserved, then the best two remaining scores win.
+    frames = [dict(trajectory_id="t", step=i, ranking_score=score, signals={"dE12_mean": gap})
+              for i, (gap, score) in enumerate([(0.2, 8), (0.6, 2), (0.7, 1), (0.3, 9), (0.4, 8)])]
+    assert [f["step"] for f in select_candidates(frames[::-1], selection)] == [3, 0, 1, 2]
+    assert [f["step"] for f in select_candidates(frames[:2], selection)] == [0, 1]
+    assert select_candidates([], selection) == []
+
+
+@pytest.mark.parametrize("signals", [{"gap_std": 0.1}, {"dE12_mean": np.nan}, {"dE12_mean": -np.inf}])
+def test_gap_stratified_selection_requires_the_finite_predicted_gap_even_in_a_short_cohort(signals):
+    selection = acquisition_settings(_gap_cohort())["selection"]
+    with pytest.raises(ValueError, match="dE12_mean"):
+        select_candidates([dict(trajectory_id="t", step=1, ranking_score=2.0, signals=signals)], selection)
+
+
 # --- Adaptive NTK -----------------------------------------------------------------------------------
 # Selection from fitted tangent rows, independent of the model, workers and reference labels.
 

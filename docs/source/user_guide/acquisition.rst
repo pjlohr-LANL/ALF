@@ -313,12 +313,13 @@ to the most uncertain frames rather than to whichever frames triggered first:
      - Required. Number of frames to label from each cohort.
    * - ``selection.max_candidates_per_trajectory``
      - The most frames one trajectory can keep in the pool. Required for
-       ``fps`` and ``adaptive_ntk``. With ``top_k``, a trajectory keeps at most
-       ``k`` frames and the cap can reduce that limit.
+       ``fps`` and ``adaptive_ntk``. With ``top_k`` or ``gap_stratified``, a trajectory
+       keeps at most ``k`` frames and the cap can reduce that limit.
    * - ``selection.selector``
-     - Optional. ``"top_k"`` (default) uses fixed scores. ``"fps"`` uses geometry
-       to diversify the batch. ``"adaptive_ntk"`` updates the remaining NTK
-       scores after each choice.
+     - Optional. ``"top_k"`` (default) uses fixed scores. ``"gap_stratified"``
+       reserves places by :ref:`predicted energy gap <gap-stratified-acquisition>`.
+       ``"fps"`` uses geometry to diversify the batch. ``"adaptive_ntk"`` updates
+       the remaining NTK scores after each choice.
    * - ``selection.ntk_score``
      - Optional, for ``adaptive_ntk``. ``"energy"`` (default), ``"forces"``,
        or ``"information_gain"``; see :ref:`adaptive-ntk-selection`.
@@ -347,6 +348,64 @@ How cohorts run:
 * **Grouping:** selection depends only on the frames themselves, not on how
   trajectories were grouped into tasks. Sampler ``batch_size`` and ``cohort_size``
   are independent.
+
+
+.. _gap-stratified-acquisition:
+
+Gap-Stratified Acquisition
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``"selector": "gap_stratified"`` to reserve part of each cohort's QM budget
+for small gaps while still sampling larger gaps. Set ``model_mode`` to
+``"excited_state"`` and choose one fixed ``gap_uncertainty.pair``. Both states
+must be available from the :doc:`excited-state loader <excited_states>`.
+ALF checks built-in loaders and their ``properties_list`` before sampling,
+even when the ranking uses only forces.
+
+For example, these settings rank frames by S1 force uncertainty above 0.3 eV/Å
+and reserve places by the predicted S1–S2 gap.
+
+.. code-block:: json
+
+   {
+     "model_mode": "excited_state",
+     "state_selection": {"mode": "fixed", "state": 1},
+     "gap_uncertainty": {"pair": [1, 2]},
+     "Fscut": 0.3,
+     "acquisition": {
+       "eligibility": ["force_rms"],
+       "strategy": "largest",
+       "selection": {
+         "mode": "cohort_top_k",
+         "selector": "gap_stratified",
+         "cohort_size": 50,
+         "k": 4,
+         "gap_edges_eV": [0.1, 0.5],
+         "gap_quotas": [2, 1, 1]
+       }
+     }
+   }
+
+ALF averages the ensemble members' predicted gaps and takes the absolute
+value of that mean. Here it reserves two places below 0.1 eV, one from
+0.1 eV up to but excluding 0.5 eV, and one at or above 0.5 eV.
+``gap_edges_eV`` needs at least one edge. Edges must be finite, positive and
+strictly increasing. Each edge belongs to the higher bin. Give one nonnegative
+integer in ``gap_quotas`` per bin, with a total of ``k``. Frame metadata records the
+zero-based ``gap_bin``, ``gap_pair`` and the signed mean (``dE12_mean`` here).
+
+Only eligible frames compete. ALF takes the highest scores in each bin up to
+its quota, then fills any vacancies from the highest remaining scores across
+all bins, including bins with zero quota. It returns the frames in descending
+score order, breaking ties by trajectory ID and then step. You can also rank
+by gap uncertainty or :ref:`curvature disagreement <excited-ensemble-curvature>`
+without changing the bins.
+
+With ``"trajectory_policy": "continue"``, each trajectory uses the same rule
+to keep up to ``k`` candidates for the cohort. With a smaller
+``max_candidates_per_trajectory``, reserved frames take priority over those
+filling vacancies. If the reserved frames alone exceed the cap, only the
+highest-ranked of them survive, which can reduce bin coverage.
 
 
 Diverse Selection

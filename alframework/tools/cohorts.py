@@ -26,7 +26,7 @@ import numpy as np
 from ase import Atoms
 from ase.constraints import FixAtoms, dict2constraint
 
-from alframework.samplers.acquisition import select_candidates
+from alframework.samplers.acquisition import gap_bin, select_candidates
 from alframework.tools.molecules import MoleculesObject
 
 TERMINAL_OUTCOMES = ("eligible", "completed", "rejected", "failed")
@@ -183,6 +183,9 @@ class CohortPool:
                                "ranking_score": candidate["ranking_score"], "cohort_rank": rank,
                                "cohort_candidates": len(cohort.candidates), **candidate["signals"],
                                **candidate["flags"]})
+        if self.selection.get("selector") == "gap_stratified":
+            frame.update_metadata({"gap_pair": list(self.selection["gap_pair"]),
+                                   "gap_bin": gap_bin(candidate, self.selection)})
         if "adaptive_ntk" in candidate:
             frame.update_metadata({"adaptive_ntk": candidate["adaptive_ntk"],
                                    "cohort_candidates_pruned": cohort.candidates_pruned})

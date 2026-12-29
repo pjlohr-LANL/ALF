@@ -61,18 +61,20 @@ trajectories were grouped into tasks or the order in which tasks finished.
 """
 
 import hashlib
+from bisect import bisect_right
 
 import numpy as np
 
 from alframework.ml_interfaces.ensemble_curvature import is_curvature_signal
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.tools.config import finite_float, integer
+from alframework.tools.excited_state_schema import gap_key_for_pair
 
 STRATEGIES = ("uncertainty", "summed", "largest", "random")
 TRAJECTORY_POLICIES = ("stop", "continue")
 SELECTION_MODES = ("first_trigger", "final_frame", "cohort_top_k")
 DISTCUT_FRAMES = ("reject", "label")
-COHORT_SELECTORS = ("top_k", "fps", "adaptive_ntk")
+COHORT_SELECTORS = ("top_k", "fps", "adaptive_ntk", "gap_stratified")
 
 # name: (signal key from ensemble statistics, cutoff key in sampler_config, cutoff multiplier)
 SCORE_TERMS = {
@@ -246,10 +248,37 @@ def _summed_weights(block, known=tuple(SCORE_TERMS)):
     return weights
 
 
-def _selection(block):
+def _gap_settings(raw, sampler_config, k):
+    """Use one fixed pair for the entire cohort, independently of the term used for ranking."""
+    from alframework.tools.sampler_coordinator import state_settings
+
+    states = state_settings(sampler_config)
+    if not states or not isinstance(states["gap_pair"], (list, tuple)):
+        raise ValueError("acquisition.selection.selector 'gap_stratified' requires model_mode 'excited_state' "
+                         "and one gap_uncertainty.pair, for example [1, 2].")
+    pair = list(states["gap_pair"])
+    edges = raw.get("gap_edges_eV")
+    if not isinstance(edges, (list, tuple)) or not edges:
+        raise ValueError(f"acquisition.selection.gap_edges_eV must be a nonempty list of positive gap boundaries "
+                         f"in eV, received {edges!r}.")
+    edges = [finite_float(edge, "acquisition.selection.gap_edges_eV", positive=True, unit="in eV")
+             for edge in edges]
+    if any(a >= b for a, b in zip(edges, edges[1:])):
+        raise ValueError(f"acquisition.selection.gap_edges_eV must be strictly increasing, received {edges!r}.")
+    quotas = raw.get("gap_quotas")
+    if not isinstance(quotas, (list, tuple)) or len(quotas) != len(edges) + 1:
+        raise ValueError(f"acquisition.selection.gap_quotas must contain {len(edges) + 1} counts, one per "
+                         f"gap interval, received {quotas!r}.")
+    quotas = [integer(q, "acquisition.selection.gap_quotas", minimum=0) for q in quotas]
+    if sum(quotas) != k:
+        raise ValueError(f"acquisition.selection.gap_quotas {quotas!r} must sum to selection.k ({k}).")
+    return {"gap_pair": pair, "gap_edges_eV": edges, "gap_quotas": quotas}
+
+
+def _selection(block, sampler_config):
     raw = dict(block.get("selection") or {})
     unknown = set(raw) - {"mode", "cohort_size", "k", "max_candidates_per_trajectory", "group_by_selected_state",
-                          "selector", "ntk_score"}
+                          "selector", "ntk_score", "gap_edges_eV", "gap_quotas"}
     if unknown:
         raise ValueError(f"Unknown acquisition.selection settings: {sorted(unknown)}.")
     mode = raw.get("mode", "first_trigger")
@@ -276,8 +305,12 @@ def _selection(block):
     selector = raw.get("selector", "top_k")
     if selector not in COHORT_SELECTORS:
         raise ValueError(f"acquisition.selection.selector must be one of {COHORT_SELECTORS}; received {selector!r}.")
+    if selector == "gap_stratified":
+        selection.update(_gap_settings(raw, sampler_config, selection["k"]))
+    elif "gap_edges_eV" in raw or "gap_quotas" in raw:
+        raise ValueError("acquisition.selection.gap_edges_eV and gap_quotas require selector 'gap_stratified'.")
     if selector != "top_k":
-        if cap is None:
+        if cap is None and selector in ("fps", "adaptive_ntk"):
             raise ValueError(f"acquisition.selection.selector '{selector}' requires "
                              "max_candidates_per_trajectory, which sets how many frames workers keep for it.")
         selection["selector"] = selector
@@ -370,7 +403,7 @@ def acquisition_settings(sampler_config):
     for cutoff in sorted({SCORE_TERMS[term][1] for term in used_terms(settings) if term in SCORE_TERMS}):
         if cutoff not in sampler_config:
             raise ValueError(f"Sampler configuration requires {cutoff}.")
-    settings["selection"] = _selection(block)
+    settings["selection"] = _selection(block, sampler_config)
     if settings['selection'].get('group_by_selected_state') and sampler_config.get('model_mode') != 'excited_state':
         raise ValueError('State-grouped cohorts require model_mode excited_state')
     if policy == "continue" and settings["selection"]["mode"] != "cohort_top_k":
@@ -484,6 +517,36 @@ def top_k(candidates, k):
     return sorted(candidates, key=ranking_key)[:int(k)]
 
 
+def gap_bin(candidate, selection):
+    """Bin the absolute mean predicted gap in eV. A boundary belongs to the interval above it."""
+    key = gap_key_for_pair(*selection["gap_pair"]) + "_mean"
+    value = candidate.get("signals", {}).get(key)
+    gap = finite_float(value, f"Gap-stratified acquisition signal {key}", unit="in eV")
+    return bisect_right(selection["gap_edges_eV"], abs(gap))
+
+
+def gap_stratified_select(candidates, selection, *, limit=None):
+    """Reserve the best frames in each gap interval, then fill unused slots by score across intervals.
+
+    This also works on a worker's growing trajectory. A frame outside a full local quota stays outside
+    the corresponding cohort quota. Adding candidates can only decrease the number of unfilled slots,
+    so a frame that also missed local backfill cannot be selected later.
+    """
+    k = selection["k"] if limit is None else limit
+    remaining = list(selection["gap_quotas"])
+    reserved, overflow = [], []
+    for candidate in sorted(candidates, key=ranking_key):
+        index = gap_bin(candidate, selection)
+        if remaining[index]:
+            remaining[index] -= 1
+            reserved.append(candidate)
+        elif len(overflow) < k:
+            overflow.append(candidate)
+    if len(reserved) >= k:
+        return reserved[:k]
+    return sorted(reserved + overflow[:k - len(reserved)], key=ranking_key)
+
+
 def fps_select(candidates, k):
     """Return up to ``k`` geometrically diverse candidates, by farthest-point sampling.
 
@@ -508,6 +571,8 @@ def fps_select(candidates, k):
 def select_candidates(candidates, selection):
     """Return the frames a finished cohort sends to QM, in rank order."""
     selector = selection.get("selector", "top_k")
+    if selector == "gap_stratified":
+        return gap_stratified_select(candidates, selection)
     if selector == "fps":
         return fps_select(candidates, selection["k"])
     if selector == "adaptive_ntk":
@@ -519,8 +584,8 @@ def select_candidates(candidates, selection):
 def worker_retention_limit(selection):
     """Return how many frames one trajectory must keep for this selection.
 
-    Top-K can never select a frame outside a trajectory's own best ``k``. FPS and adaptive
-    NTK can, so they keep what the explicit per-trajectory cap allows.
+    Top-K and gap-stratified selection can each retain their own best ``k``. FPS and adaptive
+    NTK can change the ranking as the pool grows, so they use the explicit per-trajectory cap.
     """
     cap = selection.get("max_candidates_per_trajectory")
     if selection.get("selector", "top_k") in ("fps", "adaptive_ntk"):

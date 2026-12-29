@@ -482,6 +482,11 @@ Limits:
 * Each sampler task holds one state, so ALF batches trajectories by state.
 * Structures must be nonperiodic.
 
+To reserve QM labels by predicted energy gap, use
+:ref:`gap-stratified-acquisition` with a single ``gap_uncertainty.pair``.
+The ML ``split`` setting independently partitions already labeled frames into
+training, validation and test sets.
+
 Cohorts can also be kept separate for each state, with
 ``selection.group_by_selected_state``; see :doc:`acquisition`. To end trajectories that
 break a bond or develop unphysical forces on any state, see

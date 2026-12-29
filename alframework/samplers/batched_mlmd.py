@@ -50,6 +50,7 @@ from ase import units
 from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_PROBE_OPTIONS, curvature_signals, is_curvature_signal
 from alframework.ml_interfaces.ensemble_inference import atomic_uncertainty_batch, ensemble_statistics, SelectedStateEvaluator
 from alframework.samplers.acquisition import (acquisition_settings, assess_frame, custom_terms, frame_id,
+                                              gap_stratified_select,
                                               require_members, resolve_force_atom_indices,
                                               selected_force_diagnostics, top_k, worker_retention_limit)
 from alframework.samplers.adaptive_ntk import HESSIAN_SCORES
@@ -59,6 +60,7 @@ from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _P
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.samplers.engines.factory import BUILT_IN_ENGINES, engine_class as named_engine_class, make_engine
 from alframework.samplers.mlmd_sampling import NONPERIODIC_DENSITY, langevin_friction, validate_ase_curvature
+from alframework.tools.excited_state_schema import derive_state_property_table
 from alframework.tools.gap_seeking import adjacent_pairs, gap_seeking_settings, select_trigger
 from alframework.tools.geometry import minimum_distance
 from alframework.tools.molecules import MoleculesObject
@@ -342,9 +344,8 @@ def run_mlmd_trajectories(molecule_objects, engine, schedules, sampler_config, s
                             payload = prediction.get(PAYLOAD, [None])[0]
                             ntk_rows(payload)
                             candidate[PAYLOAD] = copy.deepcopy(payload)
-                        entry['candidates'].append(candidate)
-                        before = len(entry['candidates'])
-                        entry['candidates'] = _prune(entry['candidates'], settings['selection'])
+                        before = len(entry['candidates']) + 1
+                        entry['candidates'] = _prune([*entry['candidates'], candidate], settings['selection'])
                         entry['candidates_pruned'] += before - len(entry['candidates'])
                         if keep_running:
                             # Keep sampling; the cohort selects among this trajectory's frames later.
@@ -536,6 +537,8 @@ def _constraint_record(constraint, trajectory_id):
 def _prune(candidates, selection):
     """Keep a trajectory's best frames within the selector's retention limit."""
     limit = worker_retention_limit(selection)
+    if selection.get('selector') == 'gap_stratified':
+        return gap_stratified_select(candidates, selection, limit=limit)
     if selection.get('selector') == 'adaptive_ntk':
         from alframework.samplers.adaptive_ntk import initial_score
         score = selection.get('ntk_score', 'energy')
@@ -859,11 +862,12 @@ _LOADER_MODULES = (
 # These loaders import PyTorch at module scope. Check only the required arguments and
 # misplaced options we can diagnose on a coordinator without PyTorch.
 _LOCAL_NOVELTY = 'alframework.samplers.local_novelty.load_local_novelty_batched'
+_EXCITED_NTK = 'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk'
 _WORKER_NTK_LOADERS = ('alframework.ml_interfaces.ntk.mace.load_mace_ntk',
                        'alframework.ml_interfaces.ntk.uma.load_uma_ntk')
 _WORKER_LOADER_REQUIRED = {
     _LOCAL_NOVELTY: ('base_loader', 'reference_path'),
-    'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk': ('properties_list',),
+    _EXCITED_NTK: ('properties_list',),
     **dict.fromkeys(_WORKER_NTK_LOADERS, ()),
 }
 
@@ -898,7 +902,7 @@ def _validate_loader_options(path, options):
         raise ValueError(f"{path} receives model_directory from the worker. Remove it from the loader options.")
     for key in ('hessian_probes', 'pick_hessian_probes'):
         if key in options:
-            if path in (_LOCAL_NOVELTY, 'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk'):
+            if path in (_LOCAL_NOVELTY, _EXCITED_NTK):
                 nested = 'base_options' if path == _LOCAL_NOVELTY else 'scores'
                 raise ValueError(f"{path} cannot take batched_calculator_options.{key}={options[key]!r}. "
                                  f"Check the options supported under {nested} or remove this setting.")
@@ -946,6 +950,33 @@ def _batched_calculator_options(config):
     return options
 
 
+def _validate_gap_loader(config, loader, options):
+    """Check the state schema of built-in evaluators before a worker loads the ensemble."""
+    if loader is None:
+        loader = config.get('ase_calculator')
+        if not isinstance(loader, str) or not loader.startswith('alframework.ml_interfaces.'):
+            return  # An engine or an external calculator can supply its own state predictions.
+        multi_state = False
+    elif _external_loader(loader):
+        return
+    elif loader in _WORKER_LOADER_REQUIRED:
+        multi_state = loader == _EXCITED_NTK
+    else:
+        multi_state = supports(load_module_from_string(loader), 'evaluate_states')
+    if not multi_state:
+        raise ValueError(f"model_mode 'excited_state' with gap_uncertainty requires multiple states, but {loader!r} "
+                         "cannot supply them. Choose an excited-state batched_calculator.")
+
+    pair = state_settings(config)['gap_pair']
+    states = derive_state_property_table(options['properties_list'], require_forces=True)
+    if len(states) < 2:
+        raise ValueError("gap_uncertainty requires at least two states in batched_calculator_options.properties_list. "
+                         "Only one was supplied.")
+    if isinstance(pair, (list, tuple)) and pair[1] >= len(states):
+        raise ValueError(f"gap_uncertainty.pair {pair!r} is outside batched_calculator_options.properties_list. "
+                         f"Choose two states from 0 to {len(states) - 1}.")
+
+
 def _validate_batched_calculator(config, master_config):
     from alframework.tools.molecular_topology import check_topology_settings
     from alframework.tools.surface_screen import anomaly_check_settings
@@ -955,6 +986,8 @@ def _validate_batched_calculator(config, master_config):
     anomaly_check_settings(config)
     loader, options = config.get('batched_calculator'), _batched_calculator_options(config)
     _validate_loader_options(loader, options)
+    if 'gap_uncertainty' in config:
+        _validate_gap_loader(config, loader, options)
     if loader is None:
         validate_ase_curvature(config)
         return
