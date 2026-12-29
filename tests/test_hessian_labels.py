@@ -417,21 +417,30 @@ def test_finite_differences_along_probes_give_exact_products():
     np.testing.assert_allclose(results["forces"], 0.0, atol=1e-12)
 
 
-@pytest.mark.parametrize("problem", ["ID", "geometry"])
+@pytest.mark.parametrize("problem", ["ID", "geometry", "mult", "charge"])
 def test_finite_differences_reject_displacements_with_the_wrong_identity(monkeypatch, problem):
     def invalid_batch(molecule_objects, QM_config, properties_list):
         labeled = quadratic_labeler.batch_task(molecule_objects, QM_config, properties_list)
         if problem == "ID":
             labeled[0] = labeled[1]
-        else:
+        elif problem == "geometry":
             labeled[0].get_atoms().positions[0, 0] += 0.01
+        elif problem == "mult":
+            labeled[0].update_metadata({"mult": 3})
+        else:
+            labeled[0].get_atoms().info["charge"] = 2
         return labeled
 
     monkeypatch.setattr(quadratic_labeler, "invalid_batch", invalid_batch, raising=False)
     frame = MoleculesObject(WATER.copy(), "mol-test")
+    frame.update_metadata({"mult": 1})
+    frame.get_atoms().info["charge"] = 0
     result = label_with_finite_differences(frame, fd_config("invalid_batch"), FULL)
     assert not result.check_convergence()
     assert problem in result.get_metadata()["qm_error"]
+    if problem in ("charge", "mult"):
+        assert result.get_metadata()["qm_failed_stage"] == "atom-2-z-"
+        assert "hessian" not in result.get_results()
 
 
 def test_finite_differences_refuse_complex_forces_before_taking_differences(monkeypatch):
@@ -523,7 +532,9 @@ def test_finite_differences_refuse_a_converged_calculation_on_another_electronic
 
 @pytest.mark.parametrize("jumped, named", [("probe-1+", "probe-1+"), ("probe-2-", "probe-2-"), ("center", "probe-")])
 @pytest.mark.parametrize("units", [1., 27.211386])
-def test_finite_differences_refuse_an_energy_jump_too_small_to_see_in_the_forces(monkeypatch, jumped, named, units):
+@pytest.mark.parametrize("baseline", [0., -300000.])
+def test_finite_differences_refuse_an_energy_jump_too_small_to_see_in_the_forces(monkeypatch, jumped, named, units,
+                                                                                baseline):
     # The other state lies 0.05 eV away and its forces differ by 0.01 eV/Å. The labeler may work in other units.
     def label(molecule_object, QM_config, properties_list):
         label = quadratic_labeler.single_task(molecule_object, QM_config, properties_list)
@@ -531,7 +542,7 @@ def test_finite_differences_refuse_an_energy_jump_too_small_to_see_in_the_forces
         if label.get_moleculeid() == ("mol-test" if jumped == "center" else f"mol-test__{jumped}"):
             results["energy"] += offset
             results["forces"][1, 0] += offset / 5
-        results.update(energy=results["energy"] / units, forces=results["forces"] / units)
+        results.update(energy=(results["energy"] + baseline) / units, forces=results["forces"] / units)
         return label
 
     monkeypatch.setattr(quadratic_labeler, "jump", label, raising=False)
@@ -546,11 +557,26 @@ def test_finite_differences_refuse_an_energy_jump_too_small_to_see_in_the_forces
     assert not result.check_convergence()
     error = result.get_metadata()["qm_error"]
     assert f"energy at {named}" in error and "electronic state" in error
+    assert "negative gradient" in error
+
+
+@pytest.mark.science
+def test_the_energy_jump_limit_uses_ten_percent_of_the_harmonic_displacement_energy():
+    from alframework.qm_interfaces.finite_difference_hessian import check_energy_changes
+
+    # At equilibrium a spring of 100 eV/Å² stores 0.5 eV at either end of a 0.1 Å displacement.
+    d = np.array([[0.1, 0., 0.]])
+    moves = [("center", None), ("x+", d), ("x-", -d)]
+    forces = {"center": np.zeros_like(d), "x+": -100 * d, "x-": 100 * d}
+    energies = {"center": 0., "x+": 0.549, "x-": 0.5}
+    check_energy_changes(energies, forces, moves)
+    with pytest.raises(ValueError, match="energy at x-"):
+        check_energy_changes({**energies, "x-": 0.551}, forces, moves)
 
 
 @pytest.mark.parametrize("stored", ["free_energy", "energy"])
 def test_finite_differences_compare_forces_with_the_free_energy_of_smeared_occupations(monkeypatch, stored):
-    # The forces are the gradient of the free energy. The energy extrapolated to zero smearing changes differently.
+    # Forces are the negative gradient of the free energy. Extrapolation to zero smearing changes the energy.
     def label(molecule_object, QM_config, properties_list):
         label = quadratic_labeler.single_task(molecule_object, QM_config, GROUND)
         results = label.get_results()
@@ -564,13 +590,18 @@ def test_finite_differences_compare_forces_with_the_free_energy_of_smeared_occup
     assert result.check_convergence(), result.get_metadata()
 
 
-def test_finite_differences_need_no_energy_and_allow_for_single_precision_totals(monkeypatch):
+@pytest.mark.parametrize("precision", [None, "float32", "float64", "numpy64"])
+def test_finite_differences_need_no_energy_and_allow_for_single_precision_totals(monkeypatch, precision):
     def label(molecule_object, QM_config, properties_list):
         label = quadratic_labeler.single_task(molecule_object, QM_config, GROUND)
         results = label.get_results()
         if "energy" in properties_list:
             # Heavy elements: single precision resolves this total to 1/32 eV, and it lies halfway between two values.
             results["energy"] = float(np.float32(results["energy"] - 281206 - 1 / 64))
+            if precision == "numpy64":
+                results["energy"] = np.float64(results["energy"])
+            elif precision:
+                label.get_metadata()["label_source"]["dtype"] = precision
         else:
             del results["energy"]
         return label
@@ -579,7 +610,11 @@ def test_finite_differences_need_no_energy_and_allow_for_single_precision_totals
     for properties in (FULL, {key: FULL[key] for key in ("forces", "hessian")}):
         frame = MoleculesObject(WATER.copy(), "mol-test")
         result = label_with_finite_differences(frame, fd_config("rounded"), properties)
-        assert result.check_convergence(), result.get_metadata()
+        if precision in ("float64", "numpy64") and "energy" in properties:
+            assert not result.check_convergence()
+            assert "energy at" in result.get_metadata()["qm_error"]
+        else:
+            assert result.check_convergence(), result.get_metadata()
 
 
 @pytest.mark.science

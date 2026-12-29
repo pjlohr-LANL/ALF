@@ -170,8 +170,8 @@ startup. Existing shards can still be read in place. Check the engine's raw unit
 
 For :ref:`hippynn-hessian-training`, declare ``"eV/Å²"`` for a matrix or product
 dataset. Use ``"1"``, ``"dimensionless"`` or ``"unitless"`` for the directions.
-The :ref:`water example <water-hessian-training>` stores the two datasets as
-``products`` and ``directions``. Its optional unit declaration would be
+For the :ref:`projected labels <water-hessian-training>` stored as ``products``
+and ``directions``, the optional unit declaration is
 
 .. code-block:: json
 

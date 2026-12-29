@@ -63,6 +63,15 @@ def target_keys(training):
     return training['hvp_key'], training['hvp_probe_key']
 
 
+def target_axes(training):
+    """Atom axes of the configured datasets, including for imported shards without a property schema."""
+    from alframework.tools.label_arrays import PROPERTY_ATOM_AXES
+    if training is None:
+        return {}
+    scope = 'atomic_matrix' if training['form'] == 'full' else 'atomic'
+    return dict.fromkeys(target_keys(training), PROPERTY_ATOM_AXES[scope])
+
+
 def _check_roles(training, properties, source, count=None):
     """Products and probes have identical shapes, so compare their declared roles."""
     if properties is None:
@@ -223,9 +232,10 @@ def _check_projected_columns(training, names, count, source):
                                  "Choose distinct dataset names for the stored labels and projected columns.")
 
 
-def prepare_arrays(arrays, training, count):
+def prepare_arrays(arrays, training, count, *, dtype=None):
     """Split ``[frames, atoms, k, 3]`` products and probes into k columns of ``[frames, atoms, 3]``, or flatten a full
-    Hessian to ``[frames, 3N, 3N]``, which keeps padded atoms at the end of both axes."""
+    Hessian to ``[frames, 3N, 3N]``, which keeps padded atoms at the end of both axes. With ``dtype``, match
+    the training precision before checking values. Otherwise preserve the input precision."""
     if training is None:
         return
     from alframework.tools.label_validation import (validate_hessian_matrix, validate_hessian_probes,
@@ -233,6 +243,12 @@ def prepare_arrays(arrays, training, count):
 
     # Check values on the loaded CPU tensors. Header validation alone misses float32 overflow, and
     # scanning each shard again at preflight would read all the labels twice.
+    if dtype is not None:
+        for key in target_keys(training):
+            values = arrays[key]
+            # Never discard an imaginary component before the real-valued label checks.
+            if values.dtype != dtype and values.numpy().dtype.kind in 'iuf':
+                arrays[key] = values.to(dtype)
     if training['form'] == 'full':
         key = training['hessian_key']
         hessian = arrays[key]

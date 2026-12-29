@@ -24,11 +24,10 @@ batching: a labeler that takes ``molecule_objects`` gets the center and the 2k o
 The structure's own energy and forces are those of the undisplaced calculation. A failed displaced calculation
 fails the label, naming the displacement in ``qm_failed_stage``.
 
-Every calculation can converge and still leave a wrong difference, if one of them finds another electronic state.
-The calculations already made show it. On one smooth energy surface, F(x + εv) + F(x - εv) - 2 F(x) is of order ε²,
-while a jump in the forces stays whole (:func:`check_one_surface`). Each displaced energy also differs from the center's
-by the work of the forces between them (:func:`check_energy_changes`). A stiff bond anywhere in the frame hides a
-small jump in the forces, but not one in the energy.
+Converged calculations can still describe different electronic states. Check the reported charge and multiplicity.
+On one smooth energy surface, F(x + εv) + F(x - εv) - 2 F(x) is of order ε² (:func:`check_one_surface`).
+The energy change should equal the negative work of the forces (:func:`check_energy_changes`). These checks
+can detect jumps even when the reported state is unchanged.
 """
 
 from copy import deepcopy
@@ -41,6 +40,7 @@ from alframework.qm_interfaces.hessian_labels import (HESSIAN_PROPERTIES, SETTIN
                                                       probe_settings, probes, source_settings, stored_products,
                                                       without_hessian)
 from alframework.tools.config import finite_float, load_module_from_string
+from alframework.tools.data_shards import STATE_METADATA
 from alframework.tools.label_sources import LABEL_SOURCE, LEGACY_LABEL_PROVENANCE, label_source
 from alframework.tools.label_validation import hessian_force_key, validate_label
 from alframework.tools.molecules import MoleculesObject
@@ -53,13 +53,11 @@ SETTING = 'finite_difference'
 BEND_PER_STEP = 25.0
 #: The same quantity in eV/Å below which it is force noise, as for an atom that feels no force.
 BEND_FLOOR = 0.01
-#: Largest difference in eV between a displaced energy's change and the work of the forces. The integration error, of
-#: order ε⁴, and the noise of a calculation are much smaller at the usual steps, and other states usually lie further.
+#: Absolute tolerance in eV for the energy change predicted from the forces.
 WORK_FLOOR = 0.02
-#: The same difference as a fraction of the energy the displacement costs, for large steps and large structures.
+#: Relative tolerance as a fraction of the harmonic energy of the displacement.
 WORK_FRACTION = 0.1
-#: Ground-state energies, first the one whose gradient the forces are: with smeared occupations, ASE's ``energy`` is
-#: extrapolated to σ → 0.
+#: Prefer the free energy for smeared occupations. Its negative gradient gives the forces.
 ENERGY_KEYS = ('free_energy', 'energy', 'E0')
 #: Only the wrapper reads these keys.
 OWN_KEYS = ('inner_task', SETTING, PROBES)
@@ -170,44 +168,74 @@ def check_one_surface(forces, step):
                          'they agree.')
 
 
-def check_energy_changes(energies, forces, moves):
-    """Raise ``ValueError`` if a displaced energy differs from the center's by more than the work of the forces.
+def check_energy_changes(energies, forces, moves, *, rounding=None):
+    """Check each energy change against the negative work of the forces.
 
     ``energies`` in eV and ``forces`` in eV/Å have the names of ``moves``, which gives each displacement d in Å and
     ``None`` for the center. The parabola through the forces at -d, 0 and d gives E(d) - E(0) =
-    -d · (5 F(d) + 8 F(0) - F(-d)) / 12, up to fourth order in d.
+    -d · (5 F(d) + 8 F(0) - F(-d)) / 12, up to fourth order in d. Optional ``rounding`` gives the
+    rounding uncertainty of each energy in eV.
     """
     center = forces['center']
-    # Single-precision models round a large total energy.
-    rounding = float(np.spacing(np.float32(abs(energies['center']))))
     worst = None
     for name, displacement in moves:
         if displacement is None:
             continue
         opposite = forces[name[:-1] + ('-' if name.endswith('+') else '+')]
         change = energies[name] - energies['center']
-        work = -np.sum(displacement * (5 * forces[name] + 8 * center - opposite)) / 12
-        cost = abs(np.sum(displacement * (opposite - forces[name]))) / 2
-        limit = max(WORK_FLOOR, WORK_FRACTION * cost) + rounding
-        excess = abs(change - work) / limit
+        predicted = -np.sum(displacement * (5 * forces[name] + 8 * center - opposite)) / 12
+        # F(-d) - F(d) ≈ 2 H d. Use |dᵀ H d| / 2 so the linear term cancels away from equilibrium.
+        cost = abs(np.sum(displacement * (opposite - forces[name]))) / 4
+        limit = max(WORK_FLOOR, WORK_FRACTION * cost)
+        if rounding is not None:
+            limit += rounding['center'] + rounding[name]
+        excess = abs(change - predicted) / limit
         if not excess <= 1 and (worst is None or not excess <= worst[0]):
-            worst = excess, name, change, work, limit
+            worst = excess, name, change, predicted, limit
     if worst is not None:
-        _, name, change, work, limit = worst
-        raise ValueError(f'The energy at {name} differs from the center by {change:.3g} eV, but the forces between them '
-                         f'account for {work:.3g} eV, and ALF accepts a mismatch of {limit:.2g} eV here. One of the '
-                         'calculations may have converged to a different electronic state. Check their SCF solutions, '
-                         "and that the labeler's forces are the gradient of its energy.")
+        _, name, change, predicted, limit = worst
+        raise ValueError(f'The energy at {name} differs from the center by {change:.3g} eV. The forces predict '
+                         f'{predicted:.3g} eV, with a tolerance of {limit:.2g} eV. Check that the SCF solutions follow '
+                         "one electronic state and the labeler's forces are the negative gradient of its energy.")
 
 
-def _energies(by_id, moves, properties):
-    """The energy that goes with the forces of each move, in the stored unit, or ``None`` if the run stores none."""
+def _energies(by_id, moves, properties, center):
+    """Return the energies paired with the forces and any single-precision rounding allowances, in eV."""
     stored = [key for key in ENERGY_KEYS if key in properties]
     if not stored:
-        return None
+        return None, None
     results = {name: by_id[identifier].get_results() for identifier, (name, _) in moves.items()}
-    key = next(key for key in ENERGY_KEYS if all(key in values for values in results.values()))
-    return {name: float(np.squeeze(values[key])) * properties[stored[0]][2] for name, values in results.items()}
+    key = next((key for key in ENERGY_KEYS if all(key in values for values in results.values())), None)
+    if key is None:
+        raise ValueError(f'Expected a common ground-state energy for every displacement. Check {stored!r} in '
+                         'properties_list and the force labeler outputs.')
+    scale = properties[stored[0]][2]
+    totals = {name: values[key] for name, values in results.items()}
+    raw = {name: float(np.squeeze(value)) for name, value in totals.items()}
+    # Teachers can promote their totals to Python floats. When no precision is declared, grant float32
+    # tolerance only to float32 data or Python floats that all round-trip exactly, before unit conversion.
+    source = label_source(center)
+    dtype = source.get('dtype') if isinstance(source, dict) else None
+    rounding = None
+    if all(abs(value) < float(np.finfo(np.float32).max) for value in raw.values()):
+        if dtype is None and all(np.asarray(value).dtype == np.float32 or
+                                 (type(value) is float and float(np.float32(value)) == value)
+                                 for value in totals.values()):
+            dtype = 'float32'
+        if dtype == 'float32':
+            rounding = {name: abs(scale) * float(np.spacing(np.float32(abs(value)))) / 2
+                        for name, value in raw.items()}
+    return {name: value * scale for name, value in raw.items()}, rounding
+
+
+def _check_state(center, displaced, name):
+    """Geometry equality in ASE ignores electronic state. Compare the labeler's metadata before atoms.info."""
+    for key in STATE_METADATA:
+        expected = center.get_metadata().get(key, center.get_atoms().info.get(key))
+        actual = displaced.get_metadata().get(key, displaced.get_atoms().info.get(key))
+        if actual != expected:
+            raise ValueError(f'The {name} calculation reports {key} = {actual!r}, but the center reports '
+                             f'{expected!r}. Use the same charge and multiplicity for every displacement.')
 
 
 def _arguments(function, molecules, QM_config, properties_list, task_inputs):
@@ -296,6 +324,7 @@ def label_with_finite_differences(molecule_object, QM_config, properties_list, *
                 return molecule_object
             if displacement is not None:
                 expected.positions = atoms.positions + displacement
+                _check_state(by_id[frame_id], result, name)
             if result.get_atoms() != expected:
                 raise ValueError(f'QM_config.inner_task {path!r} changed the geometry of {identifier!r}. '
                                  'Return each label at its input geometry and in its original atom order.')
@@ -308,10 +337,10 @@ def label_with_finite_differences(molecule_object, QM_config, properties_list, *
         unit = inner_properties[force_key][2]
         stored_forces = {name: force * unit for name, force in forces.items()}
         check_one_surface(stored_forces, step)
-        energies = _energies(by_id, moves, inner_properties)
-        if energies is not None:
-            check_energy_changes(energies, stored_forces, moves.values())
         center = by_id[frame_id]
+        energies, rounding = _energies(by_id, moves, inner_properties, center)
+        if energies is not None:
+            check_energy_changes(energies, stored_forces, moves.values(), rounding=rounding)
         if form == 'projected':
             products = np.stack([(forces[f'probe-{j}-'] - forces[f'probe-{j}+']) / (2 * step)
                                  for j in range(len(directions))])

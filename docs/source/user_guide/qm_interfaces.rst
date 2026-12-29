@@ -1350,9 +1350,12 @@ Native Derivatives
   calculation and one PySCF ``Hessian().gen_hop()`` response operator for all probes. This avoids
   assembling the final matrix, though PySCF can still allocate quadratic intermediates. Use ``native``
   for methods with dispersion or geometric counterpoise corrections and for GPU4PySCF. Choose a method
-  and backend that support the derivative. For periodic runs, set the ``periodic`` block or request
-  ``finite_difference`` explicitly. A periodic block or a stress request rules out native PySCF derivatives
-  during method selection.
+  and backend that support the derivative.
+
+  For periodic cells, set ``hessian.method`` to ``finite_difference`` and give a positive
+  ``hessian.finite_difference_step`` in Å. With a ``periodic`` block or a stress request, ``auto`` also
+  selects finite differences and requires the step. Omitting the ``hessian`` block requests a native
+  matrix by default, so ``--check_config`` rejects that combination for periodic PySCF.
 
   A single nonperiodic atom can only translate. After a successful calculation, ALF supplies
   an exact zero matrix or zero products for that atom. On restart, ALF checks older native
@@ -1360,12 +1363,14 @@ Native Derivatives
   directory. When using ``PySCFCalculator.calculate`` directly, each call clears the previous
   results, including derivatives computed for a different geometry or set of directions.
 
-  PySCF's Hessian can carry a large error from the integration grid, most often with meta-GGA functionals and
-  with heavier atoms, although the SCF converges and the matrix is symmetric. Moving a whole molecule changes
-  no force, so the matrix and its products should sum to zero over the atoms, and what remains is close to the
-  error of the label. ALF fails the label if this remainder exceeds both 2% of the derivative's size and
-  0.1 eV/Å². If labels fail this way, set ``hessian.method`` to ``finite_difference``, or raise ``grids_level``
-  and check a few structures of each composition.
+  **Translation check.** Translating a molecule should leave every force unchanged. A coarse integration
+  grid can violate this condition even for a converged calculation with a symmetric Hessian. ALF sums
+  the matrix or direct products over the output atoms and takes the Frobenius norm of the sum.
+  The label fails when this residual exceeds both 2% of the derivative's Frobenius norm and
+  0.1 eV/Å² times the norm of the directions. That norm is √(3N) for the Cartesian unit vectors of
+  a full matrix with N atoms, or the Frobenius norm of the stacked probes for direct products.
+  This check misses errors that preserve translational symmetry. If it fails, raise ``grids_level``
+  or use finite differences and check a few representative structures.
 - For ``ase_calculator_task``, a generic calculator can support either native method or both.
   For ``native``, advertise the ASE property ``hessian`` or provide ``get_hessian(atoms)``.
   For ``native_hvp``, provide ``get_hessian_vector_products(atoms, directions)``. Both the
@@ -1411,24 +1416,33 @@ each ID once with its original geometry and atom order. ALF checks these before 
 A failed displaced calculation fails the frame. Check ``qm_failed_stage`` for the displacement
 and ``qm_error`` for the reason the force labeler reported.
 
-**Electronic states.** The undisplaced and displaced calculations must follow one electronic state. If one of them
-converges to another, its forces jump, and the difference divides that jump by 2ε. ALF makes two checks on the
-calculations it already has. If either fails, the frame fails, ``qm_failed_stage`` is ``differences`` and
-``qm_error`` names the displacement.
+**Electronic states.** Keep the charge and spin multiplicity fixed across the calculation. ALF compares
+each displacement's ``charge`` and ``mult`` with the center, reading each field from ALF metadata first,
+then ``atoms.info``. Report each field consistently for all structures or omit it throughout. A mismatch
+fails the frame and ``qm_failed_stage`` names the displacement.
+
+Two calculations with the same charge and multiplicity can still converge to different electronic states.
+ALF checks the forces and, when available, the energies. If either check fails, ``qm_failed_stage`` is
+``differences`` and ``qm_error`` names the displacement.
 
 - **Forces.** ALF compares each pair of displaced forces with the undisplaced ones. The frame fails if
   \|F(x + εv) + F(x - εv) - 2F(x)\| on any atom exceeds both 0.01 eV/Å and 25 ε, with ε in Å, times the frame's
   largest \|F(x - εv) - F(x + εv)\|. The limit follows the anharmonicity of the energy, so a smaller step detects
   smaller jumps.
-- **Energies.** Each displaced energy should differ from the undisplaced one by the work of the forces between them.
-  The frame fails if the two differ by more than 0.02 eV and more than 10% of the energy the displacement costs.
-  ALF also allows for the rounding of a single-precision total energy. This check needs a ground-state energy in
-  ``properties_list``, and uses the ``free_energy`` result if the labeler gives one, because the forces of
-  smeared occupations are its gradient. A labeler whose forces are not the gradient of its energy can fail it too,
-  such as SCAN in PySCF on a coarse integration grid.
+- **Energies.** Forces are the negative gradient of energy. ALF compares the measured energy change
+  with the negative work of the forces along the displacement d = εv. For smeared occupations the
+  relevant quantity is the free energy, so ALF prefers ``free_energy`` when available. This check
+  requires a ground-state energy in ``properties_list``.
 
-A change of state below both limits passes. The limits assume that the multipliers in ``properties_list`` give eV
-and eV/Å.
+  The tolerance is the larger of 0.02 eV and 10% of the estimated harmonic energy
+  ``|d · (F(x - d) - F(x + d))| / 4``. The symmetric force difference removes the linear contribution
+  away from equilibrium. For single-precision totals, ALF adds half a rounding interval for each
+  energy in the difference, converted to eV. ALF uses ``label_source.dtype`` when declared. Otherwise
+  the totals must be float32 values or Python floats that all round-trip exactly through float32.
+
+The limits assume that the multipliers in ``properties_list`` give eV and eV/Å. A small change of
+state can escape both checks. Inconsistent energies and forces can also cause a failure on one
+state. Check the electronic solutions and convergence settings before changing the displacement.
 
 **Restarts.** ALF records the effective method, stored form and any probe count and seed.
 Finite differences also record the displacement step, inner task and its label source.

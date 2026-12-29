@@ -181,8 +181,8 @@ the product example before running the same commands.
 * In ``hippynn_config_cpu.json``, replace ``hvp_key`` and ``hvp_probe_key``
   with ``"hessian_key": "H"``.
 
-HIPPYNN now draws a new direction at each evaluation and reports the same
-two metrics. See :ref:`qm-hessian-labels` for other labelers and
+With full Hessians, HIPPYNN draws a new direction at each evaluation and
+reports the same two metrics. See :ref:`qm-hessian-labels` for other labelers and
 :ref:`hippynn-hessian-training` for probe counts and loss weights.
 
 .. _water-hessian-updates:

@@ -61,6 +61,22 @@ def test_prepare_arrays_splits_probes_and_flattens_hessians():
     assert full["hessian"].shape == (2, 9, 9)
 
 
+@pytest.mark.science
+@pytest.mark.parametrize("dtype", [torch.float16, torch.int32])
+def test_imported_hessians_use_the_training_precision_for_products(dtype):
+    from types import SimpleNamespace
+    from alframework.ml_interfaces.hippynn.interface import _prepare_ground_targets
+
+    matrix = torch.diag(torch.arange(1, 7, dtype=dtype)).reshape(1, 2, 3, 2, 3)
+    arrays = {"species": torch.tensor([[1, 6]]), "H": matrix}
+    database = SimpleNamespace(arr_dict=arrays, species_key="species", stress_key=None, inputs=["H"], targets=[])
+    _prepare_ground_targets(database, "energy", None, dict(form="full", hessian_key="H"), None)
+    # The HIPPYNN product multiplies the matrix by a direction in the coordinates' precision.
+    direction = torch.tensor([[[1.], [-1.], [2.], [-2.], [3.], [-3.]]], dtype=torch.float32)
+    torch.testing.assert_close(torch.bmm(arrays["H"], direction).flatten(),
+                               torch.tensor([1., -2., 6., -8., 15., -18.], dtype=torch.float32))
+
+
 @pytest.mark.parametrize("key", ["hessian", "hvp", "hvp_probes"])
 def test_hessian_shards_cannot_mix_complex_labels_into_training_or_test_data(tmp_path, key):
     import h5py
@@ -167,7 +183,7 @@ def quadratic_frames(count, seed=0):
     return frames
 
 
-def write_shards(directory, properties, count=16, seed=0, probes=2):
+def write_shards(directory, properties, count=16, seed=0, probes=2, *, schema=True):
     directory.mkdir()
     molecules = []
     for index, (atoms, energy, forces, K) in enumerate(quadratic_frames(count, seed)):
@@ -177,6 +193,11 @@ def write_shards(directory, properties, count=16, seed=0, probes=2):
         molecule.set_converged_flag(True)
         molecules.append(molecule)
     store_current_data(str(directory / "data-0000.h5"), molecules, properties)
+    if not schema:
+        import h5py
+        from alframework.tools.label_hdf5 import PROPERTY_SCHEMA
+        with h5py.File(directory / "data-0000.h5", "a") as handle:
+            del handle.attrs[PROPERTY_SCHEMA]
 
 
 def hessian_loss_graph(training):
@@ -336,7 +357,7 @@ def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
     keys = (dict(hvp_key="hvp", hvp_probe_key="hvp_probes") if form == "projected" else
             dict(hessian_key="hessian", hessian_random_probes=probes))
     if form == "projected":
-        write_shards(tmp_path / "test", properties, count=4, seed=8, probes=probes)
+        write_shards(tmp_path / "test", properties, count=4, seed=8, probes=probes, schema=False)
         keys["h5_test_dir"] = str(tmp_path / "test")
     member = tmp_path / "model-00"
     member.mkdir()
@@ -487,6 +508,7 @@ def test_hippynn_fine_tuning_allows_hessian_basis_rows_only_with_hessian_labels(
 
 
 @pytest.mark.slow
+@pytest.mark.science
 @needs_hessian_nodes
 @pytest.mark.parametrize("projected", [True, False])
 def test_selected_fine_tuning_rows_replay_their_hessian_labels_and_external_holdout(tmp_path, trained_ensemble,
@@ -497,10 +519,12 @@ def test_selected_fine_tuning_rows_replay_their_hessian_labels_and_external_hold
     from alframework.ml_interfaces.fine_tuning.hippynn import fine_tune_hippynn_member
 
     labels, holdout = tmp_path / "data", tmp_path / "holdout"
-    properties = PROJECTED if projected else FULL
-    write_shards(labels, properties)
-    write_shards(holdout, properties, count=6, seed=9)
-    keys = dict(hvp_key="hvp", hvp_probe_key="hvp_probes") if projected else dict(hessian_key="hessian")
+    # Imported shards can have different numbers of atoms and no ALF property schema.
+    properties = (dict(GROUND, hvp=["Hv", "atomic", 1.0], hvp_probes=["v", "atomic", 1.0]) if projected else
+                  dict(GROUND, hessian=["H", "atomic_matrix", 1.0]))
+    write_shards(labels, properties, schema=False)
+    write_shards(holdout, properties, count=6, seed=9, schema=False)
+    keys = dict(hvp_key="Hv", hvp_probe_key="v") if projected else dict(hessian_key="H")
     config = {"fine_tune": dict(adapter="alframework.ml_interfaces.fine_tuning.hippynn.HippynnFineTuner",
                                 foundation_model=str(trained_ensemble), device="cpu", E0s="foundation",
                                 h5_test_dir=str(holdout), **keys)}
@@ -516,6 +540,18 @@ def test_selected_fine_tuning_rows_replay_their_hessian_labels_and_external_hold
     for split, count in (("train", 10), ("valid", 2), ("test", 6)):
         original, restored = database.splits[split], replay.splits[split]
         assert len(original["indices"]) == count
-        columns = ("hvp_0", "hvp_1", "hvp_probes_0", "hvp_probes_1") if projected else ("hessian",)
+        columns = ("Hv_0", "Hv_1", "v_0", "v_1") if projected else ("H",)
         for key in ("indices", "coordinates", *columns):
             torch.testing.assert_close(restored[key], original[key])
+    test = replay.splits["test"]
+    assert set((test["species"] > 0).sum(1).tolist()) == {2, 3}
+    if projected:
+        for index in range(2):
+            direction = test[f"v_{index}"]
+            correction = 0.1 * direction.sum((1, 2), keepdim=True)
+            expected = 2 * direction + correction * (test["species"] > 0).unsqueeze(-1)
+            torch.testing.assert_close(test[f"Hv_{index}"], expected)
+    else:
+        mask = (test["species"] > 0).repeat_interleave(3, dim=1)
+        expected = (2 * torch.eye(9) + 0.1) * mask[:, :, None] * mask[:, None, :]
+        torch.testing.assert_close(test["H"], expected)

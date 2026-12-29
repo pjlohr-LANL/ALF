@@ -69,7 +69,8 @@ def __getattr__(name):
         ALF reads the shards (:func:`alframework.tools.h5_parallel.read_shard`) and assembles whole padded arrays
         (:func:`alframework.tools.label_arrays.assemble_label_arrays`), for either label grouping; HIPPYNN's generic
         ``Database`` holds them, splits them and makes the loaders. A checkpoint records how to rebuild it, under
-        this name and with these arguments. With ``stress_key``, a frame that stores that stress must be periodic in
+        this name and with these arguments. For shards without a property schema, ``property_axes`` maps dataset
+        names to the atom axes to pad. With ``stress_key``, a frame that stores that stress must be periodic in
         all three directions. ``cell_key`` ``None`` says the model reads no cell, so no frame may be periodic.
         """
         _IGNORE_KEYS = ('path', 'Jnames')
@@ -78,7 +79,8 @@ def __getattr__(name):
                      quiet=False, driver='core', coordinates_key='coordinates', atom_keys=(),
                      excited_state_properties=None, retained_indices=None, read_workers=None,
                      max_inflight_bytes=None, split_indices=None, record_frame_groups=False,
-                     mixed_molecules=False, stress_key=None, cell_key='cell', selection_replay=None, **kwargs):
+                     mixed_molecules=False, stress_key=None, cell_key='cell', selection_replay=None,
+                     property_axes=None, **kwargs):
             self.directory = directory
             self.inputs, self.targets = inputs, targets
             self.species_key = species_key
@@ -97,6 +99,7 @@ def __getattr__(name):
             self._explicit_boundaries = {}
             self.atom_keys = tuple(dict.fromkeys(('coordinates', 'forces', 'charges', coordinates_key,
                                                  *(key for key in atom_keys if key is not None))))
+            self.property_axes = property_axes or {}
             if not files:
                 files = discover_label_shards(directory)
                 if not files:
@@ -117,6 +120,8 @@ def __getattr__(name):
             self.restarter.kwargs.update(coordinates_key=coordinates_key, atom_keys=self.atom_keys,
                                         read_workers=read_workers, max_inflight_bytes=max_inflight_bytes,
                                         allow_unfound=allow_unfound)
+            if self.property_axes:
+                self.restarter.kwargs['property_axes'] = self.property_axes
             if stress_key is not None:
                 self.restarter.kwargs.update(stress_key=stress_key, cell_key=cell_key)
             if excited_state_properties is not None:
@@ -321,6 +326,7 @@ def __getattr__(name):
             for file in files:
                 batches.extend(self.extract_full_file(file, species_key=self.species_key, permit_only=permit_only)[0])
             axes = atom_axes(files, self.species_key, self.coordinates_key, self.atom_keys)
+            axes.update(self.property_axes)
             arrays = assemble_label_arrays(batches, axes, self.species_key, self.coordinates_key)
             arrays = self._filter_arrays(arrays, allow_unfound=allow_unfound, quiet=quiet)
             if self.retained_indices is not None:
@@ -953,6 +959,7 @@ def train_HIPNN_model(model_dir,
             model, loss_module, model_evaluator= training_modules
         
             database_schema = dict(species_key=species_key, coordinates_key=coordinates_key,
+                                   property_axes=hessian_labels.target_axes(hessian_training),
                                    atom_keys=(coordinates_key, force_key, charges_key), read_workers=h5_read_workers,
                                    max_inflight_bytes=h5_read_max_inflight_bytes, stress_key=stress_key,
                                    cell_key=cell_key)
@@ -1213,7 +1220,7 @@ def _prepare_ground_targets(database, energy_key, quadrupole_key, hessian_traini
         arrays[quadrupole_key] = packed_quadrupoles(arrays[quadrupole_key], quadrupole_key)
     if hessian_training is not None:
         from alframework.ml_interfaces.hippynn.hessian import prepare_arrays
-        prepare_arrays(arrays, hessian_training, probe_count)
+        prepare_arrays(arrays, hessian_training, probe_count, dtype=torch.float32)
     if database.stress_key is not None:
         full_stress_targets(arrays, database.stress_key, database.cell_key)
     required = set(database.inputs) | set(database.targets)

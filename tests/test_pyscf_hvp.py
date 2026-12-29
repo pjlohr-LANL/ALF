@@ -83,6 +83,26 @@ def test_pyscf_offers_only_derivatives_compatible_with_the_configured_method(set
     assert pyscf.pyscf_hessian_methods(settings, PROJECTED) == methods
 
 
+@pytest.mark.parametrize("properties", [FULL, PROJECTED])
+def test_pyscf_refuses_implicit_native_hessians_for_periodic_cells_before_labeling(properties):
+    from alframework.qm_interfaces.finite_difference_hessian import finite_difference_hessian_task
+    from alframework.qm_interfaces.hessian_labels import resolve_task
+    from alframework.tools.capabilities import validate_task_config
+    from alframework.tools.config import load_module_from_string
+
+    master = {"properties_list": properties}
+    config = {"hessian_probes": PROBES} if "hvp" in properties else {}
+    validate_task_config(pyscf.pyscf_task, config, master)  # Molecular default.
+    config["periodic"] = {"df": "fftdf"}
+    with pytest.raises(ValueError, match=r"QM_config\.periodic.*finite_difference_step"):
+        validate_task_config(pyscf.pyscf_task, config, master)
+
+    config["hessian"] = {"method": "auto", "finite_difference_step": 0.005}
+    task = load_module_from_string(resolve_task("alframework.qm_interfaces.pyscf.pyscf_task", config, properties))
+    assert task is finite_difference_hessian_task
+    validate_task_config(task, config, master)
+
+
 @pytest.mark.parametrize("correction", ["do_disp", "do_gcp"])
 def test_pyscf_does_not_return_products_missing_a_solver_correction(monkeypatch, correction):
     with_fake_scf(monkeypatch, FakeSCF(gradient=distinct_gradient(2), **{correction: lambda: True}))
@@ -114,6 +134,13 @@ def test_pyscf_gives_an_isolated_atom_zero_curvature_in_every_direction(monkeypa
     assert result.get_metadata()["label_source"]["isolated_atom_hessian"] == "zero"
 
 
+def _with_hessian_response(monkeypatch, matrix):
+    """Serve the same two-atom Hessian in atomic units through both PySCF interfaces."""
+    hessian = SimpleNamespace(kernel=lambda: matrix.reshape(2, 3, 2, 3).transpose(0, 2, 1, 3),
+                              gen_hop=lambda: (lambda v: matrix @ v, matrix.diagonal()))
+    with_fake_scf(monkeypatch, FakeSCF(gradient=distinct_gradient(2), Hessian=lambda: hessian))
+
+
 @pytest.mark.science
 @pytest.mark.parametrize("method, properties", [("native", FULL), ("native", PROJECTED), ("native_hvp", PROJECTED)])
 @pytest.mark.parametrize("scale, error, accepted", [(1., 0.005, True), (1., 0.1, False), (1e-4, 1., True)])
@@ -124,10 +151,7 @@ def test_pyscf_refuses_a_hessian_that_gives_a_rigid_translation_a_force(monkeypa
     matrix = np.random.default_rng(4).normal(size=(6, 6))
     matrix = translation_invariant(matrix + matrix.T)
     matrix[3:, 3:] += error * np.linalg.norm(matrix) * np.eye(3) / np.sqrt(3)
-    matrix *= scale
-    hessian = SimpleNamespace(kernel=lambda: matrix.reshape(2, 3, 2, 3).transpose(0, 2, 1, 3),
-                              gen_hop=lambda: (lambda v: matrix @ v, matrix.diagonal()))
-    with_fake_scf(monkeypatch, FakeSCF(gradient=distinct_gradient(2), Hessian=lambda: hessian))
+    _with_hessian_response(monkeypatch, matrix * scale)
     config = {"hessian": {"method": method}, **({"hessian_probes": PROBES} if "hvp" in properties else {})}
     molecule = pyscf.label_pyscf_molecule(MoleculesObject(Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]]), "mol-1"),
                                           config, properties)
@@ -136,6 +160,28 @@ def test_pyscf_refuses_a_hessian_that_gives_a_rigid_translation_a_force(monkeypa
         assert "translationally invariant" in molecule.get_metadata()["qm_error"]
         assert "finite_difference" in molecule.get_metadata()["qm_error"]
         assert not {"hessian", "hvp"} & set(molecule.get_results())
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("direct", [False, True])
+def test_pyscf_scales_the_absolute_translation_limit_by_the_directions(monkeypatch, direct):
+    from alframework.qm_interfaces.pyscf.calculator import PySCFCalculator
+    from alframework.qm_interfaces.pyscf.gpu4pyscf import GPU4PySCFOutputError
+
+    # Each direction moves one atom. For a multiple of the identity, summing over atoms gives a norm of
+    # 5 times the diagonal entry for these products and √6 times it for the full matrix.
+    directions = np.zeros((2, 2, 3))
+    directions[0, 0, 0], directions[1, 1, 2] = 3., 4.
+    request = {"hvp_directions": directions} if direct else {"properties": ["hessian"]}
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    unit = np.eye(6) * 0.5 ** 2 / 27  # 1 eV/Å² in the stand-in's atomic units.
+    _with_hessian_response(monkeypatch, 0.099 * unit)
+    calc = PySCFCalculator()
+    calc.calculate(atoms, **request)
+    assert ("hvp" if direct else "hessian") in calc.results
+    _with_hessian_response(monkeypatch, 0.101 * unit)
+    with pytest.raises(GPU4PySCFOutputError, match=r"0\.101 eV/Å²"):
+        calc.calculate(atoms, **request)
 
 
 def test_pyscf_recomputes_a_cached_hessian_after_products_at_another_geometry(monkeypatch):

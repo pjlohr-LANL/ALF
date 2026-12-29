@@ -36,7 +36,9 @@ from alframework.tools.label_sources import LABEL_SOURCE
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.tasks import alf_task
 
+#: Periodic stress property in ASE convention.
 STRESS_KEY = "stress"
+#: ALF labeling settings that the calculator itself does not consume.
 QM_CONFIG_EXTRAS = ("batching", "energy_offset_eV", "hessian_probes", "hessian")
 #: A native derivative policy, recorded only for runs that request PySCF Hessians.
 ISOLATED_ATOM_HESSIAN = {"isolated_atom_hessian": "zero"}
@@ -111,7 +113,14 @@ def validate_pyscf_config(QM_config, master_config=None):
     if properties is not None:
         validate_pyscf_properties(properties, nroots=options["nroots"])
         probe_settings(QM_config, properties)
-        if native_method(QM_config, properties, pyscf_hessian_methods) and master_config.get("h5_path"):
+        method = native_method(QM_config, properties, pyscf_hessian_methods)
+        # With no hessian block, the molecular default bypasses explicit method selection.
+        if method and "periodic" in settings:
+            raise ValueError(f"QM_config.periodic = {settings['periodic']!r} requests periodic PySCF, but the "
+                             "default Hessian method requires a molecule. For periodic cells, set "
+                             "QM_config.hessian.method to 'finite_difference' and give a positive "
+                             "QM_config.hessian.finite_difference_step in Å. For molecules, omit QM_config.periodic.")
+        if method and master_config.get("h5_path"):
             _check_legacy_atom_hessians(master_config)
         df = options["periodic"]["df"]
         if STRESS_KEY in properties and options["backend"] == "cpu" and df != "fftdf":

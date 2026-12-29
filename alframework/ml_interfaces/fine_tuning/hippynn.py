@@ -422,7 +422,7 @@ def fine_tune_hippynn_member(arguments):
                                                                          probe_count, settings['force_key'])
 
             def prepare(arrays):
-                hessian_labels.prepare_arrays(arrays, hessian_training, probe_count)
+                hessian_labels.prepare_arrays(arrays, hessian_training, probe_count, dtype=torch.float32)
             db_info = training_modules.evaluator.db_info
             check_stress_key(training_modules.model, settings)
             cell_key = next((node.db_name for node in training_modules.model.input_nodes
@@ -435,6 +435,7 @@ def fine_tune_hippynn_member(arguments):
                 raise ValueError(f'stopping_key {stopping_key!r} is not one of the model\'s validation losses, {losses}.')
 
             schema = dict(species_key=settings['species_key'], coordinates_key=settings['coordinates_key'],
+                          property_axes=hessian_labels.target_axes(hessian_training),
                           atom_keys=(settings['coordinates_key'], settings['force_key']),
                           read_workers=settings.get('h5_read_workers'),
                           max_inflight_bytes=settings.get('h5_read_max_inflight_bytes'),

@@ -18,9 +18,9 @@ periodic cell. Results are in eV, eV/Å, and eV/Å³ (ASE's stress convention, `
 * With ``nroots > 0``, for molecules, ``state_energies`` ``[nroots + 1]`` and ``state_forces``
   ``[nroots + 1, atoms, 3]`` hold the ground state and the TDA excited states.
 
-With ``periodic.smearing_eV``, Fermi smearing of that width, ``energy`` is the free energy ``E - σS``, which the
-SCF minimises and the forces are the gradient of. Each spin has its own Fermi level, so an open-shell cell keeps the
-unpaired electrons its multiplicity asks for.
+With Fermi smearing of width ``periodic.smearing_eV``, the SCF minimises the free energy ``E - σS``.
+The calculator reports that value as ``energy`` and its negative gradient as ``forces``. Each spin has
+its own Fermi level, so an open-shell cell keeps the unpaired electrons its multiplicity asks for.
 
 ``atoms.info["charge"]`` and ``atoms.info["mult"]`` override the ``charge`` and ``multiplicity``
 settings; open-shell structures use UKS. Periodic cells must be neutral.
@@ -217,18 +217,19 @@ def _hessian_values(raw, shape, nist):
 def _check_translation(values, atom_axis, displacement):
     """Refuse a Hessian, or products of one, that gives a rigid translation a restoring force.
 
-    Moving a whole molecule changes no force, so the values sum to zero over the atoms. The integration grid
-    breaks this in PySCF's Hessians, slightly for GGAs and badly for some meta-GGAs and for heavier atoms, even
-    when the SCF is converged and the matrix symmetric. The sum is close to the error of the derivative itself.
-    ``displacement`` is the norm of the directions behind ``values``, which puts both forms on one scale.
+    Moving a whole molecule changes no force, so the values sum to zero over the atoms. A coarse integration
+    grid can violate this condition even when the SCF converges and the matrix is symmetric. Errors that
+    preserve translational symmetry escape this check. The absolute limit scales with ``displacement``, the
+    Frobenius norm of the probe directions or √(3N) for the full set of Cartesian unit vectors.
     """
     size, residual = np.linalg.norm(values), np.linalg.norm(values.sum(axis=atom_axis))
     if residual > max(TRANSLATION_FRACTION * size, TRANSLATION_FLOOR * displacement):
         raise GPU4PySCFOutputError(
-            "PySCF's Hessian is not translationally invariant. Summed over the atoms it should vanish, but the sum is "
-            f"{residual / size:.1%} of its size, and ALF accepts {TRANSLATION_FRACTION:.0%}. The integration grid is "
-            "too coarse for second derivatives with this functional and these elements. Set QM_config.hessian.method "
-            "to 'finite_difference' with a finite_difference_step, or raise grids_level.")
+            "PySCF's Hessian is not translationally invariant. The residual summed over atoms is "
+            f"{residual / size:.1%} of the derivative norm and {residual / displacement:.3g} eV/Å² per unit "
+            f"displacement, exceeding both limits ({TRANSLATION_FRACTION:.0%} and {TRANSLATION_FLOOR:g} eV/Å²). "
+            "A coarse integration grid can cause this. Raise QM_config.grids_level or set QM_config.hessian.method "
+            "to 'finite_difference' with a positive QM_config.hessian.finite_difference_step in Å.")
 
 
 class PySCFCalculator(_ElectronicStateCalculator):
@@ -369,8 +370,7 @@ class PySCFCalculator(_ElectronicStateCalculator):
             raise GPU4PySCFSCFError(f"The {type(mf).__name__} SCF did not converge in {self.options['scf_max_cycle']} "
                                     "cycles.", failed_states=(0,))
         scf_seconds = time.time() - start
-        # With smearing, the SCF minimises the free energy E - σS, and the forces are its gradient, so it's the
-        # energy reported.
+        # With smearing, the forces are the negative gradient of the free energy E - σS.
         smeared = getattr(mf, "e_free", None) is not None
         energy = float(_to_numpy(mf.e_free if smeared else mf.e_tot, cupy)) * float(nist.HARTREE2EV)
         if not np.isfinite(energy):

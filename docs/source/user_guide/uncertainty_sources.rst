@@ -323,6 +323,10 @@ ROCm. Run the first two commands on NVIDIA and AMD, and the third on NVIDIA.
 Curvature Scores
 ~~~~~~~~~~~~~~~~
 
+The NTK estimates curvature uncertainty from one model. For an ensemble,
+choose one member and prepare its basis. ALF does not compute the spread
+of Hessian predictions across ensemble members.
+
 Set ``batched_calculator_options.hessian_probes`` to a positive integer
 to get two estimates of curvature uncertainty from the same projections.
 Both scores use eV/Å². For a frame with N atoms,

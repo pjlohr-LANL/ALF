@@ -603,9 +603,14 @@ from the loss while keeping its metric in the validation report. The weighted er
 See :ref:`hippynn-hessian-fine-tuning` for how a checkpoint carries these weights into fine-tuning.
 
 **Data checks.** Use the HDF5 dataset names from ``properties_list``. Matrices and products are in eV/Å².
-Probes are dimensionless and each direction must be nonzero. ALF checks shapes and numeric types at
-startup and checks for finite values in training precision when reading the data. For projected labels,
-reserve the names ALF creates by appending ``_0``, ``_1`` and so on to each product and probe dataset name.
+Probes are dimensionless and each direction must be nonzero. For projected labels, reserve the names
+ALF creates by appending ``_0``, ``_1`` and so on to each product and probe dataset name.
+
+ALF checks shapes and numeric types at startup. Training and fine-tuning convert real derivative labels
+and probes to float32 and check that the converted values are finite. For imported training or test shards
+without the ``alf_label_properties`` attribute, the configured dataset keys identify which axes to pad
+when frames have different atom counts. ALF pads both atom axes of a full Hessian and the single atom
+axis of each product and probe.
 
 Loading HIPPYNN Models For Sampling
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

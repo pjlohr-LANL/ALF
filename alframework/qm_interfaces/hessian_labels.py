@@ -23,7 +23,9 @@ from alframework.tools.label_validation import (HESSIAN_KEY, HVP_KEY, HVP_PROBES
 SETTING = 'hessian_probes'
 #: Result keys that belong to either form of the Hessian.
 HESSIAN_PROPERTIES = (HESSIAN_KEY, HVP_KEY, HVP_PROBES_KEY)
+#: Native methods in order of preference for projected labels.
 NATIVE_METHODS = ('native_hvp', 'native')
+#: Accepted values of QM_config.hessian.method.
 METHODS = ('auto', *NATIVE_METHODS, 'finite_difference')
 
 
