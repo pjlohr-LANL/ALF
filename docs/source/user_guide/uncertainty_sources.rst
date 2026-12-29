@@ -96,8 +96,9 @@ State And Gap Curvature
 With ``load_hippynn_excited_state_ensemble``, a positive ``hessian_probes``
 count requires a nonempty list of distinct ``hessian_targets``. ASE, TorchSim
 and ALCHEMI score each target at acquisition checks, independently of the
-state driving the trajectory. This sampler fragment scores two state energies,
-their gap and half the squared gap. Only the last target drives selection.
+state driving the trajectory. This sampler fragment selects a frame when
+either the force spread on the propagated state or the curvature score of the
+gap passes its cutoff. It also records the scores of half the squared gap.
 
 .. code-block:: json
 
@@ -114,14 +115,13 @@ their gap and half the squared gap. Only the last target drives selection.
          "E2": ["E2", "system", 1.0], "F2": ["F2", "atomic", 1.0]
        },
        "hessian_probes": 8,
-       "hessian_targets": ["E1", "E2", "dE12", "half_squared_dE12"]
+       "hessian_targets": ["dE12", "half_squared_dE12"]
      },
+     "Fscut": 0.1,
      "acquisition": {
        "strategy": "largest",
-       "terms": {
-         "splitting": {"uncertainty": "ensemble_hvp_rms_half_squared_dE12", "cutoff": 0.05}
-       },
-       "eligibility": ["splitting"]
+       "terms": {"gap_curvature": {"uncertainty": "ensemble_hvp_rms_dE12", "cutoff": 10.0}},
+       "eligibility": ["force_max", "gap_curvature"]
      }
    }
 
@@ -137,11 +137,18 @@ negative gradient of its energy and both must use the same conversion factor.
 - ``dE12`` uses the curvature of Δ = E₂ − E₁, also in eV/Å².
 - ``half_squared_dE12`` uses the curvature of Δ²/2, in **eV²/Å²**.
   To express either score for Δ², multiply it by two.
-  The example cutoff of 0.05 eV²/Å² is illustrative. Calibrate it separately.
+
+The example cutoffs are illustrative. Calibrate a cutoff for each target.
 
 Near a crossing, state and gap curvatures can grow as the gap closes.
 The half-squared gap can remain smooth for an isolated pair. Its Hessian is
 :math:`g g^\mathsf{T} + \Delta (H_2 - H_1)`, with :math:`g = F_1 - F_2`.
+Away from a crossing the second term dominates, and the score is close to the
+gap times the ``dE12`` score. Frames with a wide gap then rank above frames
+near a crossing. Use ``dE12`` to compare frames over a wide range of gaps, and
+the half-squared gap for frames that already have small gaps, such as those
+from gap-seeking dynamics (see :doc:`excited_states`).
+
 At a zero of a smooth predicted gap only the first term remains, so the
 Hessian has rank at most one. A score alone cannot identify a conical
 intersection. ALF does not track state identity or mask small gaps.
