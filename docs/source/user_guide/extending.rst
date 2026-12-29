@@ -155,6 +155,26 @@ Labelers
 
 An engine that ASE supports needs no code; see :ref:`qm-ase-calculators`. Otherwise write a labeler task.
 
+**Hessian capabilities.** A force labeler can use ALF's :ref:`finite differences <qm-hessian-labels>`
+without implementing derivatives. To expose native calculations, pass a function as
+``@alf_task("QM", hessian_methods=available_derivatives)``. It takes ``(QM_config, properties_list)``
+and returns a set containing ``"native"`` for full matrices, ``"native_hvp"`` for direct products,
+both or neither. Inspect the configuration without starting the solver. Raise an error for invalid
+settings. Return an empty set only for a valid configuration without native derivatives.
+
+With an explicit ``hessian`` block, preflight passes the selected native method to the task in
+``QM_config["hessian"]["method"]`` or wraps the force task for displacements. The
+:ref:`finite-difference wrapper <qm-hessian-finite-differences>` takes one structure at a time.
+It calls a force task that accepts ``molecule_objects`` once with the center and all displacements,
+or a task that accepts ``molecule_object`` once per geometry. It removes the derivative settings
+and properties and can forward ``QM_scratch_dir``, ``sampler_config``, ``gpus_per_node``
+and ``master_directory``.
+
+Use ``alframework.qm_interfaces.hessian_labels`` for reproducible probes,
+projection and storage. For direct calls outside the coordinator, use its ``resolve_task`` with the
+task path, a copy of the QM configuration and the properties. Load the returned path and pass that
+updated configuration to ``check_labeler_task``.
+
 **Custom parser route.** Use this path when ASE does not support the engine or when ALF needs
 backend-specific parsing and convergence checks. Define a Parsl task with
 the ALF QM task signature:
@@ -385,7 +405,8 @@ by defining this function in ``my_package/selection.py``.
            selected.extend(rng.choice(group, size=min(limit, len(group)), replace=False))
        return selected
 
-In the ML configuration, put the function's options in ``settings`` (default ``{}``).
+In the ML configuration, put the function's options in ``settings`` (default
+``{}``). Here each composition contributes up to 100 frames.
 
 .. code-block:: json
 
@@ -399,9 +420,15 @@ In the ML configuration, put the function's options in ``settings`` (default ``{
 ``frames`` is a tuple of immutable ``TrainingFrame`` records. Each gives the absolute
 HDF5 file name (``shard``), the group path (``group``), the row within that group
 (``row``) and the atomic numbers without padding (``numbers``). Use the supplied NumPy
-generator ``rng`` for random draws. Return distinct zero-based positions in ``frames``.
-ALF uses them in input order. The subset must be nonempty and cover every element.
-If you also set ``max_structures`` or ``max_atoms``, ALF checks the result against that limit.
+generator ``rng`` for random draws. Return distinct zero-based positions in
+``frames``. A position indexes the whole tuple, whereas ``row`` starts over in
+each HDF5 group. ALF uses the selected frames in input order.
+
+The subset must be nonempty and cover every element in the training split.
+For a custom selector, ``max_structures`` and ``max_atoms`` are optional and
+mutually exclusive. If you set one, ALF checks the returned subset against
+it and rejects a result over budget. Only options inside ``settings`` reach
+the function as configuration arguments.
 
 Check the function on small inputs without reading a shard or training a model.
 
@@ -488,10 +515,11 @@ the last, which is farther from it than the first.
 Descriptors For Local Environments
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:ref:`training-environments` takes a function with the same arguments as a featurizer
-for FPS. Return a matrix of finite real values with one row per atom in input order,
-and the same width for every frame. There is no ``pooling`` setting. ALF compares rows of the
-same element by Euclidean distance.
+To customize :ref:`training-environments`, set ``features.method`` to a function
+with the same arguments as the :ref:`FPS featurizer <extending-training-fps>`.
+Return a matrix of finite real values with one row per atom in input order and
+the same width for every frame. Omit ``pooling`` and ``metric``. ALF compares
+rows of the same element by Euclidean distance.
 
 For example, SOAP vectors from `DScribe <https://singroup.github.io/dscribe/>`_ also
 describe angles between neighbors. They have many more entries than radial vectors and take

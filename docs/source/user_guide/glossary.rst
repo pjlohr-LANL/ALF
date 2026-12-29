@@ -28,8 +28,9 @@ Coordinator
    labels, and writes the status file. It runs no heavy computation itself.
 
 Ensemble and member
-   ALF trains several models, the members of an ensemble, on the same data with different seeds. Their
-   disagreement is the default uncertainty used to choose frames; a single model's NTK can replace it.
+   Each model in an ensemble is a member with its own seed and training split. By default,
+   ALF uses disagreement between members to choose frames for labeling. A single model can
+   use its own NTK uncertainty.
 
 Executor and worker
    A Parsl executor runs one kind of ALF task, such as ``alf_QM_executor``. Each of its blocks starts
@@ -58,6 +59,10 @@ Model ID and training ID
    Every training gets a new training ID. The model ID is the training whose ensemble samplers use now;
    it changes only when a training succeeds.
 
+NEB
+   The nudged elastic band method optimizes a reaction path represented by a sequence of
+   structures called images. See :ref:`samplers-batched-reactive`.
+
 NTK
    Neural tangent kernel: an estimate of one model's uncertainty from its parameter gradients, so a run
    can choose frames without an ensemble. See :doc:`uncertainty_sources`.
@@ -73,6 +78,10 @@ Shard
 Teacher and student
    A foundation model that labels structures in place of QM, and the smaller model trained on its
    labels. See :doc:`teacher_student`.
+
+Training selection
+   Choosing a subset of already labeled frames for each member after setting aside validation
+   and test data. See :ref:`training-selection`.
 
 Trajectory policy
    What a trajectory does after a frame is chosen: ``continue`` keeps sampling, ``stop`` ends it. See

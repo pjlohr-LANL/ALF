@@ -7,6 +7,12 @@
     white-space: normal;
 }
 
+/* Long task paths should wrap before they push other columns out of view. */
+.rst-content code.literal {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 @media screen and (max-width: 1200px) {
     .wy-nav-content {
         max-width: none;

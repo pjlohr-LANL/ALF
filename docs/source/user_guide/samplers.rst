@@ -53,8 +53,8 @@ Supported Sampler Tasks
      - Reaction-pathway active learning with reactant, transition-state, and
        product structures.
    * - ``alframework.samplers.batched_reactive.batched_reactive_task``
-     - Optimizes the NEB paths of several reactions together with TorchSim, and
-       returns the most uncertain image of each. See `Batched Reactive Sampler`_.
+     - Optimizes several NEB paths together with TorchSim and returns at most
+       one image per path for labeling. See `Batched Reactive Sampler`_.
      - Many reactions on one GPU.
 
 Choosing A Sampler
@@ -70,7 +70,7 @@ Use ``simple_mlmd_sampling_task`` for NeuroChem models, which need
 trajectory per task with ASE. ``simple_udd_sampling_task`` is the same task with an
 uncertainty bias; see `Uncertainty-Driven Dynamics`_.
 
-Use ``reactive_sampling`` to search reaction paths with NEB or dimer methods,
+Use ``reactive_sampling`` to search reaction paths with the nudged elastic band (NEB) or dimer method,
 starting from reactant, transition-state, and product structures. Use
 ``batched_reactive_task`` to run NEB for several reactions in one task.
 
@@ -850,7 +850,7 @@ These fields are used by ``reactive_sampling``.
    * - ``neb_steps``
      - Optimizer steps for each NEB round. Each dimer round runs up to 50 steps.
    * - ``Escut``, ``Fscut``
-     - Energy and force uncertainty thresholds.
+     - Thresholds for the ensemble's energy spread (eV) and mean force spread (eV/Å).
    * - ``Fmmult``
      - Multiplier applied to ``Fscut`` for maximum force uncertainty. The
        default is ``3.0``.
@@ -862,13 +862,16 @@ with any initial magnetic moments: NEB images between the endpoints take the
 reactant's, and dimer frames the transition state's. ORCA, Q-Chem, PySCF and
 Quantum ESPRESSO read the state there.
 
+.. _samplers-batched-reactive:
+
 Batched Reactive Sampler
 ------------------------
 
-``batched_reactive_task`` runs NEB for a batch of reactions from ``load_reactive_task``.
-TorchSim optimizes every image of every path together, on the mean energies and forces of
-the ensemble. It needs the ``neb`` extra (see :ref:`its installation <neb-install>`) and a
-``batched_calculator``, such as the loaders for HIPPYNN, MACE and UMA ensembles.
+``batched_reactive_task`` runs NEB for a batch of ground-state reactions from ``load_reactive_task``.
+TorchSim optimizes the intermediate images using the ensemble's mean energies and forces.
+Install the ``neb`` extra on sampler workers (see :ref:`installation instructions <neb-install>`).
+Set ``batched_calculator`` to an ensemble loader such as those for HIPPYNN, MACE and UMA.
+This example handles up to eight paths per task.
 
 .. code-block:: json
 
@@ -883,11 +886,14 @@ the ensemble. It needs the ``neb`` extra (see :ref:`its installation <neb-instal
      "Fscut": 0.3
    }
 
-Each round takes up to ``neb_steps`` optimizer steps on every path and then scores all its
-images, the reactant and product included. A path with an image over a cutoff stops and
-returns the image that ranks highest. The other paths continue until they converge, when
-the NEB force on every atom is below 0.04 eV/Å, or reach ``max_iter`` rounds. They return
-nothing to label.
+After each round, ALF scores every image, including the reactant and product. Each path
+stops at the first round with an eligible image and returns the highest-ranked eligible
+image from that round. Ties go to the image closest to the reactant in the sequence.
+
+If no image qualifies, optimization continues from the current path unless the path
+has converged, reached ``max_iter`` rounds or failed the distance check for every image.
+In those cases the path stops without a candidate. Convergence requires the NEB force
+on every atom to fall below 0.04 eV/Å.
 
 .. list-table::
    :header-rows: 1
@@ -896,33 +902,37 @@ nothing to label.
    * - Field
      - Meaning
    * - ``N_neb``
-     - Number of images between the reactant and the product.
+     - Number of intermediate images, at least one. The two endpoints are extra.
    * - ``neb_steps``
-     - Most optimizer steps in one round.
+     - Maximum number of optimizer steps per round.
    * - ``max_iter``
-     - Most rounds for one path.
+     - Maximum number of rounds per path.
    * - ``neb_interpolation``
-     - How a path starts. ``"idpp"`` (default) interpolates on the image dependent pair
-       potential (`Smidstrup et al., 2014 <https://doi.org/10.1063/1.4878664>`__), which
-       keeps atoms from passing too close to each other. ``"linear"`` moves each atom along
+     - How a path starts. ``"idpp"`` (default) uses the image-dependent pair
+       potential (`Smidstrup et al., 2014 <https://doi.org/10.1063/1.4878664>`__) to
+       reduce close contacts. ``"linear"`` moves each atom along
        a straight line. Both take the nearest periodic image of each atom.
    * - ``neb_through_ts``
      - Set to ``true`` to start each path through the builder's transition state. It becomes
-       the middle image, or the one before the middle for an even ``N_neb``, and is optimized
-       with the others. Needs ``N_neb`` of at least 3. The default is ``false``.
+       the middle image, or the first of the two middle images for even ``N_neb``. It moves
+       during optimization. This option requires ``N_neb`` of at least 3 and defaults to ``false``.
    * - ``Escut``, ``Fscut``, ``acquisition``
-     - Which images are eligible and how they rank, as in the multi-trajectory sampler; see
-       :doc:`acquisition`. ``acquisition.selection.mode`` must be ``first_trigger``, and
-       ``acquisition.force_atoms`` isn't available.
+     - By default, an image qualifies if the energy spread exceeds ``Escut`` (eV), the
+       mean force spread exceeds ``Fscut`` (eV/Å) or the maximum force spread exceeds
+       ``3 * Fscut``. The largest ratio of spread to cutoff sets the rank. See
+       :doc:`acquisition` for other eligibility and ranking options. Only ``first_trigger``
+       selection is supported. Omit ``acquisition.force_atoms`` and ``Fmmult``.
    * - ``distcut``
-     - Images with two atoms closer than this, in angstroms, aren't eligible unless
-       ``acquisition.distcut_frames`` is ``"label"``. A path whose images are all too close
-       stops. Without the setting, no distance is checked.
+     - Optional minimum interatomic distance in Å. With this setting, ALF rejects images
+       with a closer pair and stops the path if it rejects every image in a round.
+       Set ``acquisition.distcut_frames`` to ``"label"`` to make close contacts eligible
+       even below the uncertainty cutoffs. By default there is no distance cutoff.
 
-**Batch size.** Every step evaluates ``N_neb + 2`` structures for each path still running, so
-``batching.batch_size`` times ``N_neb + 2`` sets the memory a task needs. Reactions in a batch can
-differ in size and composition. Loaders that take a ``charge`` and ``spin`` apply them to the
-whole batch, and a reaction that records another state stops the task.
+**Batch size.** A full batch contains ``batching.batch_size * (N_neb + 2)`` images, 88 in
+the configuration above. Reduce ``batching.batch_size`` to save memory without changing
+the path resolution. Reactions can differ in size and composition. If the evaluator fixes
+``charge`` and ``spin`` for the batch, a conflicting state in the molecule metadata or
+the reactant's ``atoms.info`` stops the task.
 
 **Differences from** ``reactive_sampling``. TorchSim optimizes with FIRE, while the ASE sampler
 uses BFGS, so the same ``neb_steps`` relaxes a path by a different amount. The ASE sampler returns
@@ -930,10 +940,11 @@ the first image over a cutoff, counted from the reactant. There is no dimer sear
 remove ``reactive_sampling_method`` values that ask for one. Both keep the cell fixed, hold atoms
 under ``FixAtoms`` in place and label images without constraints.
 
-A reaction that can't be optimized, for example because its two ends are identical, ends with
-``trajectory_outcome`` ``"failed"`` and the reason in ``sampling_error``. The others continue.
-If every path of a task fails, the task fails with the first path's reason.
-Besides the multi-trajectory sampler's names for uncertainty and outcome, the metadata holds:
+**Outcomes.** Check ``trajectory_outcome`` for each path. An ``"eligible"`` path returns an
+image. A ``"completed"`` path reached convergence or the round limit without selecting one.
+A ``"rejected"`` path had a round in which every image failed the distance check. A
+``"failed"`` path records the reason in ``sampling_error`` and the other paths continue.
+If every path fails, the task reports the first path's error.
 
 .. list-table::
    :header-rows: 1
@@ -942,7 +953,8 @@ Besides the multi-trajectory sampler's names for uncertainty and outcome, the me
    * - Metadata
      - Meaning
    * - ``neb_image``
-     - The returned image. The reactant is 0 and the product ``N_neb + 1``.
+     - Index of the selected image, or ``None`` if none qualified. The reactant is 0 and
+       the product is ``N_neb + 1``.
    * - ``neb_rounds``
      - Rounds the path ran.
    * - ``neb_converged``

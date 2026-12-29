@@ -10,6 +10,9 @@ five starting structures. ALF sends up to five trajectories to each
 If fewer than five trajectories are ready, a partial batch can
 launch after five seconds.
 
+For curvature scoring or training with second derivatives, start from a fresh
+copy of the CPU example and follow :ref:`hessian-workflows`.
+
 Run It On A CPU
 ---------------
 

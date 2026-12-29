@@ -1696,9 +1696,10 @@ def test_every_fine_tuner_reads_ntk_rows_the_same_way(tmp_path, name):
     assert energy["rows"] == ["energy"] and energy["force_scale"] is None
     assert _ntk_tuner(name, tmp_path, energy).settings["ntk"] == energy
     assert "rows" not in ntk_estimator_options(energy) and ntk_estimator_options(energy)["force_scale"] is None
-    for ntk, message in (({"rows": ["energy", "forces", "hessian"]}, r'must be \["energy"\] or'),
-                         ({"rows": ["energy"], "hessian_scale": 1.0}, "takes settings from"),
-                         ({"rows": ["forces"]}, r'must be \["energy"\] or'),
+    for ntk, message in (({"rows": ["energy", "forces", "hessian"], "hessian_scale": 1.0},
+                          "doesn't train on Hessian labels"),
+                         ({"rows": ["energy"], "hessian_scale": 1.0}, "applies only when"),
+                         ({"rows": ["forces"]}, r'must be \["energy"\],'),
                          ({"rows": "energy"}, "list of distinct row kinds"),
                          ({"rows": ["energy"], "force_scale": 0.1}, "applies only when"),
                          ({"force_scale": None}, r"fine_tune\.ntk\.force_scale.*positive.*None"),

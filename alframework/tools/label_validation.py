@@ -13,7 +13,10 @@ ENERGY_NAME = re.compile(r'(?:energy|free_energy|E\d+|dE\d+|dE\d+_\d+)')
 FORCE_NAME = re.compile(r'(?:forces|F\d+)')
 # Stress is ASE's: a periodic cell's (1/V) dE/dε in Voigt order xx, yy, zz, yz, xz, xy, as ASE calculators give it.
 STRESS_NAME = re.compile(r'stress')
-SCOPES = ('system', 'atomic', 'pair_atomic')
+SCOPES = ('system', 'atomic', 'pair_atomic', 'atomic_matrix')
+# Hessian labels: the full Hessian, [N, 3, N, 3] (scope atomic_matrix), or its products H·v_j along k probes v_j,
+# 'hvp' [N, k, 3] with the probes 'hvp_probes' [N, k, 3] (scope atomic). One form per run.
+HESSIAN_KEY, HVP_KEY, HVP_PROBES_KEY = 'hessian', 'hvp', 'hvp_probes'
 
 
 def _property_scope(key, schema):
@@ -33,10 +36,44 @@ def _property_scope(key, schema):
     if FORCE_NAME.fullmatch(key) and scope != 'atomic':
         raise ValueError(f'properties_list[{key!r}] holds forces, so its scope is atomic, not {scope}: shards sort '
                          'atoms by atomic number, and only atomic properties are sorted with them.')
+    required = {HESSIAN_KEY: 'atomic_matrix', HVP_KEY: 'atomic', HVP_PROBES_KEY: 'atomic'}.get(key)
+    if required is not None and scope != required:
+        raise ValueError(f'properties_list[{key!r}] is a Hessian label, so its scope is {required}, not {scope}.')
     if STRESS_NAME.fullmatch(key) and scope != 'system':
         raise ValueError(f'properties_list[{key!r}] holds a stress, one per periodic cell, so its scope is system, '
                          f'not {scope}.')
     return scope
+
+
+def hessian_force_key(properties):
+    """Return the single ground-state force label whose derivatives define the Hessian."""
+    keys = [key for key in properties if FORCE_NAME.fullmatch(key)]
+    if len(keys) != 1 or keys[0] not in ('forces', 'F0'):
+        raise ValueError(f'Hessian labels require one force entry in properties_list for the ground state '
+                         f'(forces or F0). Received {keys!r}.')
+    return keys[0]
+
+
+def check_hessian_properties(properties):
+    """Raise ``ValueError`` unless the Hessian labels in ``properties_list`` are one form, whole, and in the force
+    units: ``hessian``, or ``hvp`` with ``hvp_probes``, whose multipliers are the force multiplier and 1."""
+    projected = {HVP_KEY, HVP_PROBES_KEY} & set(properties)
+    if projected and len(projected) == 1:
+        raise ValueError(f'properties_list needs both {HVP_KEY!r} and {HVP_PROBES_KEY!r}: a projected Hessian label '
+                         'is the products with the probes it used.')
+    if projected and HESSIAN_KEY in properties:
+        raise ValueError(f'properties_list stores the Hessian in one form: {HESSIAN_KEY!r}, or {HVP_KEY!r} with '
+                         f'{HVP_PROBES_KEY!r}, not both.')
+    hessian = [key for key in (HESSIAN_KEY, HVP_KEY) if key in properties]
+    if not hessian:
+        return
+    force = float(properties[hessian_force_key(properties)][2])
+    for key in hessian:
+        if float(properties[key][2]) != force:
+            raise ValueError(f'properties_list[{key!r}] must use the forces multiplier, {force}: a Hessian is a '
+                             'force per length, in the same units.')
+    if projected and float(properties[HVP_PROBES_KEY][2]) != 1.0:
+        raise ValueError(f'properties_list[{HVP_PROBES_KEY!r}] stores the probes as drawn; its multiplier is 1.')
 
 
 def check_properties_list(properties):
@@ -59,6 +96,8 @@ def check_properties_list(properties):
             raise ValueError(f'properties_list[{destinations[name]!r}] and properties_list[{key!r}] both store '
                              f'their values as {name!r}; give each its own dataset name.')
         destinations[name] = key
+
+    check_hessian_properties(properties)
 
 
 def require_stored_stress(properties, dataset, setting):
@@ -99,6 +138,44 @@ def validate_values(results):
             raise ValueError(f'Nonfinite label property {key!r}.')
 
 
+def validate_hessian_values(values, source):
+    """Require finite real derivatives before projection or training, including after dtype conversion."""
+    if values.dtype.kind not in 'iuf':
+        raise ValueError(f'{source} must contain real numeric values. Received dtype {values.dtype}.')
+    if not np.isfinite(values).all():
+        raise ValueError(f'{source} contains nonfinite values in {values.dtype}. Check the derivative and its units.')
+
+
+def validate_hessian_probes(values, source):
+    """Check every direction in a [probes, atoms, 3] array or a batch of such arrays."""
+    validate_hessian_values(values, source)
+    if not values.any(axis=(-2, -1)).all():
+        raise ValueError(f'{source} must contain a nonzero direction for each probe. Check the stored probe vectors.')
+
+
+def validate_hessian_matrix(matrix, source):
+    """Check symmetric Cartesian derivatives [3N, 3N], with a separate tolerance for each frame of a batch."""
+    size = matrix.shape[-1]
+    if not size:
+        raise ValueError(f'{source} must contain a nonempty Cartesian Hessian.')
+    matrices = matrix.reshape(-1, size, size)
+    # Process small matrices together and large matrices a few rows at a time, with at most 8 MiB
+    # of float64 differences at once.
+    rows = max(1, 2**20 // size)
+    batch = max(1, rows // size)
+    for start in range(0, len(matrices), batch):
+        block = matrices[start:start + batch]
+        extrema = np.stack((block.min(axis=(-2, -1)), block.max(axis=(-2, -1))))
+        validate_hessian_values(extrema, source)
+        tolerance = 1e-8 + 1e-4 * np.abs(extrema.astype(float)).max(axis=0)
+        for row in range(0, size, rows):
+            difference = np.subtract(block[:, row:row + rows], block.swapaxes(-1, -2)[:, row:row + rows], dtype=float)
+            if (np.abs(difference, out=difference).max(axis=(-2, -1)) > tolerance).any():
+                raise ValueError(f'{source} must contain a symmetric Cartesian Hessian for each frame. '
+                                 'Check the atom and coordinate order.')
+            del difference
+
+
 def validate_label(molecule, properties):
     """Raise ``ValueError`` unless a converged label can be stored: valid geometry, and every requested property
     present, numeric, of the right shape and finite after unit conversion. Values and units are not changed."""
@@ -130,10 +207,23 @@ def validate_label(molecule, properties):
         if scope == 'pair_atomic' and (array.ndim != 3 or array.shape[1:] != (len(atoms), 3)):
             raise ValueError(f'Label property {key!r} must have shape [pairs, {len(atoms)}, 3]; '
                              f'received {array.shape}.')
+        if scope == 'atomic_matrix' and array.shape != (len(atoms), 3, len(atoms), 3):
+            raise ValueError(f'Label property {key!r} must have shape (atoms, 3, atoms, 3).')
+        if key in (HVP_KEY, HVP_PROBES_KEY) and (array.ndim != 3 or array.shape[2] != 3 or not array.shape[1]):
+            raise ValueError(f'Label property {key!r} must have shape (atoms, probes, 3).')
         with np.errstate(over='ignore', invalid='ignore'):
             finite = np.isfinite(array * float(multiplier)).all()
         if not finite:
             raise ValueError(f'Label property {key!r} is nonfinite after unit conversion.')
+    if HESSIAN_KEY in properties:
+        validate_hessian_matrix(np.asarray(results[HESSIAN_KEY]).reshape(3 * len(atoms), -1), HESSIAN_KEY)
+    if HVP_KEY in properties:
+        products = np.asarray(results[HVP_KEY])
+        probes = np.asarray(results[HVP_PROBES_KEY])
+        if products.shape != probes.shape:
+            raise ValueError(f'{HVP_KEY!r} and {HVP_PROBES_KEY!r} must have the same shape: one product per probe.')
+        validate_hessian_values(products, HVP_KEY)
+        validate_hessian_probes(probes.swapaxes(0, 1), HVP_PROBES_KEY)
     validated_pair_index(molecule, properties)
 
 

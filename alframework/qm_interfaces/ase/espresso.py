@@ -161,10 +161,11 @@ def options_for_structure(options, atoms, metadata, QM_config, properties):
 
 
 def labeled_state(options, atoms):
-    """The charge and multiplicity ``pw.x`` labels a structure with, for the shard to store, as ORCA and Q-Chem
-    record theirs: what the structure doesn't give itself, ``input_data`` sets, a charge from ``tot_charge`` and a
-    multiplicity from ``tot_magnetization`` + 1. Without ``tot_magnetization`` no multiplicity is fixed, and none is
-    recorded."""
+    """Return the electronic state supplied by ``input_data`` for fields the structure omits.
+
+    Charge comes from ``tot_charge`` and multiplicity from ``abs(tot_magnetization) + 1``.
+    If the magnetization is unset, the input supplies no multiplicity.
+    """
     input_data = options.get('input_data', {})
     state = {}
     charge = _setting(input_data, 'system', 'tot_charge')

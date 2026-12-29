@@ -12,7 +12,7 @@ model at once. Peak memory scales with it, and the rows don't depend on it.
 from dataclasses import dataclass
 
 import torch
-from torch.func import grad, jacrev, jvp, vmap
+from torch.func import grad, jacrev, jvp, vjp, vmap
 
 from alframework.ml_interfaces.ntk.adapter import check_finite
 
@@ -243,6 +243,10 @@ def packed_force_rows(adapter, x, evaluate, counts, requests, sketch, *, engine,
     """
     keys = requests[0].row_keys
     sizes = [n if r.force_atom_indices is None else len(r.force_atom_indices) for r, n in zip(requests, counts)]
+    if "bilinear" in keys:
+        # The Hessian is block diagonal. Apply one direction per frame together, then take the
+        # inner product within each frame so no trajectory contributes to another's score.
+        u, v = (torch.cat([r.bilinear_probes[i] for r in requests], dim=1) for i in (0, 1))
 
     def ground_state(energies):
         if energies.shape != (1, len(counts)):
@@ -250,9 +254,12 @@ def packed_force_rows(adapter, x, evaluate, counts, requests, sketch, *, engine,
                              f"(1, {len(counts)}). Received {tuple(energies.shape)}.")
         return energies[0]
 
-    def outputs(energies, forces):
+    def outputs(energies, forces, hvp_of=None):
         result = {"energy": energies, "forces": forces}
         parts = forces.split(counts)
+        if "bilinear" in keys:
+            products = torch.stack([hvp_of(direction) for direction in v]) * u
+            result["bilinear"] = torch.stack([part.sum((-1, -2)) for part in products.split(counts, dim=1)])
         if "force_projection" in keys:
             result["force_projection"] = torch.stack([
                 torch.einsum("nc,knc->k", f, r.force_probes) for f, r in zip(parts, requests)])
@@ -267,15 +274,25 @@ def packed_force_rows(adapter, x, evaluate, counts, requests, sketch, *, engine,
             return energies.sum(), energies
 
         # Systems do not interact, so the derivative of the sum gives each system's own forces.
-        derivative, energies = grad(total, has_aux=True)(x)
+        gradient = grad(total, has_aux=True)
+        if "bilinear" in keys:
+            derivative, pullback, energies = vjp(gradient, x, has_aux=True)
+            return outputs(energies, -derivative, lambda direction: pullback(direction)[0])
+        derivative, energies = gradient(x)
         return outputs(energies, -derivative)
 
     def reverse():
         energies = ground_state(evaluate(x.requires_grad_(True)))
-        gradient = None
-        if energies.requires_grad:
-            gradient, = torch.autograd.grad(energies.sum(), x, allow_unused=True, create_graph=True)
-        return outputs(energies, torch.zeros_like(x) if gradient is None else -gradient)
+
+        def gradient(value, direction=None):
+            if value.requires_grad:
+                result, = torch.autograd.grad(value, x, grad_outputs=direction, allow_unused=True, create_graph=True)
+                if result is not None:
+                    return result
+            return torch.zeros_like(x)
+
+        derivative = gradient(energies.sum())
+        return outputs(energies, -derivative, lambda direction: gradient(derivative, direction))
 
     n_outputs = sum(r.output_count(1, n) for r, n in zip(requests, counts))
     # Use the same derivative block sizes as single-structure scoring.

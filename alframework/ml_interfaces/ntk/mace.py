@@ -251,7 +251,8 @@ def load_mace_ntk_estimator(member_directory, device="cpu", *, head=None):
 
 
 def load_mace_ntk(model_directory, device="cuda:0", *, member=0, head=None, force_score="projected",
-                  force_probes=8, energy_score=False, pick_force_probes=8):
+                  force_probes=8, energy_score=False, pick_force_probes=8, hessian_probes=0,
+                  pick_hessian_probes=8):
     """Load one fine-tuned MACE copy for packed dynamics with NTK acquisition, molecular or periodic. A copy that reads
     charge and spin samples neutral singlets, and refuses structures recorded in another state."""
     from alframework.ml_interfaces.fine_tuning.mace import reads_charge_and_spin
@@ -259,7 +260,8 @@ def load_mace_ntk(model_directory, device="cuda:0", *, member=0, head=None, forc
 
     estimator = load_mace_ntk_estimator(select_member(model_directory, member), device=device, head=head)
     evaluator = GroundStateNTKPackedEvaluator(estimator, force_score=force_score, force_probes=force_probes,
-                                              energy_score=energy_score, pick_force_probes=pick_force_probes)
+                                              energy_score=energy_score, pick_force_probes=pick_force_probes,
+                                              hessian_probes=hessian_probes, pick_hessian_probes=pick_hessian_probes)
     if reads_charge_and_spin(estimator.adapter.model):
         evaluator.charge, evaluator.spin = NEUTRAL_SINGLET
     return evaluator

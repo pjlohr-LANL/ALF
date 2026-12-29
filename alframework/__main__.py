@@ -27,6 +27,7 @@ import copy
 np.set_printoptions(threshold=np.inf)
 
 import parsl
+from alframework.qm_interfaces.hessian_labels import resolve_task as resolve_hessian_task
 from alframework.tools.config import build_input_dict, coordinator_poll_interval, load_module_from_string, load_workflow_configs
 from alframework.tools.data_shards import store_current_data
 from alframework.tools.parsl_tasks import (
@@ -405,6 +406,8 @@ if testing:
     exit()
 
 save_at_exit(parsl.dfk(), save_finished_work)
+save_at_exit(parsl.dfk(), lambda: sampling.write_species(final=True))
+sampling.write_species()  # Refresh the short list if the fraction changed on restart.
 
 ########################
 # Step 5: Bootstraping #
@@ -579,6 +582,12 @@ while True:
             reloaded.master = master_startup.restore(reloaded.master)
             reloaded.sampler = sampling.keep_startup_settings(reloaded.sampler)
             reloaded.QM = labeling.keep_startup_settings(reloaded.QM)
+            if 'hessian' in reloaded.QM and files == checked_files:
+                reloaded.QM = QM_config  # Reuse the resolved method without consulting the backend on each poll.
+            elif resolve_hessian_task(reloaded.master['QM_task'], reloaded.QM,
+                                      reloaded.master['properties_list']) != labeling.qm_task_path:
+                raise ValueError('The Hessian calculation needs a different task. Restart with a separate label '
+                                 'directory to change between native derivatives and finite differences.')
             # Edits the running coordinators couldn't work with are refused, as they would be at startup.
             check_loop_settings(reloaded.master)
             sampling.check_reloaded(reloaded.master)
@@ -685,6 +694,7 @@ while True:
             # Labeling holds what it needs; releasing these lets each structure go once its QM task finishes,
             # instead of the whole harvest staying in memory for the rest of the run.
             sampler_results = structure = None
+        sampling.write_species()
     with loop_timer.phase('qm_submit'):
         if admitting:
             # Likewise partial QM batches that hold builders back while no builder or sampler runs.
@@ -790,6 +800,7 @@ while True:
 # Release the allocations; a run without a label budget never reaches this.
 parsl.dfk().cleanup()
 sampling.cleanup_frames()
+sampling.write_species(final=True)
 if newest_training_has_no_model(status):
     print("The last training, {:04d}, failed, so the newest model is {:04d}, which has not trained on the newest "
           "labels. Fix the cause and run the same command again to repeat the training.".format(

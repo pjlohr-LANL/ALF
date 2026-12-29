@@ -50,6 +50,9 @@ Supported QM Packages
    * - Foundation models, such as MACE and UMA
      - ``alframework.qm_interfaces.teacher_interface.teacher_batch_task`` or ``teacher_task``,
        to label with a model instead of QM. See :ref:`qm-teacher-labeling`.
+   * - Ground-state Hessians or Hessian-vector products
+     - Keep the force labeler and choose a derivative with ``hessian.method`` in the QM configuration.
+       See :ref:`qm-hessian-labels` for native derivatives and finite differences.
 
 When a QM engine already has a reliable ASE calculator, the generic ASE task is
 usually the easiest integration route. Write a small QM config that identifies
@@ -139,9 +142,9 @@ QM configuration
    workflow. These choices should be made explicitly in the engine-specific QM
    configuration and checked against the intended chemistry. For ORCA and
    Q-Chem, the method, basis, and property requests come from the configured
-   input/rem blocks. The legacy ORCA generator uses a neutral singlet; the
+   input/rem blocks. The legacy ORCA generator uses a neutral singlet. The
    legacy Q-Chem task uses the molecule's ``charge`` and ``mult`` metadata,
-   defaulting to 0 and 1, and so do ORCA and Q-Chem through ASE.
+   defaulting to 0 and 1. For the state used by ASE, see :ref:`qm-ase-orca-qchem`.
 
 For HPC runs, the QM command and Parsl resource configuration must agree. For
 example, an MPI VASP command such as ``srun -n 128 vasp_std`` should be paired
@@ -212,6 +215,11 @@ mix the two. ``ASE_calculator``, ``QM_run_command``, ``batching``,
 ALF settings, never calculator options, and ALF sets ``atoms``, ``directory`` and ``command`` itself, so
 ``input`` can't contain them. ``label`` may be a file name, without a directory.
 Calculators that run in ALF's process, such as EMT, need no ``QM_run_command``.
+
+For :ref:`Hessian labels <qm-hessian-labels>`, choose the derivative with ``hessian.method``.
+When ``properties_list`` requests Hessian labels, ALF reads the top-level ``hessian`` and
+``hessian_probes`` settings. Put any calculator options with those names inside ``input``.
+For runs without Hessian labels, both names remain available as flat calculator options.
 
 ALF checks the configuration when the coordinator starts. For each label it then creates a fresh
 calculator in a fresh scratch directory (moving one left by an earlier attempt to ``.previous-N``),
@@ -368,11 +376,12 @@ Q-Chem
    ``"no_reorient": "true"`` to ``input``.
 
 Charge, spin and units
-   ALF copies the molecule's ``charge`` and ``mult`` metadata into the atoms given to the calculator; the
-   configured ``charge`` and ``mult`` (``multiplicity`` for Q-Chem) apply when a molecule has none, and
-   otherwise 0 and 1. Both must be integers, and the multiplicity positive. The multiplicity must also suit
-   the electrons, the atomic numbers' sum minus the charge: ``mult - 1`` unpaired electrons, no more than
-   there are and of the same parity. The PySCF and coupled-cluster labelers, the teacher and the defect
+   For each of ``charge`` and ``mult``, ALF checks the molecule's metadata first, then ``atoms.info``,
+   then the calculator's ``input``. In ``input``, use ``mult`` for ORCA and ``multiplicity`` for Q-Chem.
+   Charge defaults to 0 and multiplicity to 1. Both must be integers, and multiplicity must be positive.
+   ALF subtracts the charge from the sum of the atomic numbers to get the electron count.
+   The number of unpaired electrons (``mult - 1``) must have the same parity as the electron
+   count and cannot exceed it. The PySCF and coupled-cluster labelers, the teacher and the defect
    builders apply the same check. The label's metadata records the charge and multiplicity used, so the
    shard stores the same state as the calculation.
 
@@ -688,8 +697,10 @@ Quantum ESPRESSO
      }
    }
 
-``pw.x`` settings go in ``input_data``, by namelist section, in any letter case, and ``pseudopotentials``
-names a file in ``pseudo_dir`` for each element. ALF labels single points, so ``calculation`` must be ``scf`` or unset.
+In ``pseudopotentials``, replace the placeholders ``X`` and ``Y`` with your element symbols.
+Map each symbol to a file in ``pseudo_dir``. Group ``pw.x`` settings in ``input_data`` by
+namelist section, in any letter case.
+ALF labels single points, so ``calculation`` must be ``scf`` or unset.
 Hybrid functionals aren't supported, because ASE doesn't read the final energy ``pw.x`` prints for them. ALF stops at
 startup when ``input_dft`` names one, and fails the label when the pseudopotentials set one.
 For each structure, ALF adds:
@@ -697,21 +708,23 @@ For each structure, ALF adds:
 * ``tprnfor`` when ``properties_list`` asks for forces, and ``tstress`` when it asks for stress;
 * a Γ-centered mesh from ``kpoint_spacing_A_inv``, as for VASP: one point along each axis the builder
   lists in ``vacuum_axes``, and enough along the others to meet the spacing;
-* the structure's own ``charge`` and multiplicity, when the builder gives them, as ``tot_charge``, and
-  ``nspin: 2`` with ``tot_magnetization``. ``input_data`` can't set these to other values: a
-  structure with ``mult`` 1 fails if ``tot_magnetization`` is configured as anything but 0. A
-  structure without its own is labeled with the ``tot_charge`` and ``tot_magnetization`` that
-  ``input_data`` sets, which must be whole numbers, and its label stores that charge and the
-  multiplicity ``tot_magnetization`` + 1.
+* ``tot_charge`` when the structure supplies ``charge``, and ``nspin: 2`` with
+  ``tot_magnetization`` equal to ``mult - 1`` when the structure supplies ``mult`` above 1.
+
+ALF rejects conflicting values in ``input_data``. For a singlet (``mult: 1``), leave
+``tot_magnetization`` unset or set it to 0. If the structure omits its charge or multiplicity,
+ALF uses the corresponding ``tot_charge`` or ``tot_magnetization`` from ``input_data`` when
+provided. These must be whole numbers. The label records the charge and the multiplicity
+``abs(tot_magnetization) + 1`` when those values are specified.
 
 After each run, ALF reads ``pw.x``'s output and fails the label unless the run printed ``JOB DONE``,
 holds exactly one SCF, which converged, and printed the structure ALF sent: the same elements in the
 same order, the same cell, and the same positions modulo the cell. ASE would otherwise read the last
 energy printed, converged or not.
 
-A structure that is periodic in no direction is a molecule in a box: ``pw.x`` is still periodic, so its
-cell must hold enough vacuum, and ALF uses the Γ point alone. Without ``kpoint_spacing_A_inv``, give
-``kpts`` in ``input``, or leave it out for the Γ point.
+For a nonperiodic structure, ``pw.x`` still repeats the cell, so provide enough vacuum around the
+molecule. With ``kpoint_spacing_A_inv``, ALF uses just the Γ point for these structures. Without
+it, set ``kpts`` or ``kspacing`` in ``input``, or omit both for the Γ point.
 
 ``pw.x`` treats a charged molecule in a box as a periodic array of charges in a neutralizing background,
 and a polar one as interacting with its images. To label isolated molecules, set ``assume_isolated`` in
@@ -739,10 +752,11 @@ derivatives of, as both ``energy`` and ``free_energy``, in eV. Store it as ``ene
 Amsterdam Modeling Suite Through ASE
 -------------------------------------
 
-Select ``alframework.qm_interfaces.ase.generic.ase_calculator_task`` in the master configuration.
-Install the ``ams`` extra on the coordinator and QM workers. Set up AMS, including ``AMSBIN`` and
-the license, in the workers' environment. Leave ``QM_run_command`` unset. Each label runs a
-separate job under ``plams/ams`` in the molecule's scratch directory.
+Use ``alframework.qm_interfaces.ase.generic.ase_calculator_task`` to label molecules with ADF
+or periodic cells with BAND. Install the ``ams`` extra on the coordinator and QM workers for
+PLAMS. The workers also need a licensed AMS installation with ``AMSBIN`` set. Leave
+``QM_run_command`` unset. Each label runs a separate job under ``plams/ams`` in the
+molecule's scratch directory.
 
 This QM configuration selects ADF for molecular single points through
 `PLAMS's ASE calculator <https://www.scm.com/doc/plams/interfaces/amscalculator.html>`__.
@@ -761,20 +775,12 @@ This QM configuration selects ADF for molecular single points through
      }
    }
 
-``input.settings`` holds the PLAMS job settings. Inside ``settings.input``, give an ``ams``
-block and one engine block. ``Task`` defaults to ``SinglePoint``. ALF supplies ``System``,
-including the geometry and charge. Use named settings in these blocks and ``ams.Properties``
-so PLAMS writes every setting ALF adds. Omit ``Gradients`` and ``StressTensor`` from
-``ams.Properties``. ALF requests them from ``properties_list``. For parallel execution, set
-``settings.runscript.nproc`` to the number of processes available to one QM job.
-
-**Restarts.** ALF compares PLAMS keyword names without regard to capitalization, including
-in nested blocks and in existing label records. For example, ``Task`` and ``task`` name the
-same setting. Give each keyword only once per block. If two spellings occur together,
-the startup check reports the block and both values. Write the keyword alone as the JSON
-key, without spaces. For example, use ``"EngineRestart": "A.rkf"``. ALF preserves the spelling of
-file names and the order of repeated blocks. Changing either can change the method and
-stops a restart. Changing ``settings.runscript.nproc`` alone is safe.
+Give ``input.settings.input`` two blocks, ``ams`` and one engine such as ``ADF``.
+``SinglePoint`` is the only supported task and the default. ALF supplies the ``System`` block
+with geometry and charge. Use named settings in the driver, engine and ``ams.Properties``
+blocks. Omit ``Gradients`` and ``StressTensor`` from ``ams.Properties``. ALF requests them
+based on ``properties_list``. For parallel execution, set ``input.settings.runscript.nproc``
+to the number of processes available to one QM job.
 
 **Charge and spin.** For each of ``charge`` and ``mult``, ALF uses the molecule's metadata,
 then ``atoms.info``, then the value alongside ``settings`` under ``input``. The defaults are 0
@@ -787,17 +793,23 @@ or BAND's ``EnforcedSpinPolarization``. Omit these spin keys, ``Occupations``, `
 and ``UnpairedElectrons`` from the engine block. Other engines, such as DFTB, require ``mult``
 equal to 1 through this adapter.
 
-**Properties and units.** Request ``energy`` (eV) and ``forces`` (eV/Å) in ``properties_list``
-with multipliers of 1.0. PLAMS requests gradients for forces. ADF labels nonperiodic molecules
-and reports an energy relative to its `reference fragments <https://www.scm.com/doc/ADF/Input/Results_Output.html>`__.
-Keep different energy references in separate label directories. For a fully periodic cell and
-an engine that provides stress, such as BAND, request ``stress`` (eV/Å³, system scope). PLAMS
-returns the six components in ASE order ``xx, yy, zz, yz, xz, xy``. Failed jobs leave the
-structure unconverged, with a diagnostic in ``qm_error``.
+**Properties and units.** In ``properties_list``, use a multiplier of 1.0 for each property.
+The ADF adapter accepts only nonperiodic molecules and supports ``energy`` (eV) and ``forces`` (eV/Å).
+ADF reports energy relative to its `reference fragments <https://www.scm.com/doc/ADF/Input/Results_Output.html>`__.
+Keep different energy references in separate label directories. For cells periodic in all
+three directions, engines such as BAND can also provide :ref:`stress <qm-stress-labels>`
+(eV/Å³, system scope). ALF rejects partially periodic structures for all AMS engines.
 
 ADF must report full `SCF convergence <https://www.scm.com/doc/ADF/Input/SCF.html>`__.
 Meeting only its secondary threshold can give a normal exit with a warning, which ALF rejects.
 For BAND and DFTB, ALF checks the self-consistency flag when the engine reports one.
+Failed jobs leave the structure unconverged, with a diagnostic in ``qm_error``.
+
+**Restarts.** ALF ignores changes to the process count and to the capitalization of PLAMS
+keywords, including those in nested blocks and existing label records. Give each keyword
+once per block. If both ``Task`` and ``task`` occur, the startup check identifies the block and
+both values. Put data in the value, as in ``"EngineRestart": "A.rkf"``. Changing the spelling
+of a file name or the order of repeated blocks stops a restart.
 
 .. _qm-interfaces-pyscf:
 
@@ -833,6 +845,9 @@ code.
        :doc:`excited_states`.
    * - ``stress``
      - Periodic stress in eV/Å³, in ASE's order and sign, ``(1/V) dE/dε``.
+   * - ``hessian`` or ``hvp`` and ``hvp_probes``
+     - Molecular ground-state Hessian in eV/Å², stored in full or projected along dimensionless probes.
+       See :ref:`qm-hessian-labels`.
 
 For ground-state labels:
 
@@ -1202,6 +1217,243 @@ that frame. Add ``NO_REORIENT TRUE`` to ``rem`` to keep the structure's own. Whe
 with the structure it sent, and a label with forces, a dipole or a quadrupole in another frame is unconverged. A
 quadrupole, and the dipole of a charged molecule, also need the same origin.
 
+.. _qm-hessian-labels:
+
+Hessian Labels
+--------------
+
+To :ref:`rank frames by curvature uncertainty <water-curvature-score>`, you can
+keep your energy and force labels. Request Hessian labels to train on second
+derivatives of the energy or to include Hessian rows in an NTK basis for
+:ref:`adaptive-ntk-selection`.
+
+Choose **projected labels** to limit storage or **full matrices** to draw
+new directions during training. For N atoms and k directions, the two
+forms use 6Nk and 9N² numbers per frame, respectively. Choose one form
+in ``properties_list``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 30 48
+
+   * - Form
+     - ``properties_list`` entries
+     - Stored per frame
+   * - Projected
+     - ``"hvp": ["hvp", "atomic", m]`` and ``"hvp_probes": ["hvp_probes", "atomic", 1.0]``
+     - Products H·v and their directions v, each ``[N, k, 3]``.
+   * - Full
+     - ``"hessian": ["hessian", "atomic_matrix", m]``
+     - The whole Hessian, ``[N, 3, N, 3]``.
+
+Include one ground-state force entry in ``properties_list``, either ``forces``
+or ``F0``. ALF rejects excited-state forces such as ``F1`` for these labels.
+Replace ``m`` with the force multiplier. ALF measures displacements in Å, so
+forces in eV/Å give matrices and products in eV/Å². Directions are dimensionless.
+
+For `Projected Hessian Learning <https://arxiv.org/abs/2603.04523>`_, add
+``"hessian_probes": {"count": 2, "seed": 0}`` to the QM configuration to
+draw two directions per frame. Set ``count`` to any positive integer k.
+ALF combines the frame's molecule ID with the optional nonnegative integer
+``seed`` (default 0) to draw unnormalized Gaussian directions. Omit
+``hessian_probes`` for a full matrix.
+
+Supply real, finite derivatives and nonzero probe directions. A product may be zero.
+For each native Hessian, the largest difference between opposite entries must be at most
+10⁻⁸ eV/Å² plus 10⁻⁴ times the largest absolute entry. ALF averages the two triangles
+after this check. For finite differences, columns can have different truncation errors,
+so ALF symmetrizes the completed matrix before checking the stored label.
+
+For Hessian training, every frame needs a Hessian label. To add Hessians to existing energy and force labels,
+relabel those frames in a separate label directory. HIPPYNN training pads each full Hessian to the largest frame, so
+it holds frames × (3N\ :sub:`max`)² numbers in memory. Use the projected form for datasets with many frames or a few
+large ones.
+
+Choosing A Derivative
+~~~~~~~~~~~~~~~~~~~~~
+
+Keep your ground-state force labeler as ``QM_task``. The following three fragments show how to
+request eight Hessian-vector products from molecular PySCF and train HIPPYNN on them.
+
+**Master configuration.** Set ``QM_task`` and ``properties_list``. The first string in each
+property entry names the dataset that HIPPYNN will read.
+
+.. code-block:: json
+
+   {
+     "QM_task": "alframework.qm_interfaces.pyscf.pyscf_task",
+     "properties_list": {
+       "E0": ["energy", "system", 1.0],
+       "F0": ["forces", "atomic", 1.0],
+       "hvp": ["hvp", "atomic", 1.0],
+       "hvp_probes": ["hvp_probes", "atomic", 1.0]
+     }
+   }
+
+**QM configuration** (``QM_config_path``). Set ``hessian.method`` to ``"auto"`` to prefer direct
+products. Here ALF can use a step of 0.005 Å if the labeler needs finite differences.
+
+.. code-block:: json
+
+   {
+     "backend": "cpu",
+     "basis": "def2-svp",
+     "xc": "pbe0",
+     "hessian": {"method": "auto", "finite_difference_step": 0.005},
+     "hessian_probes": {"count": 8, "seed": 0}
+   }
+
+**HIPPYNN training configuration** (``ML_config_path``). Match the keys to the dataset names
+in the master configuration.
+
+.. code-block:: json
+
+   {
+     "energy_key": "energy",
+     "force_key": "forces",
+     "hvp_key": "hvp",
+     "hvp_probe_key": "hvp_probes"
+   }
+
+**Full matrix.** To switch this example to full Hessians, change all three files.
+
+- In ``properties_list``, replace ``hvp`` and ``hvp_probes`` with ``"hessian": ["hessian", "atomic_matrix", 1.0]``.
+- In the QM configuration, remove ``hessian_probes``.
+- In the ML configuration, replace ``hvp_key`` and ``hvp_probe_key`` with ``"hessian_key": "hessian"``.
+  See :ref:`hippynn-hessian-training` for the loss settings.
+
+The ``hessian.method`` setting controls how the labeler computes either form.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - ``hessian.method``
+     - Calculation
+   * - ``auto``
+     - For products, prefer direct products, then project a native full matrix. For a full Hessian,
+       request the native matrix. If the labeler advertises neither suitable route, use ALF finite differences.
+   * - ``native``
+     - Require the labeler's full Hessian. ALF projects it if the run stores products.
+   * - ``native_hvp``
+     - Require direct Hessian-vector products. Use only with ``hvp`` and ``hvp_probes``.
+   * - ``finite_difference``
+     - Displace the structure and use the configured force labeler, even if it supplies native derivatives.
+
+Set a positive ``hessian.finite_difference_step`` in Å for finite differences. With ``auto``, omitting the
+step stops preflight if ALF would need displacements. Omit the step for both native methods.
+With an explicit ``hessian`` block, ``--check_config`` reports the selected method and the number of
+extra force evaluations ALF requests. A native calculation may do additional work internally.
+ALF chooses the method before labeling. A solver failure, unsupported structure or malformed
+derivative fails the label without switching methods.
+
+Native Derivatives
+~~~~~~~~~~~~~~~~~~
+
+- ``pyscf_task`` supports molecular ground states. On CPU, ``native_hvp`` reuses one converged SCF
+  calculation and one PySCF ``Hessian().gen_hop()`` response operator for all probes. This avoids
+  assembling the final matrix, though PySCF can still allocate quadratic intermediates. Use ``native``
+  for methods with dispersion or geometric counterpoise corrections and for GPU4PySCF. Choose a method
+  and backend that support the derivative.
+
+  For periodic cells, set ``hessian.method`` to ``finite_difference`` and give a positive
+  ``hessian.finite_difference_step`` in Å. With a ``periodic`` block or a stress request, ``auto`` also
+  selects finite differences and requires the step. Omitting the ``hessian`` block requests a native
+  matrix by default, so ``--check_config`` rejects that combination for periodic PySCF.
+
+  A single nonperiodic atom can only translate. After a successful calculation, ALF supplies
+  an exact zero matrix or zero products for that atom. On restart, ALF checks older native
+  PySCF datasets for nonzero one-atom derivatives. Relabel affected structures in a separate
+  directory. When using ``PySCFCalculator.calculate`` directly, each call clears the previous
+  results, including derivatives computed for a different geometry or set of directions.
+
+  **Translation check.** Translating a molecule should leave every force unchanged. A coarse integration
+  grid can violate this condition even for a converged calculation with a symmetric Hessian. ALF sums
+  the matrix or direct products over the output atoms and takes the Frobenius norm of the sum.
+  The label fails when this residual exceeds both 2% of the derivative's Frobenius norm and
+  0.1 eV/Å² times the norm of the directions. That norm is √(3N) for the Cartesian unit vectors of
+  a full matrix with N atoms, or the Frobenius norm of the stacked probes for direct products.
+  This check misses errors that preserve translational symmetry. If it fails, raise ``grids_level``
+  or use finite differences and check a few representative structures.
+- For ``ase_calculator_task``, a generic calculator can support either native method or both.
+  For ``native``, advertise the ASE property ``hessian`` or provide ``get_hessian(atoms)``.
+  For ``native_hvp``, provide ``get_hessian_vector_products(atoms, directions)``. Both the
+  dimensionless directions and the returned products have shape ``[probes, atoms, 3]``.
+  ALF stores them as ``[atoms, probes, 3]`` per frame. Return real Cartesian derivatives in
+  eV/Å² in the input atom order, without mass weighting. Use finite differences for
+  calculators handled by ALF's code-specific ASE adapters.
+- ``teacher_task`` and ``teacher_batch_task`` can use any teacher with ``hessians(atoms_list)``, such as an ASE
+  teacher whose calculator has ``get_hessian``. Return one finite matrix per structure, as ``[3N, 3N]``,
+  ``[N, 3, N, 3]`` or ``[3N, N, 3]``, in eV/Å². ALF resets the ASE calculator for each Hessian so that
+  structures at the same geometry can have different charges or spin multiplicities. For the method
+  selector to use this route, the loader must declare ``supports_hessian = True``.
+
+Without a ``hessian`` block, PySCF and compatible teachers use the full matrix for either stored form.
+Generic ASE requires an explicit block for Hessian labels.
+
+.. _qm-hessian-finite-differences:
+
+Finite Differences
+~~~~~~~~~~~~~~~~~~
+
+ALF takes central differences of forces for labelers such as the MACE and UMA teachers, VASP and
+ground-state PySEQM. You can also configure the wrapper directly. Set ``QM_task`` to
+``alframework.qm_interfaces.finite_difference_hessian.finite_difference_hessian_task``, omit the
+``hessian`` block, and set ``inner_task`` to the force task's import string and ``finite_difference``
+to ``{"step": 0.005}`` in the QM configuration. Keep the force labeler's settings and any probes.
+
+With finite differences, the **projected form** costs two force calculations per probe, at x ± εv,
+for a total of 2k + 1 per frame.
+The **full form** costs two per Cartesian coordinate, for a total of 6N + 1. The displacement step is ε
+in Å. Central differences are exact for a quadratic energy and otherwise err by about ε². The SCF convergence
+tolerance limits how small ε can usefully be.
+
+**Batching.** The wrapper handles one frame at a time. Omit ``batching.mode`` or set it to
+``"sequential"``, even when the inner labeler accepts batches. A labeler that takes
+``molecule_objects`` gets the center and all its displacements in one call. Omit
+``data_by_reference`` from the master configuration. Both ``sampler_frames`` and ``labels``
+require native QM batching, which the wrapper cannot use.
+
+Each displacement gets its own ID and the center keeps the frame ID.
+A custom labeler can return results in any order. Return
+each ID once with its original geometry and atom order. ALF checks these before computing differences.
+A failed displaced calculation fails the frame. Check ``qm_failed_stage`` for the displacement
+and ``qm_error`` for the reason the force labeler reported.
+
+**Electronic states.** Keep the charge and spin multiplicity fixed across the calculation. ALF compares
+each displacement's ``charge`` and ``mult`` with the center, reading each field from ALF metadata first,
+then ``atoms.info``. Report each field consistently for all structures or omit it throughout. A mismatch
+fails the frame and ``qm_failed_stage`` names the displacement.
+
+Two calculations with the same charge and multiplicity can still converge to different electronic states.
+ALF checks the forces and, when available, the energies. If either check fails, ``qm_failed_stage`` is
+``differences`` and ``qm_error`` names the displacement.
+
+- **Forces.** ALF compares each pair of displaced forces with the undisplaced ones. The frame fails if
+  \|F(x + εv) + F(x - εv) - 2F(x)\| on any atom exceeds both 0.01 eV/Å and 25 ε, with ε in Å, times the frame's
+  largest \|F(x - εv) - F(x + εv)\|. The limit follows the anharmonicity of the energy, so a smaller step detects
+  smaller jumps.
+- **Energies.** Forces are the negative gradient of energy. ALF compares the measured energy change
+  with the negative work of the forces along the displacement d = εv. For smeared occupations the
+  relevant quantity is the free energy, so ALF prefers ``free_energy`` when available. This check
+  requires a ground-state energy in ``properties_list``.
+
+  The tolerance is the larger of 0.02 eV and 10% of the estimated harmonic energy
+  ``|d · (F(x - d) - F(x + d))| / 4``. The symmetric force difference removes the linear contribution
+  away from equilibrium. For single-precision totals, ALF adds half a rounding interval for each
+  energy in the difference, converted to eV. ALF uses ``label_source.dtype`` when declared. Otherwise
+  the totals must be float32 values or Python floats that all round-trip exactly through float32.
+
+The limits assume that the multipliers in ``properties_list`` give eV and eV/Å. A small change of
+state can escape both checks. Inconsistent energies and forces can also cause a failure on one
+state. Check the electronic solutions and convergence settings before changing the displacement.
+
+**Restarts.** ALF records the effective method, stored form and any probe count and seed.
+Finite differences also record the displacement step, inner task and its label source.
+Use a separate label directory to change these settings. For a :ref:`teacher <qm-teacher-labeling>`,
+ALF also checks the checkpoint and model head on restart unless ``teacher.allow_mixed_labels``
+is ``true``.
+
 .. _qm-interfaces-layout:
 
 Module Paths
@@ -1223,6 +1475,8 @@ The paths below start with ``alframework.qm_interfaces``.
 ``legacy``
    The older ORCA, Q-Chem and VASP interfaces, which write their programs' input and parse the output
    themselves: ``legacy.orca5_interface``, ``legacy.qchem_DFT_interface`` and ``legacy.vaspase_interface``.
+``finite_difference_hessian``, ``hessian_labels``
+   ``finite_difference_hessian_task``, and the stored forms of Hessian labels. See :ref:`qm-hessian-labels`.
 ``pyscf``, ``pyseqm_interface``, ``teacher_interface``
    PySCF and GPU4PySCF, PySEQM, and foundation-model teachers. ``pyscf.coupled_cluster`` holds the coupled
    cluster calculator; see :ref:`qm-coupled-cluster`.
@@ -1287,6 +1541,7 @@ You can link from this guide directly to API pages:
 Related Examples
 ----------------
 
+- :ref:`water-ams` uses ``qm_config_ams.json`` to label molecular clusters.
 - ORCA through ASE: :doc:`../examples/simple_water`, :doc:`../examples/reactive_sampling`,
   :doc:`../examples/seeded_active_learning`, :doc:`../examples/fine_tuning`,
   :doc:`../examples/mace_fine_tuning`, and :doc:`../examples/uma_fine_tuning`. :doc:`../examples/il`

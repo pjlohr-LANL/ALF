@@ -61,8 +61,9 @@ These are read once at startup, so changing them requires a restart:
 
 * In the master config: the Parsl configuration, the task and ``plotting_utility`` import
   strings, ``status_path``, ``h5_path``, ``model_path``, ``held_labels_dir``,
-  ``maximum_stored_labels``, ``run_report``, ``trajectory_summary_path``, the
-  ``coordinator_*`` settings, ``sizing``, ``scaling``, and the :ref:`large-run settings <configuration-large-runs>`.
+  ``maximum_stored_labels``, ``run_report``, ``trajectory_summary_path``,
+  ``species_tracking``, the ``coordinator_*`` settings, ``sizing``, ``scaling``, and the
+  :ref:`large-run settings <configuration-large-runs>`.
 * ``batching`` in the sampler and QM configs.
 * In the sampler config: ``driver``, ``acquisition``, ``model_mode``, ``state_selection``,
   ``gap_uncertainty``, ``gap_seeking``, and ``sampling_windows``.
@@ -239,6 +240,9 @@ What the run writes about itself; see :doc:`monitoring`.
    * - ``trajectory_summary_path``
      - Optional file where ALF appends one row per trajectory, for progress plots.
        See :ref:`samplers-progress-plots`.
+   * - ``species_tracking``
+     - Optional. Set ``directory`` to save a count of frames containing each species
+       and examples of new molecules. See :ref:`monitoring-new-species`.
    * - ``coordinator_memory_sample``, ``coordinator_memory_path``
      - Optional. Seconds between samples of the coordinator's memory and that of its child
        processes, such as Parsl's interchanges; off when unset or ``0``. A separate process
@@ -330,11 +334,16 @@ Property Names
 
 Each ``properties_list`` entry is ``"key": [dataset, scope, factor]``. The key is what the
 labeler computes, and ``dataset`` is the name it gets in the HDF5 shards, which trainers and
-fine-tuning read. The scope is ``system``, ``atomic`` or ``pair_atomic``, and the factor is a
-finite number. ALF checks the list when it starts: energies and gaps (``energy``, ``E0``,
-``dE01``) are ``system`` scalars, and forces (``forces``, ``F0``) are ``atomic``, since shards
-sort a frame's atoms and only atomic properties are sorted with them. Only the listed
-properties are checked in each label; other results a labeler returns are left alone.
+fine-tuning read. The scope is ``system``, ``atomic``, ``pair_atomic`` or, for a full
+:ref:`Hessian <qm-hessian-labels>`, ``atomic_matrix``. The factor is a finite number.
+At startup ALF checks that energies and gaps (``energy``, ``E0``, ``dE01``) are ``system``
+scalars and forces (``forces``, ``F0``) are ``atomic``. When writing a shard, ALF sorts
+forces with the atoms and applies the same permutation to both atom axes of a full
+Hessian. ALF checks each label against the listed properties and leaves other results alone.
+
+When restarting a run with Hessian labels, keep ``alf_label_settings.json`` beside the shards.
+The array shapes alone cannot identify the original probe seed or finite-difference step.
+If the record is missing, restore it from the original inputs or start a separate label directory.
 
 Each entry needs its own dataset name, and no entry can use a name the shard writer fills
 itself: ``species``, ``coordinates``, ``cell``, ``_id``, ``molecule_id``, ``topology_atom_ids``,
