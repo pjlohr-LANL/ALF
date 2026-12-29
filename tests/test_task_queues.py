@@ -8,6 +8,8 @@ what checking every task gives.
 
 from concurrent.futures import Future
 
+import pytest
+
 from alframework.tools.batching import BatchedTaskQueue
 from alframework.tools.parsl_tasks import ParslTaskQueue
 from tests.helpers.fakes import FakeTask
@@ -82,6 +84,20 @@ def test_tasks_without_callbacks_are_still_checked_one_by_one():
     assert queue.get_completed_number() == 1 and queue.get_running_number() == 1 and queue.get_queued_number() == 1
     tracked.finish("t")
     assert queue.get_task_results() == (["p", "t"], 0) and queue.task_list == [plain_running], "newest first"
+
+
+@pytest.mark.parametrize("queue_class", [ParslTaskQueue, BatchedTaskQueue])
+def test_a_queue_tells_inputs_that_failed_from_inputs_lost_with_their_worker(queue_class):
+    from parsl.executors.high_throughput.errors import ManagerLost
+
+    queue = queue_class()
+    queue.add_task(FakeTask("exec_done", result=[]), inputs=["done"])
+    queue.add_task(FakeTask("failed", exception=RuntimeError("diverged")), inputs=["failed"])
+    queue.add_task(FakeTask("failed", exception=ManagerLost(b"expired", "worker")), inputs=["lost"])
+    queue.add_task(FakeTask("launched", done=False), inputs=["running"])
+    assert queue.get_task_results()[1] == 2
+    assert queue.failed_inputs_by_cause() == (["failed"], ["lost"])
+    assert queue.get_task_results()[1] == 0 and queue.failed_inputs_by_cause() == ([], [])
 
 
 def test_a_batched_queue_counts_structures_and_keeps_failed_inputs():

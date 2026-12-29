@@ -6,7 +6,11 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
+from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
+
+from alframework.tools.molecules import MoleculesObject
+from alframework.tools.tasks import alf_task
 
 
 class FixedCalculator(Calculator):
@@ -72,6 +76,9 @@ class FakeTask:
         if self._exception is not None:
             raise self._exception
         return self._result
+
+    def exception(self):
+        return self._exception
 
 
 def fake_training_pool(member_log=lambda index: "Training complete\n", result=lambda params: None):
@@ -265,3 +272,33 @@ def write_plot_marker(plot_dir, meta_n_cols, sleep=0):
     time.sleep(sleep)
     with open(os.path.join(plot_dir, 'marker.json'), 'w') as handle:
         json.dump({'meta_n_cols': meta_n_cols, 'pid': os.getpid()}, handle)
+
+
+@alf_task('builder')
+def dimer_builder_task(moleculeid, bond, element="H"):
+    """A builder stand-in: one dimer with the configured ``bond`` length."""
+    return MoleculesObject(Atoms(element * 2, positions=[[0, 0, 0], [0, 0, bond]]), moleculeid)
+
+
+def dimer_batch_builder(moleculeids, builder_config, bond):
+    """A builder stand-in that takes a list of IDs, as a plain function rather than a task."""
+    return [MoleculesObject(Atoms("H2", positions=[[0, 0, 0], [0, 0, bond]]), moleculeid) for moleculeid in moleculeids]
+
+
+def _refuse_stretched_lithium(config, master_config=None):
+    if config.get("element") == "Li" and config.get("bond", 0) > 1.5:
+        raise ValueError("A stretched Li dimer can't be built.")
+
+
+@alf_task('builder', validate_config=_refuse_stretched_lithium)
+def checked_dimer_builder_task(moleculeid, bond, element="H"):
+    """A builder stand-in that checks its configuration at startup, refusing a stretched Li dimer."""
+    return MoleculesObject(Atoms(element * 2, positions=[[0, 0, 0], [0, 0, bond]]), moleculeid)
+
+
+@alf_task('builder')
+def library_dimer_builder_task(moleculeid, library_dir):
+    """A builder stand-in that reads a directory setting, as fragment-library builders do, and records it."""
+    molecule = MoleculesObject(Atoms("H2", positions=[[0, 0, 0], [0, 0, 1.0]]), moleculeid)
+    molecule.update_metadata({"library_dir": library_dir})
+    return molecule

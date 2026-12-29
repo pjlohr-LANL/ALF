@@ -36,18 +36,7 @@ def load_config_file(path, master_directory=None, *, working_directory=None):
         config["master_directory"] = master_directory
 
     if isinstance(config, dict):
-        dir_dict = {}
-        for entry in config:
-            if not isinstance(config[entry], str) or not config[entry]:
-                continue  # Such as "h5_test_dir": null, an optional directory left unset.
-            if (entry[-3:].lower() == 'dir') and config[entry][0] != '/':
-                config[entry] = master_directory + config[entry]
-            elif entry[-4:].lower() == 'path':
-                if config[entry][0] != '/':
-                    config[entry] = master_directory + config[entry]
-                # For every 'path' entry, make a corresponding 'dir' entry that holds files in the path
-                dir_dict[entry[:-4]+'dir'] = '/'.join(config[entry].split('/')[:-1]) + '/'
-        config.update(dir_dict)
+        resolve_directory_keys(config, master_directory)
         topology = config.get('topology_check')
         if isinstance(topology, dict) and topology.get('enabled'):
             root = Path(master_directory or Path(path).resolve().parent)
@@ -60,6 +49,27 @@ def load_config_file(path, master_directory=None, *, working_directory=None):
                     for identity, reference in topology['references'].items()
                 }
 
+    return config
+
+
+def resolve_directory_keys(config, master_directory):
+    """Resolve a configuration's ``*dir`` and ``*path`` keys in place, as every loaded configuration file's are.
+
+    A relative value gets ``master_directory`` prepended, and each ``*path`` key adds a ``*dir`` key naming the
+    directory that holds it. Returns ``config``.
+    """
+    dir_dict = {}
+    for entry in config:
+        if not isinstance(config[entry], str) or not config[entry]:
+            continue  # Such as "h5_test_dir": null, an optional directory left unset.
+        if (entry[-3:].lower() == 'dir') and config[entry][0] != '/':
+            config[entry] = master_directory + config[entry]
+        elif entry[-4:].lower() == 'path':
+            if config[entry][0] != '/':
+                config[entry] = master_directory + config[entry]
+            # For every 'path' entry, make a corresponding 'dir' entry that holds files in the path
+            dir_dict[entry[:-4]+'dir'] = '/'.join(config[entry].split('/')[:-1]) + '/'
+    config.update(dir_dict)
     return config
 
 
@@ -126,8 +136,22 @@ class WorkflowConfigs:
         return [self.master, self.builder, self.sampler, self.QM, self.ML]
 
 
+def _load_wrapped_builder(config, load):
+    """Read the file that an adaptive builder's configuration names with ``builder_config_path``, the master
+    configuration's key, into ``builder_config`` beside it. Other builders' configurations are left alone."""
+    if not isinstance(config, dict) or not {'recipes', 'factors'} & set(config):
+        return
+    if 'builder_config' in config:
+        raise ValueError('ALF fills in builder_config from the file that builder_config_path names. Remove '
+                         'builder_config from the adaptive builder configuration and put its settings in that file.')
+    if config.get('builder_config_path') is not None:
+        config['builder_config'] = load('The adaptive builder configuration', 'builder_config_path',
+                                        config['builder_config_path'])
+
+
 def load_workflow_configs(master_path, base=None, *, required=True):
-    """Load the master configuration at ``master_path`` and the four it names, as the coordinator does.
+    """Load the master configuration at ``master_path`` and the four it names, as the coordinator does, with the
+    builder file that an adaptive builder's configuration names in turn.
 
     Relative configuration paths are read from the working directory, or from ``base`` when given (such as a
     run directory). With ``required`` false, a configuration the master doesn't name, or that doesn't exist, is
@@ -139,18 +163,21 @@ def load_workflow_configs(master_path, base=None, *, required=True):
     base_directory = None if names_directory else str(base or os.getcwd()) + '/'
     master = load_config_file(master_path, base_directory, working_directory=base)
     master.setdefault('master_directory', None)
-    loaded = {}
-    for name, key in WORKFLOW_CONFIG_PATHS:
-        path = master.get(key)
-        if path is not None and base is not None and not os.path.isabs(path):
+    # The task configurations' relative paths are read from the same directory as the master's.
+    directory = master['master_directory'] or base_directory
+
+    def load(owner, key, value):
+        path = value
+        if isinstance(path, str) and base is not None and not os.path.isabs(path):
             path = os.path.join(base, path)
-        if path is None or not os.path.exists(path):
+        if not isinstance(path, str) or not os.path.exists(path):
             if required:
-                raise FileNotFoundError(f'The master configuration\'s {key} {master.get(key)!r} does not name a file.')
-            loaded[name] = {}
-            continue
-        # The task configurations' relative paths are read from the same directory as the master's.
-        loaded[name] = load_config_file(path, master['master_directory'] or base_directory)
+                raise FileNotFoundError(f"{owner}'s {key} {value!r} does not name a file.")
+            return {}
+        return load_config_file(path, directory)
+
+    loaded = {name: load('The master configuration', key, master.get(key)) for name, key in WORKFLOW_CONFIG_PATHS}
+    _load_wrapped_builder(loaded['builder'], load)
     return WorkflowConfigs(master=master, **loaded)
 
 

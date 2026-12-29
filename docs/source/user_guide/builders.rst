@@ -105,6 +105,10 @@ Supported Builder Tasks
    * - ``alframework.builders.metal_complex_builder.metal_complex_builder_task``
      - Assembles ligands around a metal with Architector and carries the total charge and multiplicity.
      - Nonperiodic coordination complexes. See :ref:`builders-metal-complex`.
+   * - ``alframework.builders.adaptive_builder.adaptive_builder_task``
+     - Draws builder settings from named alternatives and adjusts their
+       probabilities using the number of frames selected for QM.
+     - Exploring different starting structures. See `Adaptive Builder Choices`_.
 
 Choosing A Builder
 ------------------
@@ -168,6 +172,9 @@ from a 2D sheet, with optional substitutions, vacancies and ligands. Use
 ``polymer_builder_task`` for amorphous boxes or finite clusters of oligomer chains,
 or for clusters of whole repeat units cut from a box. Use ``metal_complex_builder_task``
 to assemble a coordination complex from a metal core and ligands.
+
+Use ``adaptive_builder_task`` to adjust which builder settings ALF draws
+according to the frames each setting sends to QM. See `Adaptive Builder Choices`_.
 
 To add a step to a built-in builder, wrap it in a custom task. For instance,
 call ``surface_builder_task`` and then perturb the atom positions before sampling.
@@ -489,6 +496,167 @@ gets that many IDs. A builder that takes one ``moleculeid`` always gets one. Use
 ``simple_multi_condensed_phase_builder_task`` or
 ``external_geometry_builder_task``. See :doc:`batching` for how builder width
 relates to sampler and QM batches.
+
+.. _builders-adaptive:
+
+Adaptive Builder Choices
+------------------------
+
+Use this builder when you want ALF to spend more sampling effort on starting
+structures that produce frames for QM. For instance, you can adjust how often
+ALF builds small or large cells as an ensemble learns.
+
+In the master configuration, set ``builder_task`` to
+``alframework.builders.adaptive_builder.adaptive_builder_task`` and
+``builder_config_path`` to the adaptive builder's configuration. That file uses
+the same two keys to name the builder to run and its configuration file, which
+is an ordinary builder configuration. Define each alternative as a named
+**recipe**. Its ``settings`` replace top-level keys of the builder's file.
+
+This example starts with twice as many large cells as small cells on average.
+Cell lengths are in Å. The other settings of
+``simple_condensed_phase_builder_task`` stay in ``box_builder.json``.
+
+.. code-block:: json
+
+   {
+     "builder_task": "alframework.builders.builders.simple_condensed_phase_builder_task",
+     "builder_config_path": "box_builder.json",
+     "recipes": {
+       "small_cell": {"settings": {"cell_range": [[6, 7], [6, 7], [6, 7]]}},
+       "large_cell": {"share": 2, "settings": {"cell_range": [[9, 10], [9, 10], [9, 10]]}}
+     },
+     "adaptive_fraction": 0.8
+   }
+
+ALF chooses 80% of the builds adaptively, favoring the recipes whose structures
+send more frames to QM. The other 20% keep the starting shares, so no recipe
+disappears.
+
+ALF draws one recipe per molecule ID. The bootstrap uses the starting shares.
+During sampling, the coordinator updates two counts for each recipe.
+
+* **Trials** count the structures drawn for the recipe whose outcome is known.
+  This includes trajectories that finish, that a screen rejects and that
+  fail, and structures whose builder or sampler task fails. ALF leaves out
+  tasks that Parsl loses with their worker or allocation.
+* **Labels** count frames selected for QM, including those selected from a
+  cohort. A single trajectory can supply more than one frame. This count
+  measures demand for QM. It cannot tell you how many calculations converge
+  or how much the model improves.
+
+A recipe that keeps failing is therefore drawn less often, down to its part of the
+builds that keep the starting shares. When the wrapped builder raises an error for
+one recipe, the task still returns the structures of the others, and the builder
+worker's log holds the error. ``--test_builder`` lists the IDs that gave no
+structure.
+
+Bootstrap outcomes aren't counted. A finite bootstrap treats a structure that
+wasn't built as a failed seed, which ``bootstrap_spares`` can replace.
+
+For cohort selection, ALF credits trials and selected frames together when
+the cohort closes. A model change while a cohort is open affects earlier
+counts only. The whole cohort contributes at full weight on completion.
+
+With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
+``share`` values that recipe *i* holds, its probability is
+
+.. math::
+
+   p_i = f\,\frac{s_i r_i}{\sum_j s_j r_j} + (1 - f)\,s_i,
+   \qquad r_i = \frac{\text{labels}_i + 1}{\text{trials}_i + 1}.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Field
+     - Meaning
+   * - ``builder_task``
+     - Import path of the builder to run. It receives the merged settings,
+       molecule ID or IDs, and any of ``master_directory``, ``current_model_id``,
+       ``h5_path``, ``current_h5_id`` and ``earlier_molecule_ids`` it requests.
+   * - ``builder_config_path``
+     - The builder's configuration file. Its relative ``*_dir`` and ``*_path``
+       values, and those in ``settings``, resolve against the master directory.
+       You can edit the file during a run, as you can the adaptive builder's own.
+       Leave it out if the recipes supply every setting.
+   * - ``recipes``
+     - Named choices with optional ``settings`` and ``share``. Supply either
+       ``recipes`` or ``factors``.
+   * - ``share``
+     - A recipe's starting share of the builds, relative to the others. It must be
+       positive. The default is ``1``.
+   * - ``factors``
+     - Several choices per structure. See `Factored Choices`_.
+   * - ``exclude``
+     - With ``factors``, combinations that ALF must skip.
+   * - ``adaptive_fraction``
+     - Fraction of the builds that ALF chooses adaptively, at least 0 and below 1.
+       The rest keep the starting shares. The default is ``0.8``. Set ``0`` to keep
+       the shares fixed.
+   * - ``adaptive_memory``
+     - Fraction of both counts to keep when ALF promotes a new model, in
+       [0, 1]. The default is ``0.5``. Set ``0`` to start afresh or ``1`` to retain
+       all past observations.
+   * - ``seed``
+     - Nonnegative integer, default ``0``. At fixed probabilities, each ID
+       draws the same choices regardless of batching. The wrapped builder
+       keeps its own seed.
+
+Each structure records ``adaptive_recipe`` and ``adaptive_recipe_probability``. A
+custom sampler must preserve this metadata on its results and candidates. Leave
+``data_by_reference.sampler_frames`` off so that the coordinator receives it.
+The status file saves ``adaptive_recipe_counts`` as ``{recipe: [labels, trials]}``
+and ``adaptive_recipe_probabilities`` as ``{recipe: probability}`` for restarts.
+After an edit, existing names keep their counts, new names start at zero and
+removed names lose their counts. Use a new name if you change what a recipe
+represents.
+
+Factored Choices
+~~~~~~~~~~~~~~~~
+
+When many combinations share settings, describe each choice separately.
+For example, replace ``recipes`` above with the following two fields to choose
+cell length and initial fragment count. Each **factor** has named levels with
+the same ``settings`` and ``share`` fields as a recipe. Give each setting to
+only one factor.
+
+.. code-block:: json
+
+   {
+     "factors": {
+       "cell": {
+         "small": {"settings": {"cell_range": [[6, 7], [6, 7], [6, 7]]}},
+         "large": {"settings": {"cell_range": [[9, 10], [9, 10], [9, 10]]}}
+       },
+       "solutes": {
+         "one": {},
+         "two": {"settings": {"solute_molecule_options": [["fragment.xyz", "fragment.xyz"]]}}
+       }
+     },
+     "exclude": [{"cell": "small", "solutes": "two"}]
+   }
+
+ALF draws one level per factor. Each trial and each selected frame counts
+toward every level the structure drew. The same formula updates the
+probabilities separately within each factor. This averages a level's yield
+over its partners. If two settings only work in a particular pairing,
+combine them into one factor whose levels set both keys.
+
+Each ``exclude`` entry names a level or list of levels for at least two factors.
+ALF skips matching combinations and normalizes the remaining products of
+probabilities. The resulting shares can differ from the individual factors'
+probabilities. The factors mentioned in ``exclude`` can span at most 100,000
+combinations. If the wrapped builder has a configuration check, ALF runs
+it on every allowed combination at startup and after configuration edits.
+In that case, the limit is also 100,000 allowed combinations across all
+factors, including those outside ``exclude``.
+
+With factors, ``adaptive_recipe`` is ``{factor: level}``. The status file holds
+``{factor: {level: ...}}`` for both counts and probabilities. Switching between
+``recipes`` and ``factors`` resets the counts. Use `Checking Builder Output`_ to
+preview the choices and their recorded probabilities before launching a run.
 
 Surface Builder
 ---------------
@@ -1582,6 +1750,8 @@ You can link from this guide directly to API pages:
 * :doc:`Nanotube builder module <../api_documentation/alframework.builders.nanotube_builder>`
 * :doc:`Metal complex builder module <../api_documentation/alframework.builders.metal_complex_builder>`
 * :doc:`Polymer builder module <../api_documentation/alframework.builders.polymer_builder>`
+* :doc:`Adaptive builder module <../api_documentation/alframework.builders.adaptive_builder>`
+* :doc:`Adaptive recipe counts module <../api_documentation/alframework.tools.adaptive_recipes>`
 * :doc:`Adsorbate loading and placement module <../api_documentation/alframework.builders.ligand_placement>`
 * :doc:`Vacancy and substitution module <../api_documentation/alframework.builders.point_defects>`
 * :doc:`RDKit condensed-phase module <../api_documentation/alframework.builders.rdkit_condensed_phase_builder>`
