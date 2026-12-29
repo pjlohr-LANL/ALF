@@ -110,9 +110,12 @@ The settings that need a declaration are the sampler's ``returned_metadata``, ``
 ``metadata_files`` and ``frame_spool`` (for ``data_by_reference``), and the trainer's ``shared_training_data``,
 ``stream_final_evaluation``, ``training_selection``, ``h5_read_workers`` and ``h5_read_max_inflight_bytes``.
 
-A sampler declares ``revisit_frames`` when the :ref:`revisit builder <builders-revisit>` can start from the frames it
-selects. Return each structure with the metadata, tags and constraints it came with, take ``min_time`` from the sampler
-configuration, and record the frame's uncertainty as ``ranking_score``, higher for a more uncertain frame.
+To support the :ref:`revisit builder <builders-revisit>`, declare
+``revisit_frames`` on the sampler task. Preserve the input metadata, tags
+and constraints on each selected frame. Read ``min_time`` in picoseconds
+from the sampler configuration and skip selection before that time.
+Record the frame's ``ranking_score``. Higher scores receive more weight
+when the builder favors uncertain frames.
 
 ``alf_join_task`` takes ``declares`` as well. A task that wraps a built-in one with ``functools.wraps`` inherits
 its declarations.

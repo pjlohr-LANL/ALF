@@ -29,21 +29,52 @@ didn't converge, and ``lifetime_failed_sampler_structures`` for trajectories tha
 ``lifetime_failed_ML_tasks`` counts trainings that gave no model, because the task or one of its
 ensemble members failed. ALF prints which, and sampling continues with the older model.
 
-With :ref:`builders-adaptive`, ``adaptive_recipe_probabilities`` holds how likely each recipe is to be
-built next. The ``adaptive_recipe_counts`` entry gives frames selected for QM and trials, discounted at each
-model change according to ``adaptive_memory``. With factors, both fields hold ``{factor: {level: ...}}``.
-When a choice yields few labels, check the trajectory summary for rejections and failures. Structures
-that a choice fails to build also count as trials. The coordinator reports the first one for each choice
-unless the whole builder task fails, which counts in ``lifetime_failed_builder_tasks``.
-
-With the :ref:`revisit builder <builders-revisit>`, a directory named after the status file, such as
-``status.txt.revisit_frames``, holds the frames it can start from. ``model-<id>.json`` lists a model's frames with
-their scores and the shards that hold their labels, and ``selected-<shard>-<number>.pkl`` holds the structures. ALF
-removes older files as models are promoted. Keep the directory with the status file when you move a run.
-
 Beside the status file, ``alf_versions.jsonl`` gets one line each time the coordinator starts the run: the
 time, ALF's version and, from a git checkout, its commit and whether tracked files had uncommitted
 changes. A run restarted on newer code lists every version it used, and the run report includes them.
+
+.. _monitoring-adaptive:
+
+Adaptive Builder Choices
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+For the :ref:`adaptive builder <builders-adaptive>`, two status fields explain
+why some recipes appear more often than others.
+
+* ``adaptive_recipe_probabilities`` gives each recipe's draw probability.
+* ``adaptive_recipe_counts`` gives ``[labels, trials]``. Labels count
+  frames selected for QM. Both counts can be fractional because ALF
+  multiplies them by ``adaptive_memory`` when it promotes a model.
+
+With factors, both fields use ``{factor: {level: ...}}``. The probabilities
+apply to individual levels before exclusions. A structure's metadata
+records the selected combination in ``adaptive_recipe`` and its probability
+after exclusions in ``adaptive_recipe_probability``.
+
+If a recipe yields few labels, check for failed builds as well as rejected
+or failed trajectories. ALF reports the first missing structure for each
+choice. A whole builder task failure increments ``lifetime_failed_builder_tasks``.
+The trajectory summary shows overall outcomes. To identify a particular
+recipe, check ``adaptive_recipe`` in the sampler result's metadata.
+
+.. _monitoring-revisit:
+
+Saved Frames For Revisits
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep the :ref:`revisit builder <builders-revisit>` directory with the status
+file when you move a run. For ``status.txt``, the directory is
+``status.txt.revisit_frames/``.
+
+* ``model-<id>.json`` lists the saved frames available to a model, their
+  ranking scores and the shards that contain their labels.
+* ``selected-<shard>-<number>.pkl`` holds the sampled structures and
+  builder metadata needed to start new trajectories.
+
+ALF removes older files as it promotes models. Increasing ``recent_rounds``
+cannot restore discarded frames. Enabling revisits partway through a run
+only makes subsequently saved frames available. The label files alone
+lack the information needed to reconstruct them.
 
 Sampling
 --------

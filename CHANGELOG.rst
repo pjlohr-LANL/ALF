@@ -292,23 +292,19 @@ Improvements
 - ``--check_config`` now catches missing arguments and misplaced options for
   built-in batched loaders before ALF submits sampling tasks. For local
   novelty, put the wrapped loader's options in ``base_options``.
-- Use ``adaptive_builder_task`` to favor starting structures that yield more
-  frames for QM. Define recipes that change settings of a builder's
-  configuration file or name a builder of their own, with starting shares, or
-  combinations of settings.
-  ALF records the choices on each structure and restores counts on restart.
-  Choices whose structures fail to build or sample are drawn less often, and
-  the structures of the other choices are kept.
-- Start new trajectories from uncertain frames with ``revisit_builder_task``, a
-  recipe of the adaptive builder. It draws from the frames that sampling sent
-  to QM in recent rounds, once the current model has trained on them. The
-  sampler configuration must set ``min_time``. The single-structure samplers
-  record ``ranking_score`` for the frames they select, as the multi-trajectory
-  sampler does.
 - Build coordination complexes with ``metal_complex_builder_task``. It draws
   from weighted Architector inputs and carries each selected conformer's
   charge and multiplicity to labeling. Set ``architector_python`` to run
   Architector and its xTB bindings in a separate environment.
+- Use ``adaptive_builder_task`` to favor recipes that send more frames to
+  QM per trial. Recipes can change a builder's settings or select different
+  builders. Use factors to adjust choices independently. ALF records
+  the draws on each structure and restores the counts on restart.
+- Start new trajectories from recently labeled frames with
+  ``revisit_builder_task``, a recipe of the adaptive builder. Frames held
+  out of training can also be revisited. Set ``min_time`` explicitly in
+  the sampler configuration. Single-structure and multi-trajectory
+  samplers record ``ranking_score`` for selected frames.
 - Set ``selection_mode: "shuffled"`` in the external geometry builder to use
   every frame once before repeating any, across the bootstrap and all later
   models. ``--test_builder`` reports how many structures repeat a source

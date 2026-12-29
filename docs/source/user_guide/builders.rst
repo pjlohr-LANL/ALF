@@ -106,13 +106,15 @@ Supported Builder Tasks
      - Assembles ligands around a metal with Architector and carries the total charge and multiplicity.
      - Nonperiodic coordination complexes. See :ref:`builders-metal-complex`.
    * - ``alframework.builders.adaptive_builder.adaptive_builder_task``
-     - Draws builder settings, or whole builders, from named alternatives and
-       adjusts their probabilities using the number of frames selected for QM.
-     - Exploring different starting structures. See `Adaptive Builder Choices`_.
+     - Chooses builders or settings based on how many frames each recipe
+       sends to QM per trial.
+     - Adjusting the mix of starting structures during a run.
+       See :ref:`builders-adaptive`.
    * - ``alframework.builders.revisit_builder.revisit_builder_task``
-     - Returns frames that sampling already sent to QM, favoring the most uncertain ones.
-     - Exploring further from environments that dynamics found, as a recipe of the
-       adaptive builder. See `Revisit Builder`_.
+     - Starts trajectories from previously sampled frames with recent
+       converged labels.
+     - Exploring the neighborhood of a labeled frame. Use it as an
+       :ref:`adaptive recipe <builders-revisit>`.
 
 Choosing A Builder
 ------------------
@@ -177,10 +179,11 @@ from a 2D sheet, with optional substitutions, vacancies and ligands. Use
 or for clusters of whole repeat units cut from a box. Use ``metal_complex_builder_task``
 to assemble a coordination complex from a metal core and ligands.
 
-Use ``adaptive_builder_task`` to adjust which builders and builder settings ALF
-draws according to the frames each choice sends to QM. See `Adaptive Builder Choices`_.
-One of its choices can be ``revisit_builder_task``, which starts new trajectories from
-uncertain frames. See `Revisit Builder`_.
+Use :ref:`builders-adaptive` to vary the starting structures as the model
+learns. For example, let ALF adjust the proportion of small and large
+cells based on how often each produces a frame for QM.
+To start some trajectories from recently labeled frames, include a
+:ref:`revisit recipe <builders-revisit>`.
 
 To add a step to a built-in builder, wrap it in a custom task. For instance,
 call ``surface_builder_task`` and then perturb the atom positions before sampling.
@@ -508,20 +511,28 @@ relates to sampler and QM batches.
 Adaptive Builder Choices
 ------------------------
 
-Use this builder when you want ALF to spend more sampling effort on starting
-structures that produce frames for QM. For instance, you can adjust how often
-ALF builds small or large cells as an ensemble learns.
+A **recipe** is one way to build a starting structure. For example, a small
+cell might yield many frames for QM early in a run. Once the model learns
+those environments, larger cells might yield more. The adaptive builder
+shifts the mix toward recipes that send more frames to QM per trial.
 
-In the master configuration, set ``builder_task`` to
-``alframework.builders.adaptive_builder.adaptive_builder_task`` and
-``builder_config_path`` to the adaptive builder's configuration. That file uses
-the same two keys to name the builder to run and its configuration file, which
-is an ordinary builder configuration. Define each alternative as a named
-**recipe**. Its ``settings`` replace top-level keys of the builder's file.
+Set Up Two Recipes
+~~~~~~~~~~~~~~~~~~
 
-This example starts with twice as many large cells as small cells on average.
-Cell lengths are in Å. The other settings of
-``simple_condensed_phase_builder_task`` stay in ``box_builder.json``.
+In the master configuration, point ALF to the adaptive builder and its file.
+
+.. code-block:: json
+
+   {
+     "builder_task": "alframework.builders.adaptive_builder.adaptive_builder_task",
+     "builder_config_path": "adaptive_builder.json"
+   }
+
+In ``adaptive_builder.json``, specify the builder that makes the structures.
+The recipes below override the cell lengths in ``box_builder.json``, in Å,
+and keep its other settings. Each key in ``settings`` replaces the entire
+value of the corresponding top-level key. A recipe can also
+:ref:`choose its own builder <adaptive-different-builders>`.
 
 .. code-block:: json
 
@@ -535,42 +546,57 @@ Cell lengths are in Å. The other settings of
      "adaptive_fraction": 0.8
    }
 
-ALF chooses 80% of the builds adaptively, favoring the recipes whose structures
-send more frames to QM. The other 20% keep the starting shares, so no recipe
-disappears.
+ALF draws one recipe per molecule ID. During bootstrap, ``small_cell`` has
+a 1/3 chance and ``large_cell`` a 2/3 chance on each draw. A batch can
+contain any mix of the two. Use `Checking Builder Output`_ and inspect
+``adaptive_recipe`` and ``adaptive_recipe_probability`` in the
+``metadata`` of each structure in ``report.json``.
 
-ALF draws one recipe per molecule ID. The bootstrap uses the starting shares.
-During sampling, the coordinator updates two counts for each recipe.
+How The Probabilities Change
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-* **Trials** count the structures drawn for the recipe whose outcome is known.
-  This includes trajectories that finish, that a screen rejects and that
-  fail, and structures whose builder or sampler task fails. ALF leaves out
-  tasks that Parsl loses with their worker or allocation.
-* **Labels** count frames selected for QM, including those selected from a
-  cohort. A single trajectory can supply more than one frame. This count
-  measures demand for QM. It cannot tell you how many calculations converge
-  or how much the model improves.
+During sampling, ALF tracks two counts for each recipe.
 
-A recipe that keeps failing is therefore drawn less often, down to its part of the
-builds that keep the starting shares. When the wrapped builder raises an error for
-one recipe, the task still returns the structures of the others, and the builder
-worker's log holds the error. ``--test_builder`` lists the IDs that gave no
-structure.
+* **Trials** count structures with a known outcome. Completed, rejected
+  and failed trajectories all count. So do ordinary builder and sampler
+  errors. ALF excludes tasks lost with their worker or allocation.
+* **Labels** count frames selected for QM. One trajectory can contribute
+  several frames. This count measures demand for QM, regardless of how
+  many calculations converge or how much the model improves.
 
-Bootstrap outcomes aren't counted. A finite bootstrap treats a structure that
-wasn't built as a failed seed, which ``bootstrap_spares`` can replace.
+ALF adds one to each count before dividing labels by trials. This gives
+an untried recipe an initial yield of 1. With ``adaptive_fraction`` set to
+0.8, ALF gives the probabilities adjusted for yield a weight of 80% and
+the starting probabilities a weight of 20%.
 
-For cohort selection, ALF credits trials and selected frames together when
-the cohort closes. A model change while a cohort is open affects earlier
-counts only. The whole cohort contributes at full weight on completion.
-
-With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
-``share`` values that recipe *i* holds, its probability is
+Let :math:`f` be ``adaptive_fraction``. For recipe :math:`i`, divide its share
+by the sum of the available recipes' shares to get :math:`s_i`. ALF draws
+that recipe with probability :math:`p_i`.
 
 .. math::
 
    p_i = f\,\frac{s_i r_i}{\sum_j s_j r_j} + (1 - f)\,s_i,
    \qquad r_i = \frac{\text{labels}_i + 1}{\text{trials}_i + 1}.
+
+For example, suppose each recipe has four trials. If ``small_cell`` sent
+four frames to QM and ``large_cell`` sent none, their estimated yields
+are 1 and 0.2. With ``adaptive_fraction`` set to 0.8, the next draw has
+a 63.8% chance of choosing ``small_cell`` and a 36.2% chance of choosing
+``large_cell``.
+
+Three details matter when interpreting the counts.
+
+* Bootstrap outcomes do not affect either count. In a finite bootstrap,
+  ``bootstrap_spares`` can replace seeds that failed to build.
+* For cohort selection, ALF credits trials and selections together when
+  the cohort closes. If the model changes in the meantime, the new
+  observations still count at full weight.
+* Repeated failures lower a recipe's estimated yield. If one recipe's
+  builder raises an exception, ALF logs it on the worker and keeps the
+  other recipes' structures. ``--test_builder`` lists missing IDs.
+
+Adaptive Builder Settings
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
@@ -590,9 +616,9 @@ With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
        You can edit the file during a run, as you can the adaptive builder's own.
        Leave it out if the recipes supply every setting.
    * - ``recipes``
-     - Named choices with optional ``settings`` and ``share``, and optionally a
-       ``builder_task`` and ``builder_config_path`` of their own. Supply either
-       ``recipes`` or ``factors``.
+     - Named choices with optional ``settings`` and ``share``. Each recipe can
+       name its own ``builder_task`` and, with it, a ``builder_config_path``.
+       Supply either ``recipes`` or ``factors``.
    * - ``share``
      - A recipe's starting share of the builds, relative to the others. It must be
        positive. The default is ``1``.
@@ -601,9 +627,9 @@ With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
    * - ``exclude``
      - With ``factors``, combinations that ALF must skip.
    * - ``adaptive_fraction``
-     - Fraction of the builds that ALF chooses adaptively, at least 0 and below 1.
-       The rest keep the starting shares. The default is ``0.8``. Set ``0`` to keep
-       the shares fixed.
+     - Weight given to the yield-adjusted probabilities. The default is ``0.8``.
+       Use a value from 0 up to but excluding 1. Set ``0`` to keep the
+       starting shares.
    * - ``adaptive_memory``
      - Fraction of both counts to keep when ALF promotes a new model, in
        [0, 1]. The default is ``0.5``. Set ``0`` to start afresh or ``1`` to retain
@@ -613,21 +639,24 @@ With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
        draws the same choices regardless of batching. The wrapped builder
        keeps its own seed.
 
-Each structure records ``adaptive_recipe`` and ``adaptive_recipe_probability``. A
-custom sampler must preserve this metadata on its results and candidates. Leave
-``data_by_reference.sampler_frames`` off so that the coordinator receives it.
-The status file saves ``adaptive_recipe_counts`` as ``{recipe: [labels, trials]}``
-and ``adaptive_recipe_probabilities`` as ``{recipe: probability}`` for restarts.
-After an edit, existing names keep their counts, new names start at zero and
-removed names lose their counts. Use a new name if you change what a recipe
-represents.
+A custom sampler must preserve ``adaptive_recipe`` and
+``adaptive_recipe_probability`` on its results and candidates. Leave
+``data_by_reference.sampler_frames`` off so the coordinator receives them.
+
+ALF restores counts from the :ref:`status file <monitoring-adaptive>` on
+restart. After a configuration edit, existing names keep their counts,
+new names start at zero and removed names lose their counts. Rename a
+recipe if you want to start tracking its new settings from scratch.
+
+.. _adaptive-different-builders:
 
 Recipes With Different Builders
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A recipe can name its own ``builder_task``, with a ``builder_config_path``, inline
-``settings`` or both. It then ignores the top-level builder and its file. Here,
-each recipe uses an ordinary configuration file of its own builder.
+A recipe with its own ``builder_task`` ignores the shared builder and its
+file. Supply that recipe's settings inline, in its own ``builder_config_path``
+file or both. If you specify a file in a recipe, include ``builder_task``
+in the same recipe, even when it uses the same task as the shared builder.
 
 .. code-block:: json
 
@@ -653,11 +682,16 @@ keeps the cell fixed.
 Factored Choices
 ~~~~~~~~~~~~~~~~
 
-When many combinations share settings, describe each choice separately.
-For example, replace ``recipes`` above with the following two fields to choose
-cell length and initial fragment count. Each **factor** has named levels with
-the same ``settings`` and ``share`` fields as a recipe. Give each setting to
-only one factor.
+Use ``factors`` to vary several settings independently. In the small and
+large cell example under `Set Up Two Recipes`_, keep the shared builder
+and its file. Replace the ``recipes`` entry with the two entries below.
+Each **factor** has named levels with optional ``settings`` and ``share``.
+Give each setting to only one factor.
+
+Here the builder chooses the cell size and the number of solute fragments.
+Use a fragment from your library in place of ``fragment.xyz`` and allow
+enough atoms for two copies. The exclusion keeps two fragments out of
+the smaller cells.
 
 .. code-block:: json
 
@@ -668,19 +702,22 @@ only one factor.
          "large": {"settings": {"cell_range": [[9, 10], [9, 10], [9, 10]]}}
        },
        "solutes": {
-         "one": {},
+         "one": {"settings": {"solute_molecule_options": [["fragment.xyz"]]}},
          "two": {"settings": {"solute_molecule_options": [["fragment.xyz", "fragment.xyz"]]}}
        }
      },
      "exclude": [{"cell": "small", "solutes": "two"}]
    }
 
-ALF draws one level per factor. Each trial and each selected frame counts
-toward every level the structure drew. The same formula updates the
-probabilities separately within each factor. This averages a level's yield
-over its partners. If two settings only work in a particular pairing,
-combine them into one factor whose levels set both keys. All levels use the
-top-level builder. To choose between builders, use ``recipes``.
+With equal starting shares, the three allowed combinations each have
+probability 1/3. Large cells therefore appear in 2/3 of the initial draws.
+
+ALF credits each trial and selected frame to both chosen levels. The
+formula above updates probabilities separately within each factor, so
+each level's yield is averaged over its partners. If two settings work
+only as a pair, combine them into one factor whose levels set both keys.
+All levels use the top-level builder. To choose between builders, use
+``recipes``.
 
 Each ``exclude`` entry names a level or list of levels for at least two factors.
 ALF skips matching combinations and normalizes the remaining products of
@@ -691,25 +728,41 @@ it on every allowed combination at startup and after configuration edits.
 In that case, the limit is also 100,000 allowed combinations across all
 factors, including those outside ``exclude``.
 
-With factors, ``adaptive_recipe`` is ``{factor: level}``. The status file holds
-``{factor: {level: ...}}`` for both counts and probabilities. Switching between
-``recipes`` and ``factors`` resets the counts. Use `Checking Builder Output`_ to
-preview the choices and their recorded probabilities before launching a run.
+With factors, ``adaptive_recipe`` records ``{factor: level}``. Switching
+between ``recipes`` and ``factors`` resets the counts.
 
 .. _builders-revisit:
 
 Revisit Builder
 ---------------
 
-A trajectory usually ends at its first uncertain frame, which leaves the surroundings of
-that frame unexplored. A randomly built structure may never reach them.
-``revisit_builder_task`` starts new trajectories from the frames that sampling sent to
-QM. It keeps a frame's cell, fixed atoms, tags, charge and spin, and drops its
-velocities.
+Use ``revisit_builder_task`` to explore the neighborhood of a frame selected
+for QM. The new trajectory starts from the geometry saved before labeling.
+It keeps the cell, constraints, tags and builder metadata, including charge
+and spin when supplied. ALF discards the old velocities.
 
-Use it as a recipe of ``adaptive_builder_task``, beside at least one recipe that builds
-new structures. ALF then learns how often to revisit from the frames each recipe sends to
-QM.
+When A Frame Becomes Available
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When ALF promotes a model, it matches saved frames to converged labels in
+the most recent HDF5 files (shards) available to that model. Until there
+is a match, the revisit recipe has probability zero. In a fresh run, the
+other recipes supply all structures for bootstrap and the first model.
+
+.. important::
+
+   A frame can have a converged label even if training selection skipped it
+   or a data split reserved it for validation or testing. ALF can revisit
+   that frame. A close neighbor can then enter training and make test errors
+   look too low. Use an independent test set
+   (``h5_test_dir``, :doc:`ml_interfaces`) to compare models.
+
+Configure A Revisit Recipe
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the :ref:`adaptive builder <builders-adaptive>` with at least one
+recipe that builds fresh structures. In this example, ``new`` handles all
+draws until ``revisit`` has eligible frames.
 
 .. code-block:: json
 
@@ -727,7 +780,19 @@ QM.
      "adaptive_fraction": 0.6
    }
 
-``revisit_builder.json`` can be an empty dictionary, or set any of the following.
+Set ``min_time`` explicitly in the sampler configuration. This delay, in
+picoseconds, applies to every recipe. A value of ``0`` allows selection
+at the first check. Choose a delay that lets the atoms move away from
+the starting geometry and still leaves time for checks before ``maxt``.
+
+Use the multi-trajectory sampler (``mlmd_trajectories_task``), the
+single-structure sampler (``simple_mlmd_sampling_task``) or
+``simple_udd_sampling_task``. A custom sampler must declare
+``revisit_frames`` (:doc:`extending`). Reaction-path samplers cannot use
+this builder.
+
+For the defaults, put ``{}`` in ``revisit_builder.json``. To change the
+draws, set any of the following fields in that file.
 
 .. list-table::
    :header-rows: 1
@@ -736,52 +801,38 @@ QM.
    * - Setting
      - Meaning
    * - ``prefer_uncertain``
-     - ``true`` (default) favors the frames that were most uncertain when they were
-       selected. A frame's chance follows its rank by ``ranking_score``
-       (:doc:`acquisition`), so one extreme score can't take most of the draws. Out of
-       *N* frames, the first gets 2 / (*N* + 1) of them. ``false`` gives every recent
-       frame the same chance.
+     - ``true`` (default) weights draws by the rank of the original
+       ``ranking_score`` (:doc:`acquisition`). Among *N* frames, a unique
+       highest score has probability 2 / (*N* + 1). Ties share their mean
+       rank. Unscored frames rank below all scored frames. Set ``false``
+       to draw uniformly.
    * - ``recent_rounds``
-     - How many training rounds back to look, a positive integer. The default is ``2``.
+     - Number of recent label shards to search. Use a positive integer.
+       The default is ``2``.
    * - ``shake``
-     - Standard deviation of a random displacement of each coordinate, in Å. The default
-       is ``0``. Atoms held by constraints stay in place.
+     - Standard deviation of the random displacement per coordinate in Å.
+       The default is ``0``. Displacements respect atomic constraints.
    * - ``seed``
      - Integer, default ``0``. The same ID, seed and model give the same structure.
 
-A frame can be revisited once its label has converged and the current model has trained
-on it. Before that, the model would still find it uncertain, and QM would label a copy.
-The bootstrap and the first model therefore have nothing to revisit. Until they do, and
-whenever the last ``recent_rounds`` rounds hold no sampled frame, the recipe has
-probability 0 and the others share its draws. ``--test_builder`` previews the other
-recipes.
+Follow A Revisited Structure
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Set** ``min_time`` **in the sampler configuration.** ALF requires it with this builder. It is
-the simulated time in picoseconds before a check can select a frame, and its default of
-``0`` can select a frame that has barely moved from its start. Give a structure enough
-time to leave the environment it started from.
+Each new structure records three fields in its metadata.
 
-**Choose how much to revisit.** Lower the recipe's ``share`` to start with fewer revisits,
-and lower ``adaptive_fraction`` to keep more builds at the starting shares. A revisited
-structure often yields a frame, so a high ``adaptive_fraction`` can concentrate labels
-around the same environments.
+* ``revisit_source`` identifies the sampled frame used to start the trajectory.
+* ``revisit_score`` gives the original ``ranking_score``, if available.
+* ``revisit_depth`` counts consecutive revisits. The first revisit of a
+  frame from a fresh structure has depth 1. Revisiting a frame found on
+  that new trajectory gives depth 2.
 
-**Test on separate data.** A frame found from a revisited structure can resemble a labeled
-one. If training holds out a random part of the labels, similar frames can fall on both
-sides, and the test errors look too low. Use an external test set
-(``h5_test_dir``, :doc:`ml_interfaces`) to compare models.
+To start with fewer revisits, reduce the recipe's ``share``. If many
+labels come from similar environments, lower ``adaptive_fraction`` to
+keep probabilities closer to the starting shares.
 
-The sampler must be ``mlmd_trajectories_task``, ``simple_mlmd_sampling_task`` or
-``simple_udd_sampling_task``, or a task of your own that declares ``revisit_frames``
-(:doc:`extending`). ALF refuses reaction-path samplers, which would repeat the same path.
-
-Each structure records ``revisit_source``, the ID of the frame it starts from,
-``revisit_score``, that frame's ``ranking_score``, and ``revisit_depth``, which is 1 for a
-frame found from a newly built structure, 2 for one found from a revisited structure, and
-so on. ALF keeps the frames beside the status file. See :doc:`monitoring`.
-
-``master_config_adaptive_cpu.json`` in :doc:`../examples/simple_water_multi_builder` runs
-this builder with two others.
+See :ref:`monitoring-revisit` for the saved files. Try
+:ref:`the adaptive water example <water-adaptive-recipes>` to run this
+recipe alongside two recipes that build fresh structures.
 
 Surface Builder
 ---------------

@@ -4,11 +4,10 @@ A builder that declares ``revisit_frames``, such as
 :func:`alframework.builders.revisit_builder.revisit_builder_task`, starts from frames that sampling found uncertain.
 :class:`RevisitFrames` is the coordinator's side. It exists only while a builder in use declares the feature:
 
-- **save**: frames selected for QM are written complete, with their fixed atoms, tags, cell and ``info``, before they
-  go to QM. A label shard couldn't rebuild them, since it holds only what training reads.
-- **publish**: when a model is promoted, an index lists the saved frames that it can start from: those in the newest
-  shards the model trained on. A shard holds only converged labels, and a frame the model hasn't trained on would
-  still look uncertain, so its trajectory would return a copy of it.
+- **save** each selected frame before it goes to QM. Keep its fixed atoms, tags, cell and ``info``.
+  The label shard alone lacks the information needed to reconstruct the frame.
+- **publish** the index when ALF promotes a model. Match saved frames to converged labels in the newest shards
+  available for that model. The index can include frames left out of training by row selection or a data split.
 
 A sampler lets a structure's own metadata override what it records, so sampling results carried into a second
 trajectory would replace that trajectory's results. The coordinator therefore notes which metadata came from the
@@ -37,7 +36,7 @@ from alframework.tools.label_hdf5 import frame_ids
 REVISIT_FRAMES = 'revisit_frames'
 #: Metadata of a structure in sampling: the names of what its builder recorded.
 BUILDER_METADATA = 'builder_metadata_keys'
-#: How many training rounds back a builder looks unless ``recent_rounds`` says otherwise.
+#: How many recent label shards a builder checks unless ``recent_rounds`` says otherwise.
 DEFAULT_RECENT_ROUNDS = 2
 FORMAT = 1
 
@@ -98,7 +97,7 @@ def _recent(index, rounds):
 
 
 def published_frames(status_path, model, rounds):
-    """The frames model ``model`` can start from, out of the newest ``rounds`` shards it trained on. Each is a
+    """Return eligible frames in the most recent ``rounds`` label shards for ``model``. Each is a
     dictionary with its ``id``, ``shard`` and ``score`` (``None`` for a frame its sampler didn't score)."""
     path = _index_path(revisit_directory(status_path), model)
     if not path.exists():

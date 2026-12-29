@@ -1,13 +1,13 @@
 """Start new trajectories from frames that sampling already sent to QM.
 
-``revisit_builder_task`` returns one such frame per molecule ID. The dynamics that found an uncertain environment
-stopped there, so a trajectory that starts from it explores the surroundings, which a randomly built structure might
-never reach. The coordinator saves the frames and lists those the current model has trained on
-(:mod:`alframework.tools.revisit_frames`), so the bootstrap and the first model have none. Use the task as a recipe of
-:func:`alframework.builders.adaptive_builder.adaptive_builder_task`, whose other recipes build until there are some.
+``revisit_builder_task`` returns one such frame per molecule ID. When ALF promotes a model, the coordinator
+lists saved frames with converged labels in recent shards (:mod:`alframework.tools.revisit_frames`).
+These can include frames held out of training. Use the task as a recipe of
+:func:`alframework.builders.adaptive_builder.adaptive_builder_task` alongside a recipe that can build new
+structures before any sampled frames are available.
 
-With ``prefer_uncertain``, a frame's chance follows its rank by ``ranking_score`` when it was selected, not the score
-itself, so that one extreme frame can't take most of the draws: the highest of *N* gets 2 / (*N* + 1).
+With ``prefer_uncertain``, the probability of drawing a frame is proportional to its rank by ``ranking_score``
+at selection. A unique highest score among *N* frames has probability 2 / (*N* + 1). Ties share their mean rank.
 
 The same ID, ``seed`` and model give the same structure. Each records ``revisit_source`` (the frame's molecule ID),
 ``revisit_score`` and ``revisit_depth``, the number of sampled frames between it and a structure another builder made.
@@ -58,9 +58,9 @@ def revisit_builder_task(moleculeids, builder_config, status_path, current_model
 
     Args:
         moleculeids (list): The IDs to build.
-        builder_config (dict): ``prefer_uncertain`` (default true), ``recent_rounds`` (the training rounds to look
-            back, default 2), ``shake`` (the standard deviation of a random displacement [Å], default 0; atoms held by
-            FixAtoms or FixCartesian stay in place) and ``seed`` (default 0).
+        builder_config (dict): ``prefer_uncertain`` (default true), ``recent_rounds`` (the number of recent label
+            shards, default 2), ``shake`` (standard deviation of each displacement in Å, default 0) and
+            ``seed`` (default 0). Displacements respect the constraints on the atoms.
         status_path (str): The run's status file; the frames are beside it.
         current_model_id (int): The model that will run the trajectories.
     """
