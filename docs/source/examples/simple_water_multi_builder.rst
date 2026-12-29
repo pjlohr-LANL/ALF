@@ -54,3 +54,49 @@ of the example.
 ``mlmd_config_alchemi.json`` holds the same settings with the ALCHEMI engine; set ``sampler_config_path`` to it
 and install the ``alchemi`` extra to use it. See :ref:`samplers-multi-trajectory` for the engines and
 :doc:`../user_guide/batching` for sizing.
+
+.. _water-adaptive-recipes:
+
+Let ALF Choose What To Build
+----------------------------
+
+To vary the starting structures on the CPU, follow the installation step
+under `Run It On A CPU`_ and use ``master_config_adaptive_cpu.json`` in a
+fresh copy of the example. The :ref:`adaptive builder <builders-adaptive>`
+uses three recipes with equal starting shares in ``adaptive_builder_cpu.json``.
+
+* ``two_waters`` builds a dimer using ``builder_config_cpu.json``.
+* ``three_waters`` uses the same builder with three water molecules and
+  a nine-atom limit.
+* ``revisit`` starts from a sampled frame once both ensemble members have
+  trained on its label
+  (:ref:`builders-revisit`). Its settings are in ``revisit_builder_cpu.json``.
+
+.. code-block:: bash
+
+   python -m alframework --master master_config_adaptive_cpu.json --check_config
+   python -m alframework --master master_config_adaptive_cpu.json --test_builder --builder_count 10
+   OMP_NUM_THREADS=1 python -m alframework --master master_config_adaptive_cpu.json
+
+**Check the preview.** In ``report.json``, look under ``metadata`` for
+``adaptive_recipe`` and ``adaptive_recipe_probability``. Each draw has a
+50% chance of producing a dimer and a 50% chance of producing a trimer.
+The preview uses bootstrap IDs, so it cannot draw a revisit.
+
+**Watch the run.** Look for ``adaptive recipes:`` in the log. The first
+model has no frames to revisit. Once a later model has eligible frames,
+the three probabilities should stay near one third each if the recipes
+produce similar numbers of selections per trial. For the counts and
+saved frames, see ``status_adaptive.txt`` and
+``status_adaptive.txt.revisit_frames/``.
+
+ALF requests another fit after 10 new labels. The stopping threshold is
+65 stored labels. ``maximum_completed_QM`` limits how far labeling can
+run ahead of training.
+
+**Check the timing.** In ``mlmd_config_adaptive_cpu.json``, ``min_time``
+is 0.01 ps for all three recipes. With a time step of 0.25 fs and checks
+at steps 1, 6, 11 and so on, the first eligible check is at step 41
+(0.01025 ps). The trajectory ends by step 200 (``maxt`` of 0.05 ps).
+For longer runs, choose the delay and trajectory length together so the
+atoms can move before the first eligible check.

@@ -1,8 +1,8 @@
-"""Adaptive builder choices: recipes of one builder, drawn more often the more labels their structures yield.
+"""Adaptive builder choices: recipes, drawn more often the more labels their structures yield.
 
-The builder side draws each ID's recipe, or its level of every factor, and builds it through the wrapped builder; the
+The builder side draws each ID's recipe, or its level of every factor, and builds it through that choice's builder; the
 coordinator side counts trials and labels and turns them into probabilities. The full loop runs through the real
-coordinator with a sampler that sends only stretched dimers to QM. Most tests pass the wrapped builder's settings as
+coordinator with a sampler that sends only stretched dimers to QM. Most tests pass a wrapped builder's settings as
 ``builder_config``, which ALF otherwise reads from the file ``builder_config_path`` names.
 """
 
@@ -12,7 +12,7 @@ import pytest
 from ase import Atoms
 from parsl import python_app
 
-from alframework.builders.adaptive_builder import (LevelDraw, adaptive_builder_task, current_probabilities,
+from alframework.builders.adaptive_builder import (LevelDraw, _pick, adaptive_builder_task, current_probabilities,
                                                    draw_recipe, exclusion_settings, factor_settings, starting_shares,
                                                    validate_adaptive_builder_config)
 from alframework.testing import check_builder_task
@@ -62,6 +62,8 @@ def test_adaptive_builder_task_draws_recipes_at_their_probabilities():
     draws = [draw_recipe(f"mol-0000-{n:010d}", probabilities) for n in range(4000)]
     for name, probability in probabilities.items():
         assert draws.count(name) / len(draws) == pytest.approx(probability, abs=0.03)
+    # Even a draw that rounding leaves past the last sum never picks a recipe with probability 0.
+    assert _pick(1.0, ["a", "waiting"], [1.0, 0.0]) == "a"
 
 
 def test_adaptive_builder_task_uses_the_starting_shares_until_the_coordinator_has_probabilities():
@@ -202,6 +204,66 @@ def test_builder_recipes_discount_older_models_and_carry_on_after_a_restart():
     edited = dict(CONFIG, recipes={"stretched": {"settings": {"bond": 2.0}}, "wide": {"settings": {"bond": 3.0}}})
     restored.update(status, edited)
     assert status["adaptive_recipe_counts"] == {"stretched": [1.0, 2.0], "wide": [0.0, 0.0]}
+
+
+# Recipes with builders of their own beside one that uses the top-level builder.
+OWN_BUILDERS = {"builder_task": "tests.helpers.fakes.dimer_builder_task", "builder_config": {"bond": 1.2},
+                "recipes": {"shared": {},
+                            "library": {"builder_task": "tests.helpers.fakes.library_dimer_builder_task",
+                                        "builder_config": {"library_dir": "fragments/"}},
+                            "batch": {"builder_task": "tests.helpers.fakes.dimer_batch_builder",
+                                      "settings": {"bond": 2.0}}}}
+
+
+def test_adaptive_builder_task_gives_each_recipes_builder_only_its_own_settings(monkeypatch):
+    from tests.helpers import fakes
+
+    calls = []
+    original = fakes.dimer_batch_builder
+
+    def counting(moleculeids, builder_config, bond):
+        calls.append((list(moleculeids), builder_config))
+        return original(moleculeids, builder_config, bond)
+
+    monkeypatch.setattr(fakes, "dimer_batch_builder", counting)
+    validate_adaptive_builder_config(OWN_BUILDERS)
+    ids = [f"mol-0000-{n:010d}" for n in range(30)]
+    built = adaptive_builder_task.func(moleculeids=ids, builder_config=OWN_BUILDERS, master_directory="/run/")
+    assert [m.get_moleculeid() for m in built] == ids
+    seen = {}
+    for molecule in built:
+        metadata = molecule.get_metadata()
+        seen.setdefault(metadata["adaptive_recipe"], set()).add(
+            (round(molecule.get_atoms().get_distance(0, 1), 3), metadata.get("library_dir")))
+    assert seen == {"shared": {(1.2, None)}, "library": {(1.0, "/run/fragments/")}, "batch": {(2.0, None)}}
+    # A builder that takes a list gets its recipe's IDs in one call, and none of the top-level file's settings.
+    (batch, config), = calls
+    assert batch == [m.get_moleculeid() for m in built if m.get_metadata()["adaptive_recipe"] == "batch"]
+    assert config == {"bond": 2.0}
+
+
+@pytest.mark.parametrize("recipe,reason", [
+    ({"builder_task": "tests.helpers.fakes.missing"}, "recipe 'own': builder_task 'tests.helpers.fakes.missing'"),
+    ({"builder_task": "tests.helpers.fakes.dimer_builder_task"}, "recipe 'own': .* needs \\['bond'\\]"),
+    ({"builder_task": "tests.helpers.fakes.checked_dimer_builder_task",
+      "settings": {"bond": 2.0, "element": "Li"}}, "recipe 'own' failed validation. A stretched Li"),
+    ({"builder_task": "alframework.builders.adaptive_builder.adaptive_builder_task"}, "another adaptive builder"),
+    ({"builder_task": "tests.helpers.fakes.dimer_builder_task", "builder_config_path": "dimer.json"},
+     "recipe 'own': builder_config_path 'dimer.json' hasn't been read"),
+    ({"builder_config_path": "dimer.json"}, "recipe 'own' names a builder_config_path without a builder_task"),
+], ids=["missing_builder", "missing_setting", "own_check", "nested", "unread_file", "file_without_builder"])
+def test_adaptive_builder_task_refuses_a_recipes_builder_it_cannot_run(recipe, reason):
+    with pytest.raises(ValueError, match=reason):
+        validate_adaptive_builder_config(dict(CONFIG, recipes={"plain": {}, "own": recipe}))
+
+
+def test_adaptive_builder_task_refuses_a_top_level_builder_that_no_recipe_uses():
+    recipes = {name: recipe for name, recipe in OWN_BUILDERS["recipes"].items() if name != "shared"}
+    validate_adaptive_builder_config({"recipes": recipes})
+    with pytest.raises(ValueError, match="nothing uses the top-level builder_task. Remove it"):
+        validate_adaptive_builder_config(dict(OWN_BUILDERS, recipes=recipes))
+    with pytest.raises(ValueError, match="at the top level or in every recipe"):
+        validate_adaptive_builder_config({"recipes": OWN_BUILDERS["recipes"]})
 
 
 def finished_queue(task, inputs=()):
@@ -365,6 +427,8 @@ def many_levels(count):
 @pytest.mark.parametrize("change,reason", [
     ({"recipes": {"a": {}}}, "exactly one of"),
     ({"factors": None}, "dictionary of named factors"),
+    ({"factors": {"bond": {"far": {"builder_task": "tests.helpers.fakes.dimer_builder_task"}}}},
+     "To choose between builders, use recipes"),
     ({"factors": {"bond": {}}}, "factor 'bond' needs a dictionary of named levels"),
     ({"factors": {**FACTORS["factors"], "size": {"big": {"settings": {"bond": 3.0}}}}}, "both set \\['bond'\\]"),
     ({"exclude": [{"bond": "stretched"}]}, "two or more factors"),
@@ -375,8 +439,9 @@ def many_levels(count):
     ({"factors": {"a": many_levels(400), "b": many_levels(400)}, "exclude": [{"a": "level0", "b": "level0"}]},
      "span 160000 combinations"),
     ({"builder_config": {}}, "levels bond=relaxed, element=H: .* needs \\['bond'\\]"),
-], ids=["recipes_and_factors", "factors_type", "empty_factor", "shared_key", "one_factor_exclusion", "unknown_factor",
-        "unknown_level", "exclude_type", "everything_excluded", "too_many_combinations", "unresolved"])
+], ids=["recipes_and_factors", "factors_type", "builder_in_a_factor", "empty_factor", "shared_key",
+        "one_factor_exclusion", "unknown_factor", "unknown_level", "exclude_type", "everything_excluded",
+        "too_many_combinations", "unresolved"])
 def test_adaptive_builder_task_refuses_factors_it_cannot_run(change, reason):
     with pytest.raises(ValueError, match=reason):
         validate_adaptive_builder_config(dict(FACTORS, **change))
@@ -666,6 +731,14 @@ def test_adaptive_builder_reads_the_file_its_configuration_names_as_the_master_r
     validate_adaptive_builder_config(builder)
     built = build([f"mol-0000-{n:010d}" for n in range(12)], None, builder)
     assert {m.get_atoms().get_distance(0, 1) for m in built} == {1.2, 2.0}
+    # A recipe's own file is read the same way.
+    recipe = {"builder_task": "tests.helpers.fakes.library_dimer_builder_task",
+              "builder_config_path": "inputs/dimer.json"}
+    adaptive_run(tmp_path, {"builder_task": "tests.helpers.fakes.dimer_builder_task",
+                            "recipes": {"plain": {}, "own": recipe}}, **master)
+    builder = load_workflow_configs("master.json", required=False).builder
+    assert builder["recipes"]["own"]["builder_config"] == {"bond": 1.2, "library_dir": f"{tmp_path}/fragments/"}
+    validate_adaptive_builder_config(builder)
     # An edit to the file shows up in the next load, which is how the coordinator notices one.
     (tmp_path / "inputs/dimer.json").write_text(json.dumps({"bond": 1.4}))
     assert load_workflow_configs("master.json", required=False).builder["builder_config"] == {"bond": 1.4}
@@ -677,10 +750,14 @@ def test_adaptive_builder_settings_that_cannot_be_read_are_refused_by_name(tmp_p
         (tmp_path / f"{key}.json").write_text("{}")
     paths = {f"{key}_config_path": f"{key}.json" for key in ("sampler", "QM", "ML")}
     master = adaptive_run(tmp_path, dict(CONFIG, builder_config={"bond": 1.2}), **paths)
-    with pytest.raises(ValueError, match="Remove builder_config from the adaptive builder configuration"):
+    with pytest.raises(ValueError, match="adaptive builder configuration sets builder_config, which ALF fills in"):
         load_workflow_configs(master)
     master = adaptive_run(tmp_path, {"builder_config_path": "inputs/dimmer.json", "recipes": {"a": {}}}, **paths)
     with pytest.raises(FileNotFoundError, match="adaptive builder configuration's builder_config_path .*dimmer.json"):
+        load_workflow_configs(master)
+    recipe = {"builder_task": "tests.helpers.fakes.dimer_builder_task", "builder_config_path": "inputs/dimmer.json"}
+    master = adaptive_run(tmp_path, {"recipes": {"plain": {}, "own": recipe}}, **paths)
+    with pytest.raises(FileNotFoundError, match="Recipe 'own''s builder_config_path .*/inputs/dimmer.json"):
         load_workflow_configs(master)
     # A configuration without recipes or factors belongs to another builder, whatever its keys mean there.
     (tmp_path / "builder.json").write_text(json.dumps({"builder_config_path": "inputs/dimmer.json"}))

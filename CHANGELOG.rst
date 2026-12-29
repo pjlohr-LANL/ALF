@@ -411,9 +411,16 @@ Building And Labeling Structures
   ``examples/structure_builders``. Set ``architector_python`` to run
   Architector and its xTB bindings in a separate environment.
 - Use ``adaptive_builder_task`` to favor recipes that send more frames to
-  QM per trial. Recipes can change several settings together. Use factors to
-  adjust choices independently. ALF records the draws on each structure
-  and restores the counts on restart.
+  QM per trial. Recipes can change a builder's settings or select different
+  builders. Use factors to adjust choices independently. ALF records
+  the draws on each structure and restores the counts on restart.
+- Start new trajectories with ``revisit_builder_task``, a recipe of the
+  adaptive builder. It draws recent sampled frames that more than half of
+  the ensemble members trained on, after filtering and selection. If an
+  older model lacks these records, other recipes handle all draws until a
+  new model has eligible frames. Set ``min_time`` explicitly in the sampler
+  configuration. Single-structure and multi-trajectory samplers record
+  ``ranking_score`` for selected frames.
 - Set ``selection_mode: "shuffled"`` in the external geometry builder to use
   every frame once before repeating any, across the bootstrap and all later
   models in an uninterrupted run. A restart can skip frames as ALF advances

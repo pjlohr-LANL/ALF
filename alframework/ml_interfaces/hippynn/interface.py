@@ -35,7 +35,8 @@ from typing import Any, NamedTuple
 from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS, canonical_orders
 from alframework.tools import ensemble_training
 from alframework.ml_interfaces.hippynn import compat
-from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection, validate_selection
+from alframework.ml_interfaces.hippynn.training_selection import (apply_training_selection, record_revisit_rows,
+                                                                 validate_selection)
 from alframework.tools.excited_state_schema import derive_state_property_table, derive_gap_property_table
 from alframework.tools.files import cached_sha256, write_json_atomic
 from alframework.tools.data_shards import PAIR_INDEX_DATASET, STRUCTURE_STATE_DATASETS
@@ -543,6 +544,7 @@ def train_HIPNN_model(model_dir,
                       record_ntk_training_split = False,
                       *,
                       training_selection=None,
+                      _revisit=None,
                       model_id=0,
                       stress_key=None,
                       stress_mae_loss_weight = 1e2,
@@ -967,7 +969,7 @@ def train_HIPNN_model(model_dir,
             # Compare selectors on identical holdouts for each member, independent of the selection seed.
             split_seed = (model_member_seed({}, model_id) if training_selection is not None
                           else int(np.random.randint(1e9)))
-            track_frames = record_ntk_training_split or training_selection is not None
+            track_frames = record_ntk_training_split or training_selection is not None or _revisit is not None
             database = ALFPyAniDirectoryDB(directory=h5_train_dir, files=shards, allow_unfound=True, quiet=False,
                                            seed=split_seed, inputs=None, targets=None,
                                            record_frame_groups=track_frames, **database_schema)
@@ -1017,6 +1019,8 @@ def train_HIPNN_model(model_dir,
                                          energy_key=energy_key, h5_test_dir=h5_test_dir,
                                          hessian_training=hessian_training, probe_count=probe_count,
                                          quadrupole_key=quadrupole_key if electrostatics_flag else None)
+            if _revisit is not None:
+                record_revisit_rows(database, original_indices, _revisit)
             if ensemble_training.validated_gpus_per_member(gpus_per_member) == 1:
                 # HIPPYNN's own training loop scores a fraction of the training split each epoch.
                 check_train_eval_fraction(len(database.splits['train']['indices']),
@@ -1385,7 +1389,7 @@ def validate_ground_state_training_config(ML_config, master_config=None):
     validate_targets(ML_config, master_config, test_dir)
 
 
-@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
+@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection', 'revisit_frames'),
           validate_config=validate_ground_state_training_config)
 def train_HIPPYNN_ensemble_task(ML_config,h5_dir,model_path,current_training_id,gpus_per_node,remove_existing=False,h5_test_dir=None,
                                 h5_path=None,current_h5_id=None):
@@ -2992,10 +2996,13 @@ def train_single_excited_state_model(
             # Explicit indices, so a checkpoint restart replays this split exactly.
             database.apply_split_indices({'test': arrays['indices'][test_positions],
                                           'valid': arrays['indices'][valid_positions]})
-            if 'training_selection' in config:
+            if 'training_selection' in config or '_revisit' in config:
                 original_indices = np.arange(data_summary['n_structures_before_filtering'])
+            if 'training_selection' in config:
                 selected = apply_training_selection(database, config['training_selection'], original_indices,
                                                     species_key, seed)
+            if '_revisit' in config:
+                record_revisit_rows(database, original_indices, config['_revisit'])
             split_indices = {name: split_part['indices'].tolist() for name, split_part in database.splits.items()}
             if ensemble_training.validated_gpus_per_member(config.get('gpus_per_member', 1)) == 1:
                 # HIPPYNN's own training loop scores a fraction of the training split each epoch.
@@ -3326,7 +3333,7 @@ def validate_excited_state_task_options(
         )
 
 
-@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
+@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection', 'revisit_frames'),
           validate_config=validate_excited_state_startup_config)
 def train_excited_state_HIPPYNN_ensemble_task(
     ML_config,
@@ -3430,8 +3437,8 @@ def _member_layout(ML_config):
 
 
 @alf_join_task('ML', declares=('shared_training_data', 'stream_final_evaluation', 'h5_read_workers',
-                                 'h5_read_max_inflight_bytes', 'training_selection'), member_layout=_member_layout,
-               validate_config=validate_ground_state_training_config)
+                                 'h5_read_max_inflight_bytes', 'training_selection', 'revisit_frames'),
+               member_layout=_member_layout, validate_config=validate_ground_state_training_config)
 def train_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id, gpus_per_node,
                                           member_retries=1, h5_path=None, current_h5_id=None):
     """Train a ground-state ensemble with one app per member, so it can span any number of nodes.
@@ -3453,8 +3460,8 @@ def train_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current
 
 
 @alf_join_task('ML', declares=('shared_training_data', 'stream_final_evaluation', 'h5_read_workers',
-                                 'h5_read_max_inflight_bytes', 'training_selection'), member_layout=_member_layout,
-                validate_config=validate_excited_state_startup_config)
+                                 'h5_read_max_inflight_bytes', 'training_selection', 'revisit_frames'),
+               member_layout=_member_layout, validate_config=validate_excited_state_startup_config)
 def train_excited_state_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id,
                                                         gpus_per_node, properties_list, remove_existing=False,
                                                         h5_test_dir=None, member_retries=1, h5_path=None,

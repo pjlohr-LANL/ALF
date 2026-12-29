@@ -475,8 +475,10 @@ def test_cohort_stays_on_the_model_it_started_with(tmp_path):
     )
     with loaded_parsl(tmp_path / "parsl", "pinning") as dfk:
         coordinator = SamplerCoordinator(sampler, "test.sampler", config)
-        for name, model in [("a", 0), ("b", 0), ("c", 1), ("d", 1)]:
-            coordinator.submit(MoleculesObject(Atoms("H"), name), [dict(sampler_config=config, current_model_id=model)])
+        for name, model in [("a", 0), ("b", 0), ("revisit", 1), ("c", 1), ("d", 1)]:
+            # The revisit was verified for model 1 only. The old cohort must still take c.
+            coordinator.submit(MoleculesObject(Atoms("H"), name), [dict(sampler_config=config, current_model_id=model)],
+                               current_model_only=name == "revisit")
         coordinator.submit_ready([dict(sampler_config=config, current_model_id=1)])
         # Wait through actual Parsl results, then use the normal harvest path.
         for task in list(dfk.tasks.values()):

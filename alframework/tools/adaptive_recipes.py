@@ -20,8 +20,11 @@ A structure built from several factors' levels counts for each of them. With *s_
     p_i = adaptive_fraction * s_i r_i / sum_j s_j r_j + (1 - adaptive_fraction) * s_i
 
 The sum runs over the recipes, or over that factor's levels. A recipe whose structures yield more labels is built
-more often, and every recipe keeps at least ``1 - adaptive_fraction`` of its starting share. When a new model is
-promoted, every count is multiplied by ``adaptive_memory``: outcomes under an older model say less about the new one.
+more often, and every recipe keeps at least ``1 - adaptive_fraction`` of its starting share. A recipe that starts from
+sampled frames (:mod:`alframework.tools.revisit_frames`) has probability 0 while the current model has none to start
+from, and the others share its draws. When a new model is promoted, every count is multiplied by ``adaptive_memory``:
+outcomes under an older model say less about the new one.
+
 The counts and probabilities live in the status file, as ``adaptive_recipe_counts`` (``{recipe: [labels, trials]}``, or
 ``{factor: {level: [labels, trials]}}``) and ``adaptive_recipe_probabilities`` (``{recipe: p}``, or
 ``{factor: {level: p}}``), so a restart carries on from them, and builder tasks read the probabilities from there.
@@ -31,12 +34,13 @@ import math
 
 from alframework.builders.adaptive_builder import (
     ADAPTIVE_RECIPES, RECIPES, adaptation_settings, check_frame_handoff, current_draw, factor_settings,
-    recorded_recipe, starting_shares,
+    recorded_recipe, revisiting_recipes, starting_shares,
 )
 from alframework.tools.builder_outputs import builder_outputs
 from alframework.tools.capabilities import declared
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.parsl_tasks import lost_with_worker
+from alframework.tools.revisit_frames import recent_rounds
 
 #: Accepted frame and trial counts in the run status.
 COUNTS = 'adaptive_recipe_counts'
@@ -44,9 +48,10 @@ COUNTS = 'adaptive_recipe_counts'
 PROBABILITIES = 'adaptive_recipe_probabilities'
 
 
-def recipe_probabilities(recipes, counts, adaptive_fraction):
-    """Each recipe's probability from its share and ``[labels, trials]`` counts (see the module description)."""
-    shares = starting_shares(recipes)
+def recipe_probabilities(recipes, counts, adaptive_fraction, idle=()):
+    """Each recipe's probability from its share and ``[labels, trials]`` counts (see the module description), 0 for the
+    ``idle`` ones."""
+    shares = starting_shares(recipes, idle)
     rates = {name: (counts[name][0] + 1.0) / (counts[name][1] + 1.0) for name in recipes}
     scored = sum(shares[name] * rates[name] for name in recipes)
     return {name: adaptive_fraction * shares[name] * rates[name] / scored + (1 - adaptive_fraction) * shares[name]
@@ -99,14 +104,14 @@ class AdaptiveRecipes:
         return nested.get(RECIPES, {}) if set(nested) == {RECIPES} else nested
 
     @classmethod
-    def for_run(cls, builder_task, builder_config, status, master_config=None):
+    def for_run(cls, builder_task, builder_config, status, master_config=None, revisit_frames=None):
         """The run's recipes, restored from ``status``, or ``None`` for a builder that doesn't declare
-        ``adaptive_recipes``."""
+        ``adaptive_recipes``. ``revisit_frames`` is as for :meth:`update`."""
         if ADAPTIVE_RECIPES not in declared(builder_task):
             return None
         check_frame_handoff(master_config)
         recipes = cls(status.get(COUNTS))
-        recipes.update(status, builder_config)
+        recipes.update(status, builder_config, revisit_frames)
         return recipes
 
     def _credit(self, recipe, index):
@@ -184,9 +189,10 @@ class AdaptiveRecipes:
                 pair[0] *= self.memory
                 pair[1] *= self.memory
 
-    def update(self, status, builder_config):
+    def update(self, status, builder_config, revisit_frames=None):
         """Read the recipes or factors from the current builder configuration and write counts and probabilities to
-        ``status``.
+        ``status``. ``revisit_frames`` are the run's :class:`~alframework.tools.revisit_frames.RevisitFrames`, if a
+        recipe starts from them.
 
         A recipe, factor or level added by an edit starts with no counts; a removed one is dropped.
         """
@@ -201,7 +207,9 @@ class AdaptiveRecipes:
             self.levels, self._held = _held_counts(self._held, RECIPES in factors), None
         self.levels = {factor: {level: self.levels.get(factor, {}).get(level, [0.0, 0.0]) for level in levels}
                        for factor, levels in factors.items()}
-        self.chances = {factor: recipe_probabilities(levels, self.levels[factor], adaptation['adaptive_fraction'])
+        idle = {name for name, settings in revisiting_recipes(builder_config, factors).items()
+                if revisit_frames is None or not revisit_frames.count(status, recent_rounds(settings))}
+        self.chances = {factor: recipe_probabilities(levels, self.levels[factor], adaptation['adaptive_fraction'], idle)
                         for factor, levels in factors.items()}
         status[COUNTS] = self.counts
         status[PROBABILITIES] = self.probabilities
