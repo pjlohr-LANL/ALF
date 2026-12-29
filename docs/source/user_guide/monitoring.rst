@@ -71,7 +71,7 @@ ALF marks a species as new when it first sees it in a sampler result and has no
 match among the starting or reference species.
 
 Run ``--check_config`` to check the settings and reference files. Then start the run
-as usual. ALF starts writing to ``species/`` after the first usable frame.
+as usual. A new run starts writing to ``species/`` after the first usable frame.
 
 **What to open first**
 
@@ -107,8 +107,10 @@ toward the total. ``frames_with_unnamed`` counts frames with at least one such g
 In ``species.json``, ``source`` identifies a reference file (``known``), a starting
 structure (``builder``) or a new species (``sampled``). For a new species, check
 ``first_molecule_id`` and ``started_from`` to find the first trajectory and its
-starting species. ALF infers ``first_model`` from the molecule ID when possible.
-A newer model may have taken over between building and sampling.
+starting species. ``first_model`` identifies the model that sampled the structure,
+even if ALF trained a new model after building it. If the sampler returns no model
+ID, ALF uses the number in the molecule ID or records ``null`` if neither is available.
+Restarting preserves earlier ``first_model`` values.
 
 .. list-table::
    :header-rows: 1
@@ -136,16 +138,17 @@ A newer model may have taken over between building and sampling.
 **Restarting.** Reuse the directory to keep the counts from the same run. Choose a new
 directory if you change ``bond_scales`` or ``unbonded_elements``. To mark a species
 as known, add its example to a ``known`` file and restart. A later builder input can
-also make it known. ALF updates the files after recording another frame.
+also make it known.
 
-If you lower ``common_fraction`` on restart, some species that qualify under the new
-threshold may be missing from ``common_species.xyz`` until they appear again.
-Check their counts in ``species.json``.
+Change ``common_fraction`` and restart to update ``common_species.xyz`` before sampling
+resumes. Keep ``new_species.xyz`` alongside ``species.json`` so ALF can retrieve examples
+that now qualify. If an example is missing, its counts remain in ``species.json`` and
+ALF can add it to the short list when the species appears again.
 
 **If counts look incomplete.** ALF spaces out writes as the record grows and saves
-pending changes on normal exit. A crash can lose recent counts. A recording error
-prints one warning and the run continues. A malformed frame can also leave gaps in
-the counts and examples for other results processed at the same time.
+pending changes on normal exit. A crash can lose recent counts. ALF warns once
+about recording errors. It skips a malformed frame and keeps the counts and examples
+from other results in the same batch.
 
 At 100,000 new species ALF warns and stops adding new ones while continuing to
 count those already recorded. Identifying large molecules can slow the coordinator.

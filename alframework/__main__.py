@@ -394,6 +394,7 @@ if testing:
 
 save_at_exit(parsl.dfk(), save_finished_work)
 save_at_exit(parsl.dfk(), lambda: sampling.write_species(final=True))
+sampling.write_species()  # Refresh the short list if the fraction changed on restart.
 
 ########################
 # Step 5: Bootstraping #

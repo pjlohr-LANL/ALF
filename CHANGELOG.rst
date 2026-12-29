@@ -409,6 +409,11 @@ Startup, Storage And Restarts
   training that finished since its last poll. They were lost, and with
   ``poll_interval`` at its default of 60 seconds that could be a minute of
   finished QM work.
+- Species tracking skips a malformed frame and keeps counts and examples
+  from other results. For new species, ``first_model`` records the sampling
+  model's number, using the number in the molecule ID only as a fallback.
+  Lowering ``species_tracking.common_fraction`` on restart updates
+  ``common_species.xyz`` from saved examples.
 
 Builders And Reaction Paths
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

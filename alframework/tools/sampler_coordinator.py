@@ -333,7 +333,8 @@ class SamplerCoordinator(BatchedSubmitter):
         if self.pool is not None:
             model_id = _lookup("current_model_id", input_dicts)
             molecule_object.update_metadata({"sampling_model_id": self.pool.admit(molecule_object, model_id)})
-        elif self.multi_trajectory:
+        elif self.multi_trajectory or (self._species is not None
+                                       and any("current_model_id" in values for values in input_dicts)):
             molecule_object.update_metadata({"sampling_model_id": _lookup("current_model_id", input_dicts)})
         super().submit(molecule_object, input_dicts)
 

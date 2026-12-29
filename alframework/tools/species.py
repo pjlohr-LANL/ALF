@@ -20,8 +20,9 @@ from pathlib import Path
 
 import numpy as np
 
-from alframework.tools.config import finite_float
+from alframework.tools.config import finite_float, integer
 from alframework.tools.files import replaced_atomically, resolve_path, write_json_atomic
+from alframework.tools.label_validation import validate_geometry
 from alframework.tools.trajectory_summary import MODEL_IN_ID
 
 #: Bonds are this many times the sum of two covalent radii or shorter, and other distances at least the second value.
@@ -179,13 +180,13 @@ class SpeciesRecord:
     """The species a run has seen, in ``species.json``, with an example of each new one in ``new_species.xyz`` and of
     each common new one in ``common_species.xyz``.
 
-    A species can only become common in a frame that has it, and that frame gives its example. So only the examples of
-    common species stay in memory. The species per frame and ``common_fraction`` limit their number, however long the
-    run is.
+    During sampling a species can only become common in a frame that has it, and that frame gives its example. Only
+    common examples stay in memory. Lowering ``common_fraction`` on restart can also make a species common. The first
+    write then retrieves its example from ``new_species.xyz``.
 
-    A restarted run continues the record. Nothing is written before the first frame arrives, so ``--check_config`` can
-    build one. A failure while recording prints one warning and never stops the run. :meth:`write` spaces out the
-    writes of a long record, so the coordinator calls it on every pass, and once more when it exits.
+    Opening the record writes nothing, so ``--check_config`` can check it. A failure while recording prints one warning
+    and never stops the run. :meth:`write` spaces out the writes of a long record, so the coordinator calls it on
+    every pass, and once more when it exits.
     """
 
     def __init__(self, settings, master_directory=None):
@@ -198,13 +199,16 @@ class SpeciesRecord:
         self.species = {}
         self._examples_to_write = []
         self._common = {}  # an example of each common new species
-        self._changed = self._warned = self._full = False
+        self._warned = self._full = False
         self._next_write = 0.0
         if self.path.exists():
             self._load()
         for pattern in settings['known']:
             self._read_known(str(resolve_path(pattern, master_directory)))
         self._new_species = sum(entry['source'] == 'sampled' for entry in self.species.values())
+        common = {name for name in self.species if self._is_common(name)}
+        self._missing_examples = common.difference(self._common)
+        self._changed = common != self._common.keys()
 
     def _load(self):
         from ase.io import read
@@ -225,7 +229,7 @@ class SpeciesRecord:
                 self._common = {atoms.info['species']: atoms for atoms in read(self.common_path, ':')}
             except Exception as exc:
                 raise ValueError(f'species_tracking cannot read {self.common_path} ({type(exc).__name__}: {exc}). Move '
-                                 'it away, and ALF makes it again as sampling goes on.') from exc
+                                 'it away so ALF can rebuild it from new_species.xyz.') from exc
 
     def _is_common(self, name):
         entry = self.species.get(name)
@@ -279,15 +283,16 @@ class SpeciesRecord:
 
     def record(self, results):
         """Record the species in one frame of each sampler result."""
-        with self._only_warn():
-            new = []
-            for molecule in results:
+        new = []
+        for molecule in results:
+            with self._only_warn():
                 atoms = _frame(molecule)
                 if atoms is not None:
                     new += self._record_frame(molecule, atoms)
                     self._changed = True
-            self._examples_to_write += new
-            if new:
+        self._examples_to_write += new
+        if new:
+            with self._only_warn():
                 names = ', '.join(example.info['species'] for example in new[:5]) + (', ...' if len(new) > 5 else '')
                 print(f'Species tracking: {len(new)} new species ({names}). Examples are in {self.examples}.',
                       flush=True)
@@ -299,6 +304,10 @@ class SpeciesRecord:
 
         if not self._changed or (time.monotonic() < self._next_write and not final):
             return
+        if self._missing_examples:
+            with self._only_warn():
+                self._restore_examples()
+            self._missing_examples.clear()  # Don't rescan a damaged archive on every pass.
         with self._only_warn():
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if self._examples_to_write:
@@ -311,6 +320,23 @@ class SpeciesRecord:
             self._write_common(name for name in common_first if self._is_common(name))
             finished = time.monotonic()
             self._changed, self._next_write = False, finished + WRITE_SPACING * (finished - started)
+
+    def _restore_examples(self):
+        """On restart, stream the archive once and keep only missing examples for the short list."""
+        from ase.io import iread
+
+        self._missing_examples.difference_update(self._common)
+        if not self._missing_examples:
+            return
+        for example in iread(self.examples, index=':', format='extxyz'):
+            name = example.info.get('species')
+            if name in self._missing_examples:
+                self._common[name] = example
+                self._missing_examples.remove(name)
+                if not self._missing_examples:
+                    return
+        raise ValueError(f'{self.examples} lacks examples of {len(self._missing_examples)} common species. '
+                         'ALF will add them to the short list when they appear again.')
 
     def _write_common(self, names):
         from ase.io import write
@@ -326,20 +352,32 @@ class SpeciesRecord:
 
     def _record_frame(self, molecule, atoms):
         """Count the species in one frame and return an example of each new one."""
+        # Read the entire frame before updating any counts. A malformed result can then be skipped on its own.
+        validate_geometry(atoms)
+        moleculeid, metadata = molecule.get_moleculeid(), molecule.get_metadata()
+        if not isinstance(moleculeid, str):
+            raise ValueError(f'The molecule ID must be a string, received {moleculeid!r}.')
+        started_from = metadata.get(START, {}).get('species', [])
+        if not isinstance(started_from, list) or not all(isinstance(name, str) for name in started_from):
+            raise ValueError(f'{START}.species must be a list of names, received {started_from!r}.')
+        model = metadata.get('sampling_model_id')
+        if model is None:
+            match = MODEL_IN_ID.match(moleculeid)
+            model = int(match.group(1)) if match else None
+        else:
+            model = integer(model, 'sampling_model_id')
         found = molecules(atoms, **self.bonding)
         self.frames += 1
         self.unnamed += any(name is None for name, _ in found)
-        moleculeid, new = molecule.get_moleculeid(), []
+        new = []
         for name, example in {name: example for name, example in found if name is not None}.items():
             if name not in self.species:
                 if self._new_species >= MAX_NEW_SPECIES:
                     self._stop_adding()
                     continue
                 self._new_species += 1
-                model = MODEL_IN_ID.match(moleculeid)
-                self._entry(name, 'sampled').update(
-                    first_molecule_id=moleculeid, first_model=int(model.group(1)) if model else None,
-                    started_from=molecule.get_metadata().get(START, {}).get('species', []))
+                self._entry(name, 'sampled').update(first_molecule_id=moleculeid, first_model=model,
+                                                    started_from=started_from)
                 new.append(example)
             self.species[name]['frames'] += 1
             self.species[name]['last_molecule_id'] = moleculeid

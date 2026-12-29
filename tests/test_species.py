@@ -10,12 +10,14 @@ import pytest
 from ase import Atoms
 from ase.build import bulk, molecule
 from ase.io import read, write
+from parsl import python_app
 
 from alframework.samplers.mlmd_sampling import simple_mlmd_sampling_task
 from alframework.tools import species
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.sampler_coordinator import SamplerCoordinator
 from alframework.tools.species import SpeciesRecord, molecules, species_settings
+from tests.helpers.driver import loaded_parsl
 
 ETHANOL, ETHER, WATER = molecule('CH3CH2OH'), molecule('CH3OCH3'), molecule('H2O')
 
@@ -153,6 +155,53 @@ def test_the_species_record_keeps_an_example_of_each_new_species(tmp_path, capsy
     assert capsys.readouterr().out.count(f'1 new species ({ether})') == 1
 
 
+def test_species_tracking_keeps_counts_and_examples_before_and_after_bad_results(tmp_path, capsys):
+    tracking = record(tmp_path)
+    bad = structure(ETHANOL, species_tracking={'pbc': [False] * 3})
+    finished(bad, ETHANOL, positions=[[0, 0, 0]])  # too few positions for the chemical symbols
+    nonfinite = ETHANOL.copy()
+    nonfinite.positions[0, 0] = np.nan
+    tracking.record([structure(ETHER), bad, structure(ETHANOL, species_tracking=None), structure(nonfinite),
+                     structure(WATER)])
+    result = saved(tmp_path)
+    assert result['frames'] == 2
+    assert list(result['species']) == names(ETHER) + names(WATER)
+    examples = read(tmp_path / 'new_species.xyz', ':')
+    assert [example.info['species'] for example in examples] == names(ETHER) + names(WATER)
+    assert capsys.readouterr().out.count('Could not update the species record') == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('batched', [False, True])
+def test_first_model_is_the_one_that_sampled_the_structure(tmp_path, batched):
+    @python_app(executors=['species'])
+    def single(molecule_object, current_model_id):
+        assert current_model_id == 0
+        molecule_object.update_atoms(ETHER)
+        return molecule_object
+
+    @python_app(executors=['species'])
+    def batch(molecule_objects, current_model_id):
+        assert current_model_id == 0
+        for item in molecule_objects:
+            item.update_atoms(ETHER)
+        return molecule_objects
+
+    config = {'Escut': 1.0, 'Fscut': 1.0}
+    master = {'species_tracking': {'directory': str(tmp_path)}}
+    with loaded_parsl(tmp_path / 'parsl', 'species') as dfk:
+        sampling = SamplerCoordinator(batch if batched else single, 'sampler', config, master)
+        sampling.submit(structure(ETHANOL), [{'current_model_id': 0}])
+        sampling.submit_ready([{'current_model_id': 5}], flush=True)
+        for task in list(dfk.tasks.values()):
+            task['app_fu'].result()
+        results, failed = sampling.queue.get_task_results()
+        assert failed == 0 and len(sampling.harvest(results)) == 1
+    entry = saved(tmp_path)['species'][names(ETHER)[0]]
+    assert entry['first_molecule_id'] == 'mol-0002-0000000007'
+    assert entry['first_model'] == 0
+
+
 def test_known_files_and_both_ends_of_a_reaction_are_not_new_species(tmp_path):
     write(tmp_path / 'known-1.xyz', [ETHER, WATER])
     tracking = record(tmp_path / 'record', known=[str(tmp_path / 'known-*.xyz')])
@@ -225,6 +274,38 @@ def test_the_short_list_has_the_new_species_in_a_large_enough_share_of_the_frame
     (tmp_path / 'common_species.xyz').write_text('not a structure\n')
     with pytest.raises(ValueError, match='species_tracking cannot read .*common_species.xyz'):
         record(tmp_path)
+
+
+def test_a_restart_rebuilds_the_short_list_from_saved_examples_before_sampling(tmp_path):
+    tracking = record(tmp_path, common_fraction=0.5)
+    tracking.record([structure(apart(WATER, ETHER)), structure(WATER), structure(ETHANOL)])
+    (water,), (ether,) = names(WATER), names(ETHER)
+    archive = (tmp_path / 'new_species.xyz').read_bytes()
+    write(tmp_path / 'known.xyz', ETHANOL)
+    restarted = record(tmp_path, common_fraction=0.25, known=[str(tmp_path / 'known.xyz')])
+    assert common(tmp_path) == [(water, 2)]  # --check_config can open the record without changing it
+    restarted.write()
+    assert common(tmp_path) == [(water, 2), (ether, 1)]
+    assert read(tmp_path / 'common_species.xyz', 1).get_all_distances() == pytest.approx(
+        ETHER.get_all_distances(), abs=1e-6)
+    assert saved(tmp_path)['frames'] == 3
+    record(tmp_path, common_fraction=0.75).write()
+    assert common(tmp_path) == []
+    assert (tmp_path / 'new_species.xyz').read_bytes() == archive
+
+
+def test_a_species_with_a_missing_example_keeps_its_count_and_rejoins_the_list_when_seen_again(tmp_path, capsys):
+    record(tmp_path, common_fraction=0.75).record([structure(WATER), structure(ETHER)])
+    (tmp_path / 'new_species.xyz').unlink()
+    restarted = record(tmp_path, common_fraction=0.25)
+    restarted.write()
+    warning = capsys.readouterr().out
+    assert 'Could not update the species record' in warning and 'new_species.xyz' in warning
+    assert common(tmp_path) == []
+    restarted.record([structure(ETHER)])
+    restarted.write(final=True)
+    assert common(tmp_path) == [(names(ETHER)[0], 2)]
+    assert saved(tmp_path)['species'][names(WATER)[0]]['frames'] == 1
 
 
 def test_the_short_list_stays_short_while_every_frame_forms_another_species(tmp_path, monkeypatch):
