@@ -65,7 +65,7 @@ def trained_run(tmp_path_factory):
 
 @pytest.mark.slow
 @pytest.mark.real_model
-def test_mixed_excited_state_acquisition_then_replay(trained_run):
+def test_mixed_excited_state_acquisition_then_replay(trained_run, tmp_path):
     from examples.molecular_excited_states.prepare import state_properties
     from alframework.ml_interfaces.hippynn.ntk import load_hippynn_excited_state_ntk_estimator
 
@@ -125,6 +125,22 @@ def test_mixed_excited_state_acquisition_then_replay(trained_run):
     ml.train_single_excited_state_model(model_id=0, model_dir=str(second), h5_train_dir=str(label_path.parent),
                                         properties_list=properties, ML_config=trained_run.config)
     assert len(json.loads((second / 'training_input_manifest.json').read_text())['frames']) == len(frames) + len(acquired)
+
+    # Reuse both fits to compare padded batch scores with independent single-molecule observations.
+    (tmp_path / 'model-00').symlink_to(trained_run.member, target_is_directory=True)
+    (tmp_path / 'model-01').symlink_to(second, target_is_directory=True)
+    ensemble = ml.load_hippynn_excited_state_ensemble(tmp_path, 'cpu', properties, hessian_probes=3,
+                                                     hessian_targets=['E1', 'dE01', 'half_squared_dE01'])
+    numbers = np.concatenate([a.numbers for a in probes])
+    positions = np.concatenate([a.positions for a in probes])
+    batch = numbers, positions, None, probes[0].pbc, [len(a) for a in probes]
+    energies, forces = ensemble.evaluate_states(*batch)
+    observed = ensemble.observe_uncertainty_batch(*batch, energies[:, 1], forces[:, 1])
+    assert len(observed) == 2 and len(probes[0]) < len(probes[1])
+    for atoms, row in zip(probes, observed, strict=True):
+        single = ensemble.observe_uncertainty(atoms.numbers, atoms.positions, atoms.cell.array, atoms.pbc)
+        assert row['uncertainty']['ensemble_hvp_rms_half_squared_dE01'] > 0
+        assert row['uncertainty'] == pytest.approx(single['uncertainty'], rel=1e-4)
 
 
 def test_a_prepared_gpu_run_binds_each_gpu4pyscf_worker_to_one_gpu(tmp_path):

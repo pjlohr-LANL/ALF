@@ -1272,8 +1272,9 @@ def _molecule_from(ensemble):
     return atoms
 
 
-def _load_evaluator(ensemble, properties=None):
-    return ml.load_hippynn_excited_state_ensemble(ensemble.directory, "cpu", properties or _properties(with_gap=True))
+def _load_evaluator(ensemble, properties=None, **options):
+    return ml.load_hippynn_excited_state_ensemble(ensemble.directory, "cpu", properties or _properties(with_gap=True),
+                                                **options)
 
 
 @pytest.mark.slow
@@ -1450,6 +1451,119 @@ def test_evaluator_applies_property_scales(two_state_ensemble):
     scaled = _load_evaluator(two_state_ensemble, doubled).predict_states([atoms])
     np.testing.assert_allclose(scaled["state_energies"] * 2, reference["state_energies"], rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(scaled["state_forces"][0] * 2, reference["state_forces"][0], rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.slow
+def test_excited_curvature_is_opt_in_and_needs_two_members(two_state_ensemble, tmp_path):
+    (tmp_path / "model-00").symlink_to(two_state_ensemble.member, target_is_directory=True)
+    single = SimpleNamespace(directory=tmp_path)
+    for options in ({}, {"hessian_probes": 0}):
+        model = _load_evaluator(single, **options)
+        assert not callable(getattr(model, "observe_uncertainty", None))
+        assert not callable(getattr(model, "observe_uncertainty_batch", None))
+    with pytest.raises(ValueError, match="at least two"):
+        _load_evaluator(single, hessian_probes=1, hessian_targets=["E1"])
+
+
+@pytest.mark.slow
+def test_excited_curvature_requires_the_matching_force_gradient_and_scale(two_state_ensemble):
+    options = dict(hessian_probes=2, hessian_targets=["half_squared_dE01"])
+    properties = _properties()
+    properties["F0"][2] = 2.
+    with pytest.raises(ValueError, match="scale|conversion"):
+        _load_evaluator(two_state_ensemble, properties, **options)
+    properties = _properties()
+    properties["F0"], properties["F1"] = properties["F1"], properties["F0"]
+    with pytest.raises(ValueError, match="gradient"):
+        _load_evaluator(two_state_ensemble, properties, **options)
+
+
+@pytest.mark.science
+@pytest.mark.slow
+def test_excited_curvature_matches_displaced_state_and_gap_gradients(two_state_ensemble):
+    """Use the ordinary model outputs to check both the gap product rule and physical units."""
+    import torch
+    from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator
+    from alframework.testing import check_evaluator
+
+    targets = ["E0", "E1", "dE01", "half_squared_dE01"]
+    # The ensemble has no gap property here. Divide energies and forces by two, so the half-square
+    # curvature must scale by one quarter.
+    properties = {key: [name, scope, 2.] for key, (name, scope, _) in _properties().items()}
+    baseline = _load_evaluator(two_state_ensemble, properties)
+    model = _load_evaluator(two_state_ensemble, properties, hessian_probes=9, hessian_targets=targets)
+    atoms = _molecule_from(two_state_ensemble)
+    other = atoms.copy()
+    other.positions[1] += [0.07, 0.03, 0.04]
+    frames = [atoms, other]
+    selected = SelectedStateEvaluator(model, 1)
+    # Inspect the packed observation path, since predict() alone has no acquisition scores.
+    packed = SimpleNamespace(n_models=selected.n_models, evaluate=selected.evaluate,
+                             observe_uncertainty_batch=selected.observe_uncertainty_batch)
+    with torch.no_grad():
+        rows = check_evaluator(packed, frames)
+    assert len(rows) == len(frames)
+    expected = baseline.predict_states(frames)
+    energies, forces = selected.last_states
+    np.testing.assert_allclose(energies.numpy(), expected["state_energies"])
+    np.testing.assert_allclose(forces.numpy(), np.concatenate(expected["state_forces"], axis=2))
+
+    # Centered differences of -F_i, F0 - F1 and (E1 - E0)(F0 - F1) for each member.
+    for graph, _ in baseline._graphs:
+        graph.double()
+    step = 1e-5
+    for row, frame in zip(rows, frames, strict=True):
+        size = 3 * len(frame)
+        shifts = (step * np.eye(size)).reshape(size, len(frame), 3)
+        displaced = []
+        for shift in np.concatenate([shifts, -shifts]):
+            copy = frame.copy()
+            copy.positions += shift
+            displaced.append(copy)
+        out = baseline.predict_states(displaced)
+        gap = (out["state_energies"][:, 1] - out["state_energies"][:, 0]).T
+        f0, f1 = np.stack(out["state_forces"], axis=0).transpose(2, 0, 1, 3, 4)
+        gradients = [-f0, -f1, f0 - f1, gap[:, :, None, None] * (f0 - f1)]
+        for target, gradient in zip(targets, gradients, strict=True):
+            columns = (gradient[:size] - gradient[size:]) / (2 * step)
+            spread = np.sqrt(columns.var(axis=1).mean())
+            assert spread > 0
+            assert row[f"ensemble_hessian_{target}"] == pytest.approx(spread, rel=1e-4)
+            assert row[f"ensemble_hvp_rms_{target}"] == pytest.approx(np.sqrt(size) * spread, rel=1e-4)
+
+    # Prediction accepts members at different precision. The scoring graph shares their weights.
+    model._graphs[1][0].double()
+    with torch.inference_mode():
+        mixed = model.observe_uncertainty(atoms.numbers, atoms.positions, atoms.cell.array, atoms.pbc)
+    assert len(mixed["uncertainty"]) == 2 * len(targets)
+    for name, score in mixed["uncertainty"].items():
+        assert score == pytest.approx(rows[0][name], rel=1e-4)
+
+
+@pytest.mark.slow
+def test_ase_selects_frames_by_half_squared_gap_curvature(two_state_ensemble):
+    from alframework.samplers.batched_mlmd import sample_trajectories, worker_ensemble
+    from alframework.tools.molecules import MoleculesObject
+
+    signal, cutoff = "ensemble_hvp_rms_half_squared_dE01", 1e-10
+    config = dict(model_mode="excited_state", state_selection={"mode": "fixed", "state": 1},
+                  batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble",
+                  batched_calculator_options=dict(properties_list=_properties(), hessian_probes=2,
+                                                  hessian_probe_method="gaussian", hessian_probe_seed=17,
+                                                  hessian_targets=["half_squared_dE01"]),
+                  acquisition={"strategy": "largest", "terms": {"bend": {"uncertainty": signal, "cutoff": cutoff}},
+                               "eligibility": ["bend"]},
+                  dt=0.1, maxt=0.001, Ncheck=1, distcut=0.5, random_seed=1,
+                  srt_temp=[0., 0.], end_temp=[0., 0.], amp_temp=[0., 0.], per_temp=[1., 1.],
+                  amp_dens=None, per_dens=None, end_dens=None)
+    model = worker_ensemble(config, two_state_ensemble.directory, "cpu")
+    molecule = MoleculesObject(_molecule_from(two_state_ensemble), "excited")
+    [result] = sample_trajectories([molecule], model, config, device="cpu")
+    metadata = result.get_metadata()
+    assert metadata["trajectory_outcome"] == "eligible" and metadata["selected_state"] == 1
+    assert metadata["acquisition_trigger_flags"] == {"bend": True}
+    assert metadata["ranking_score"] == pytest.approx(metadata[signal] / cutoff)
+    assert "ensemble_hvp_rms_dE01" not in metadata
 
 
 @pytest.mark.science

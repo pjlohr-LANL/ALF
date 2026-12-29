@@ -30,12 +30,14 @@ from ase import units
 import json
 import math
 import traceback
+from functools import reduce
 from pathlib import Path
 from typing import Any, NamedTuple
 from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS, canonical_orders
 from alframework.tools.capabilities import declares
 from alframework.tools import ensemble_training
-from alframework.ml_interfaces.ensemble_curvature import DEFAULT_HESSIAN_PROBE_METHOD, curvature_settings
+from alframework.ml_interfaces.ensemble_curvature import (DEFAULT_HESSIAN_PROBE_METHOD, curvature_settings,
+                                                         curvature_targets)
 from alframework.ml_interfaces.hippynn import compat
 from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection, validate_selection
 from alframework.tools.excited_state_schema import derive_state_property_table, derive_gap_property_table
@@ -1820,6 +1822,18 @@ class VerletPairs:
         return entry
 
 
+def _curvature_positions(positions, mask):
+    """Differentiate on real atoms only. Rebuild the padding operation for each independent member graph."""
+    packed = positions.clone().requires_grad_(True)
+    indices = mask.flatten().nonzero().flatten() if mask.numel() != len(packed) else None
+
+    def padded():
+        coordinates = packed if indices is None else packed.new_zeros((mask.numel(), 3)).index_copy_(0, indices, packed)
+        return coordinates.view(*mask.shape, 3)
+
+    return packed, padded
+
+
 class HippynnBatchedEnsemble:
     """Padded batched evaluation of HIPPYNN ensemble members on one device.
 
@@ -1977,16 +1991,12 @@ class HippynnBatchedEnsemble:
             if not (positions.float().isfinite().all() & cells.float().isfinite().all()):
                 raise FloatingPointError("Nonfinite geometry for HIPPYNN curvature. Check the positions and cells.")
             graphs, values, pairs, mask, packed = self._batch(numbers, positions, cells, pbc, counts)
-            packed = packed.clone().requires_grad_(True)
-            indices = mask.flatten().nonzero().flatten() if mask.numel() != len(packed) else None
+            packed, padded = _curvature_positions(packed, mask)
 
             def member_energies():
                 for graph, kinds, cutoff in graphs:
                     values.update(zip(PAIR_INPUTS, pairs[cutoff]))
-                    # Keep padding in each member's graph so derivatives use only real atoms in packed order.
-                    padded = packed if indices is None else packed.new_zeros((mask.numel(), 3)).index_copy_(
-                        0, indices, packed)
-                    values["positions"] = padded.view(*mask.shape, 3)
+                    values["positions"] = padded()
                     yield self._energy_graphs[graph](*(values[kind] for kind in kinds))[0].reshape(len(counts))
 
             return ensemble_curvature(member_energies, packed, counts, *self._curvature)
@@ -2011,19 +2021,62 @@ def _member_composition(directory):
     return json.loads((directory / 'training_summary.json').read_text())['data']
 
 
-def load_hippynn_excited_state_ensemble(model_directory, device, properties_list, hippynn_kernel="auto"):
-    """Load molecular state heads in physical eV and eV/Angstrom units."""
-    return HippynnExcitedStateEnsemble(model_directory, device, properties_list, hippynn_kernel)
+def _excited_ensemble_settings(options):
+    """Resolve the state names, physical scales and optional curvature targets before loading members."""
+    probes = curvature_settings(options)
+    names = options.get("hessian_targets")
+    if not probes[0] and names is not None:
+        raise ValueError(f"batched_calculator_options.hessian_targets={names!r} requires positive hessian_probes.")
+    properties = options["properties_list"]
+    table = validate_excited_state_training_properties(properties)
+    targets = curvature_targets(names, len(table)) if probes[0] else {}
+    states = sorted({state for indices in targets.values() for state in indices})
+    scales = []
+    for row in table:
+        energy, force = (float(properties[row[k]][2]) if len(properties[row[k]]) > 2 else 1.
+                         for k in ('energy_key', 'force_key'))
+        if any(not math.isfinite(s) or s <= 0 for s in (energy, force)):
+            raise ValueError('Excited-state inference requires finite positive property scales')
+        if row["state"] in states and energy != force:
+            raise ValueError(f"Hessian scoring requires identical property scales for {row['energy_key']} and "
+                             f"{row['force_key']}. Received {energy!r} and {force!r}.")
+        scales.append((energy, force))
+    return table, scales, probes, targets, states
+
+
+@declares("ensemble_curvature", "excited_state_curvature")
+def load_hippynn_excited_state_ensemble(model_directory, device, properties_list, hippynn_kernel="auto", *,
+                                       hessian_probes=0, hessian_probe_seed=0, hessian_targets=None,
+                                       hessian_probe_method=DEFAULT_HESSIAN_PROBE_METHOD):
+    """Load molecular state heads in physical eV and eV/Angstrom units.
+
+    With positive ``hessian_probes``, name the observables to compare at acquisition checks in
+    ``hessian_targets``, e.g. ``["E1", "dE12", "half_squared_dE12"]``. These use the state energy
+    graphs in eV, independently of the propagation state. No gap or Hessian labels are needed.
+    Members and targets share orthogonal directions by default. Set ``hessian_probe_method="gaussian"``
+    for independent Gaussian draws shared across members and targets.
+    """
+    return HippynnExcitedStateEnsemble(model_directory, device, properties_list, hippynn_kernel,
+                                       hessian_probes=hessian_probes, hessian_probe_method=hessian_probe_method,
+                                       hessian_probe_seed=hessian_probe_seed, hessian_targets=hessian_targets)
+
+
+load_hippynn_excited_state_ensemble.validate_settings = _excited_ensemble_settings
 
 
 class HippynnExcitedStateEnsemble:
     """Ordered member/state/system predictions; packed forces keep caller atom order."""
 
-    def __init__(self, model_directory, device, properties_list, hippynn_kernel="auto"):
+    def __init__(self, model_directory, device, properties_list, hippynn_kernel="auto", *,
+                 hessian_probes=0, hessian_probe_seed=0, hessian_targets=None,
+                 hessian_probe_method=DEFAULT_HESSIAN_PROBE_METHOD):
+        settings = _excited_ensemble_settings(dict(
+            properties_list=properties_list, hessian_probes=hessian_probes, hessian_probe_method=hessian_probe_method,
+            hessian_probe_seed=hessian_probe_seed, hessian_targets=hessian_targets))
+        self.state_table, self._scales, self._curvature, self._targets, self._states = settings
         import torch
         from hippynn.graphs import GraphModule
         from hippynn.graphs.nodes.inputs import SpeciesNode, PositionsNode
-        self.state_table = validate_excited_state_training_properties(properties_list)
         self.n_states = len(self.state_table)
         self.device = torch.device(device)
         with compat.kernel_lock:
@@ -2032,16 +2085,13 @@ class HippynnExcitedStateEnsemble:
         self._graphs = []
         self._composition = None
         self._mixed = None
-        self._scales = []
-        for row in self.state_table:
-            scales = [float(properties_list[row[key]][2]) if len(properties_list[row[key]]) > 2 else 1.
-                      for key in ('energy_key', 'force_key')]
-            if any(not math.isfinite(s) or s <= 0 for s in scales):
-                raise ValueError('Excited-state inference requires finite positive property scales')
-            self._scales.append(scales)
+        self._energy_graphs = []
         directories = sorted(Path(model_directory).glob('model-*/'))
         if not directories:
             raise ValueError(f'No model-* members in {model_directory}')
+        if self._targets and len(directories) < 2:
+            raise ValueError(f"batched_calculator_options.hessian_probes={hessian_probes!r} requires "
+                             f"at least two HIPPYNN members. Found {len(directories)}.")
         for directory in directories:
             metadata = _member_composition(directory)
             composition = sorted(metadata['atomic_numbers'])
@@ -2064,13 +2114,23 @@ class HippynnExcitedStateEnsemble:
             graph = GraphModule(model.input_nodes, outputs).to(self.device)
             graph.eval()
             self._graphs.append((graph, kinds))
+            if self._targets:
+                for state in self._states:
+                    key = self.state_table[state]['force_db_name']
+                    _, coordinates = _force_source(model, outputs[state], key)
+                    if coordinates is None:
+                        raise ValueError(f"Hessian scoring requires F{state} to be the negative gradient of E{state}. "
+                                         f"Check the force output {key!r} in {directory} or disable scoring.")
+                # Share the trained network but omit the ordinary force outputs and unrequested energy heads.
+                energies = GraphModule(model.input_nodes, [outputs[i] for i in self._states]).eval()
+                self._energy_graphs.append((energies.requires_grad_(False), kinds))
         self.n_models = len(self._graphs)
         # Runtime inputs must already match this composition. Check it against the graphs once.
         compat.validate_species(torch.as_tensor(self._composition, device=self.device, dtype=torch.long),
                                 compat.species_mask(*(graph for graph, _ in self._graphs)))
 
-    def evaluate_states(self, numbers, positions, cells, pbc, counts):
-        """Return tensors E[M,K,S], F[M,K,atoms,3], without changing input order."""
+    def _batch(self, numbers, positions, pbc, counts):
+        """Validate molecular inputs and locate real atoms in the padded batch."""
         import torch
         if bool(torch.as_tensor(pbc).any()):
             raise ValueError('Excited-state inference supports nonperiodic molecules only')
@@ -2093,11 +2153,18 @@ class HippynnExcitedStateEnsemble:
         mask = torch.arange(width, device=self.device)[None, :] < torch.as_tensor(counts, device=self.device)[:, None]
         species = torch.zeros((batch, width), dtype=torch.long, device=self.device)
         species[mask] = numbers
+        return species, mask, positions.detach()
+
+    def evaluate_states(self, numbers, positions, cells, pbc, counts):
+        """Return tensors E[M,K,S], F[M,K,atoms,3], without changing input order."""
+        import torch
+        species, mask, positions = self._batch(numbers, positions, pbc, counts)
+        batch, width = mask.shape
         energies, forces = [], []
         for graph, kinds in self._graphs:
             dtype = next(p.dtype for p in graph.parameters() if p.is_floating_point())
             coordinates = torch.zeros((batch, width, 3), dtype=dtype, device=self.device)
-            coordinates[mask] = positions.detach().to(dtype)
+            coordinates[mask] = positions.to(dtype)
             values = dict(species=species, positions=coordinates.requires_grad_(True))
             with compat.kernel_lock, torch.enable_grad():
                 outputs = graph(*(values[k] for k in kinds))
@@ -2109,6 +2176,42 @@ class HippynnExcitedStateEnsemble:
                 raise FloatingPointError('Nonfinite excited-state prediction')
             energies.append(energy.detach()); forces.append(force.detach())
         return torch.stack(energies), torch.stack(forces)
+
+    @property
+    def observe_uncertainty_batch(self):
+        """Packed engines score all active structures together at acquisition checks."""
+        return self._observe_curvature if self._targets else None
+
+    @property
+    def observe_uncertainty(self):
+        """The ASE engine observes a single molecule at each check."""
+        return self._observe_single if self._targets else None
+
+    def _observe_single(self, numbers, positions, cell, pbc):
+        return self._observe_curvature(numbers, positions, None, pbc, [len(numbers)], None, None)[0]
+
+    def _observe_curvature(self, numbers, positions, cells, pbc, counts, energies, forces):
+        """Rebuild a differentiable graph at the unbiased geometry, including any padding in its derivatives."""
+        import torch
+        from alframework.ml_interfaces.ensemble_curvature import ensemble_curvature
+
+        with torch.inference_mode(False), torch.enable_grad(), compat.plain_pytorch_kernels():
+            species, mask, positions = self._batch(numbers, positions, pbc, counts)
+            # Compare at the widest precision but evaluate each member at its own prediction precision.
+            dtypes = [next(p.dtype for p in graph.parameters() if p.is_floating_point())
+                      for graph, _ in self._energy_graphs]
+            if not all(positions.to(dtype).isfinite().all() for dtype in set(dtypes)):
+                raise FloatingPointError("Nonfinite positions at HIPPYNN curvature precision. Check the geometry.")
+            packed, padded = _curvature_positions(positions.to(reduce(torch.promote_types, dtypes)), mask)
+
+            def member_energies():
+                for (graph, kinds), dtype in zip(self._energy_graphs, dtypes, strict=True):
+                    values = dict(species=species, positions=padded().to(dtype))
+                    outputs = graph(*(values[kind] for kind in kinds))
+                    yield {i: value.reshape(len(counts)) / self._scales[i][0]
+                           for i, value in zip(self._states, outputs, strict=True)}
+
+            return ensemble_curvature(member_energies, packed, counts, *self._curvature, targets=self._targets)
 
     def predict_states(self, atoms_list):
         """Return state_energies[M,K,S] and a list of state_forces[M,K,atoms_i,3]."""

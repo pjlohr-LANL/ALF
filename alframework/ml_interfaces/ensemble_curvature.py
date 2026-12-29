@@ -1,4 +1,4 @@
-"""Ensemble disagreement in the curvature of ground-state energy surfaces.
+"""Ensemble disagreement in the curvature of energies, gaps and half-squared gaps.
 
 Use a common set of directions to compare signed Hessian-vector products at a fixed geometry.
 Only one member's derivative graph is needed at a time. PyTorch is imported only for scoring.
@@ -9,16 +9,72 @@ import math
 import numpy as np
 
 from alframework.tools.config import integer
+from alframework.tools.excited_state_schema import parse_gap_key
 from alframework.tools.probes import gaussian_probes
 
-#: Per-element and per-product-component RMS spreads in eV/Å².
+#: Per-element and per-product-component RMS spreads, suffixed by target for multi-state models.
 ENSEMBLE_CURVATURE_SIGNALS = ("ensemble_hessian", "ensemble_hvp_rms")
 #: Ensemble-specific options. NTK loaders share the probe count but use their own directions.
-ENSEMBLE_PROBE_OPTIONS = ("hessian_probe_method", "hessian_probe_seed")
+ENSEMBLE_PROBE_OPTIONS = ("hessian_probe_method", "hessian_probe_seed", "hessian_targets")
 #: Probe family for ensemble scoring when the sampler requests a positive count.
 DEFAULT_HESSIAN_PROBE_METHOD = "orthogonal"
 #: Bound the number of running means held on the scoring device for each Cartesian component.
 _PROBE_BLOCK = 16
+#: Prefix for half the squared energy gap between two states.
+_HALF_SQUARED = "half_squared_"
+
+
+def curvature_signals(targets=None):
+    """Both score names in order for each requested observable."""
+    if targets is None:
+        return ENSEMBLE_CURVATURE_SIGNALS
+    return tuple(f"{key}_{name}" for name in targets for key in ENSEMBLE_CURVATURE_SIGNALS)
+
+
+def is_curvature_signal(name):
+    """Recognize the two score families, including requests for an unavailable target."""
+    return any(name == key or name.startswith(key + "_") for key in ENSEMBLE_CURVATURE_SIGNALS)
+
+
+def curvature_targets(names, n_states):
+    """Map explicit target names to the states needed to evaluate them, independently of gap labels."""
+    setting = "batched_calculator_options.hessian_targets"
+    if not isinstance(names, (list, tuple)) or not names:
+        raise ValueError(f"{setting} must be a nonempty list when hessian_probes is positive, received {names!r}. "
+                         "Choose state energies, gaps or half-squared gaps.")
+    states = {f"E{i}": (i,) for i in range(n_states)}
+    targets = {}
+    for name in names:
+        if not isinstance(name, str):
+            raise ValueError(f"{setting} entries must be strings such as 'E1', received {name!r}.")
+        if name in targets:
+            raise ValueError(f"{setting} repeats {name!r}. Request each target once.")
+        if name in states:
+            targets[name] = states[name]
+            continue
+        try:
+            pair = parse_gap_key(name.removeprefix(_HALF_SQUARED))
+        except ValueError as exc:
+            raise ValueError(f"Invalid {setting} entry {name!r}. {exc}") from exc
+        if pair is None or not 0 <= pair[0] < pair[1] < n_states:
+            raise ValueError(f"Invalid {setting} entry {name!r}. Use a state from E0 to E{n_states - 1} or "
+                             "an increasing pair of those states as in 'dE01' or 'half_squared_dE01'.")
+        targets[name] = pair
+    return targets
+
+
+def _observables(energy, targets):
+    """Form each member's scalar before differentiation to preserve correlations between states."""
+    if targets is None:
+        yield energy
+        return
+    for name, states in targets.items():
+        if len(states) == 1:
+            yield energy[states[0]]
+        else:
+            lower, upper = states
+            gap = energy[upper] - energy[lower]
+            yield 0.5 * gap.square() if name.startswith(_HALF_SQUARED) else gap
 
 
 def _validate_probe_method(method):
@@ -96,18 +152,22 @@ def _position_derivative(value, positions, direction=None, **options):
     return torch.zeros_like(positions)
 
 
-def _products(gradient, positions, directions):
+def _products(gradient, positions, directions, more_targets):
     """Differentiate the energy gradient along each probe."""
     for index, direction in enumerate(directions):
-        yield _position_derivative(gradient, positions, direction, retain_graph=index + 1 < len(directions))
+        retain = more_targets or index + 1 < len(directions)
+        yield _position_derivative(gradient, positions, direction, retain_graph=retain)
 
 
-def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT_HESSIAN_PROBE_METHOD):
-    """Return both curvature signals for each packed frame.
+def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT_HESSIAN_PROBE_METHOD, *,
+                       targets=None):
+    """Return both curvature signals for each requested target and packed frame.
 
     Call this function only with a positive probe count. Loaders skip scoring when the count is zero.
     For each block, ``energies()`` yields independent graphs of the member energies in eV as functions
-    of the same packed ``positions`` in Å. The mean of v vᵀ is the identity in expectation for random
+    of the same packed ``positions`` in Å. With :func:`curvature_targets`, each member supplies a
+    mapping from state index to energies. All targets reuse the forward graph and the same directions.
+    The mean of v vᵀ is the identity in expectation for random
     probes and exactly over the complete scaled Cartesian basis. The corresponding mean of ‖A v‖² is
     therefore the squared Frobenius norm of the Hessian disagreement A.
     """
@@ -115,30 +175,37 @@ def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT
 
     probes = integer(probes, "probes", minimum=1)
     counts = tuple(map(int, counts))
-    squared = torch.zeros_like(positions)
+    names = curvature_signals(targets)
+    size = len(targets) if targets is not None else 1
+    squared = positions.new_zeros((size, *positions.shape))
     finite = torch.ones((), dtype=torch.bool, device=positions.device)
     for directions in _probe_blocks(counts, probes, seed, positions, method):
-        means = torch.zeros_like(directions)
+        means = directions.new_zeros((size, *directions.shape))
         members = 0
         for members, energy in enumerate(energies(), 1):
-            gradient = _position_derivative(energy.sum(), positions, create_graph=True)
-            # A constant or linear term can have a nonfinite value but a zero second derivative.
-            finite &= energy.detach().isfinite().all() & gradient.detach().isfinite().all()
-            for mean, product in zip(means, _products(gradient, positions, directions), strict=True):
-                # Welford's update avoids subtracting two large squared products for nearly identical members.
-                delta = product - mean
-                mean.add_(delta, alpha=1 / members)
-                squared.addcmul_(delta, delta, value=(members - 1) / members)
+            for i, value in enumerate(_observables(energy, targets)):
+                gradient = _position_derivative(value.sum(), positions, create_graph=True)
+                # A constant or linear term can have a nonfinite value but a zero second derivative.
+                finite &= value.detach().isfinite().all() & gradient.detach().isfinite().all()
+                products = _products(gradient, positions, directions, more_targets=i + 1 < size)
+                for mean, product in zip(means[i], products, strict=True):
+                    # Welford's update avoids subtracting two large squared products for nearly identical members.
+                    delta = product - mean
+                    mean.add_(delta, alpha=1 / members)
+                    squared[i].addcmul_(delta, delta, value=(members - 1) / members)
         if members < 2:
             raise ValueError(f"Ensemble curvature requires at least two members, received {members}.")
 
-    totals = torch.stack([frame.sum() for frame in squared.split(counts)])
+    totals = torch.stack([frame.sum((1, 2)) for frame in squared.split(counts, dim=1)])
     rows = []
-    for n, total in zip(counts, totals.masked_fill(~finite, math.nan).tolist(), strict=True):
-        if not math.isfinite(total):
-            raise FloatingPointError("Nonfinite ensemble curvature. Check the model derivatives and geometry.")
+    for n, frame in zip(counts, totals.masked_fill(~finite, math.nan).tolist(), strict=True):
         d = 3 * n
         k = min(probes, d) if method == "orthogonal" else probes
-        rms = math.sqrt(total / (members * k * d))
-        rows.append({"uncertainty": dict(zip(ENSEMBLE_CURVATURE_SIGNALS, (rms / math.sqrt(d), rms)))})
+        scores = []
+        for total in frame:
+            if not math.isfinite(total):
+                raise FloatingPointError("Nonfinite ensemble curvature. Check the model derivatives and geometry.")
+            rms = math.sqrt(total / (members * k * d))
+            scores.extend((rms / math.sqrt(d), rms))
+        rows.append({"uncertainty": dict(zip(names, scores, strict=True))})
     return rows

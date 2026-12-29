@@ -27,6 +27,7 @@ can report its own scores through ``alf_uncertainty``.
 
 The following sampler fragment selects a frame
 when either the force spread or the curvature score passes its cutoff.
+For a model with several states, see :ref:`excited-ensemble-curvature`.
 
 .. code-block:: json
 
@@ -59,14 +60,14 @@ frames before choosing a cutoff. Members can agree and still be wrong.
 What The Scores Measure
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-For N atoms at fixed cell, the Hessian H has 3N rows and 3N columns.
+For N atoms at fixed cell, the energy Hessian H has 3N rows and 3N columns.
 Entry :math:`H_{ij} = -\partial F_i / \partial x_j` measures how force
 component i responds to a displacement of coordinate j. A probe along a
 single Cartesian axis reads one column. A general direction v combines
 columns into a Hessian-vector product,
 :math:`(Hv)_i = \sum_j H_{ij} v_j`. This includes couplings between atoms.
 
-At each acquisition check, every member uses the **same** directions.
+At each acquisition check, every member and target uses the **same** directions.
 Different directions would produce apparent disagreement even for identical
 models. ALF takes the population variance across members for each signed
 product component, then averages over directions and components.
@@ -77,7 +78,7 @@ product component, then averages over directions and components.
 - ``ensemble_hessian`` estimates the root mean square spread per Hessian element.
   It equals ``ensemble_hvp_rms`` divided by √(3N), where N counts real atoms.
 
-Both scores have units of eV/Å². They rank equal-sized frames identically
+For energies, both scores have units of eV/Å². They rank equal-sized frames identically
 and need different cutoffs. A high score measures disagreement and gives
 no information about the sign of the curvature. Scoring leaves the forces
 used for MD unchanged.
@@ -86,6 +87,64 @@ With ``top_k``, curvature can rank the frames in a cohort. With ``fps``, it
 can filter candidates before farthest-point sampling chooses among them by
 pair-distance diversity. This selector requires nonperiodic molecules of
 one composition. Ensemble scores provide no update rows for ``adaptive_ntk``.
+
+.. _excited-ensemble-curvature:
+
+State And Gap Curvature
+~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``load_hippynn_excited_state_ensemble``, a positive ``hessian_probes``
+count requires a nonempty list of distinct ``hessian_targets``. ASE, TorchSim
+and ALCHEMI score each target at acquisition checks, independently of the
+state driving the trajectory. This sampler fragment scores two state energies,
+their gap and half the squared gap. Only the last target drives selection.
+
+.. code-block:: json
+
+   {
+     "model_mode": "excited_state",
+     "state_selection": {"mode": "fixed", "state": 1},
+     "driver": {"strategy": "batched", "engine": "torchsim"},
+     "batching": {"batch_size": 32},
+     "batched_calculator": "alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble",
+     "batched_calculator_options": {
+       "properties_list": {
+         "E0": ["E0", "system", 1.0], "F0": ["F0", "atomic", 1.0],
+         "E1": ["E1", "system", 1.0], "F1": ["F1", "atomic", 1.0],
+         "E2": ["E2", "system", 1.0], "F2": ["F2", "atomic", 1.0]
+       },
+       "hessian_probes": 8,
+       "hessian_targets": ["E1", "E2", "dE12", "half_squared_dE12"]
+     },
+     "acquisition": {
+       "strategy": "largest",
+       "terms": {
+         "splitting": {"uncertainty": "ensemble_hvp_rms_half_squared_dE12", "cutoff": 0.05}
+       },
+       "eligibility": ["splitting"]
+     }
+   }
+
+Append the target name to either score, for example ``ensemble_hessian_E1``
+or ``ensemble_hvp_rms_dE12``. Use the state names in ``properties_list``.
+For a pair, put the lower state index first and follow the gap naming
+rules in :doc:`excited_states` (for example, ``dE0_10``). Each member
+computes its own gap from its energies before ALF compares products.
+No gap label is required. For each state involved, the force must be the
+negative gradient of its energy and both must use the same conversion factor.
+
+- ``E1`` measures disagreement in the curvature of state 1, in eV/Å².
+- ``dE12`` uses the curvature of Δ = E₂ − E₁, also in eV/Å².
+- ``half_squared_dE12`` uses the curvature of Δ²/2, in **eV²/Å²**.
+  To express either score for Δ², multiply it by two.
+  The example cutoff of 0.05 eV²/Å² is illustrative. Calibrate it separately.
+
+Near a crossing, state and gap curvatures can grow as the gap closes.
+The half-squared gap can remain smooth for an isolated pair. Its Hessian is
+:math:`g g^\mathsf{T} + \Delta (H_2 - H_1)`, with :math:`g = F_1 - F_2`.
+At a zero of a smooth predicted gap only the first term remains, so the
+Hessian has rank at most one. A score alone cannot identify a conical
+intersection. ALF does not track state identity or mask small gaps.
 
 Choosing Directions
 ~~~~~~~~~~~~~~~~~~~
@@ -119,21 +178,24 @@ across seeds. Increase the count if rankings are sensitive to seed, atom
 ordering or orientation.
 
 The sampler's directions are independent of the :ref:`Hessian label settings
-<hessian-probe-settings>`. If you also request projected QM labels, set
+<hessian-probe-settings>`. For ground-state runs with projected QM labels, set
 ``hessian_probes.count`` in the QM file for the number of products to
 store. The training and scoring counts can differ.
 
-Each direction used costs a product per member at each check, so one
-check can take as long as many MD steps. ``Ncheck`` sets the number of steps
+Each direction costs a product per member and target, so one check can take
+as long as many MD steps. Request only the targets you need.
+``Ncheck`` sets the number of steps
 between checks. Raise it, or lower the probe count, if scoring dominates the
 sampling time.
 
 ALF processes one member at a time in blocks of up to 16 directions
 without storing full Hessians. It uses plain PyTorch kernels for the
-second derivatives. Leave ``compile_networks`` off. The selected forces
-must be the negative gradient of the selected energy. If the checkpoint
-has a custom force output, set ``force_key`` to ``null`` only if you also
-want to use the energy gradient for propagation.
+second derivatives.
+
+For the ground-state loader, leave ``compile_networks`` off. The selected
+forces must be the negative gradient of the selected energy. If the
+checkpoint has a custom force output, set ``force_key`` to ``null`` only if
+you also want to use the energy gradient for propagation.
 
 .. _acquisition-own-uncertainty:
 
@@ -505,6 +567,10 @@ trained model unchanged.
    * - Scoring a frame with the NTK
      - ``hessian_probes`` in ``batched_calculator_options``
      - 0. Set a positive integer to report both NTK curvature scores.
+   * - Scoring a frame with a HIPPYNN ensemble
+     - ``hessian_probes`` in ``batched_calculator_options``
+     - 0. Set a positive integer for :ref:`ensemble curvature <ensemble-curvature>`.
+       For excited states, also set ``hessian_targets``.
    * - Updating after a pick
      - ``pick_hessian_probes`` in ``batched_calculator_options``
      - 8 projections per adaptive pick for a basis with Hessian rows.

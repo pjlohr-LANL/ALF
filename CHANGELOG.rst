@@ -385,6 +385,11 @@ Batched Sampling
   Scoring is off by default and needs no Hessian training labels. When
   enabled, it uses orthogonal directions. To reproduce a Gaussian run,
   set ``"hessian_probe_method": "gaussian"`` with the same count and seed.
+- **Select frames by excited-state curvature.** With a batched HIPPYNN
+  ensemble, set ``hessian_probes`` and list ``hessian_targets`` in
+  ``batched_calculator_options``. Choose state energies, gaps or half the
+  squared gap. Each target has its own scores, independent of the state
+  driving the trajectory. The half-squared gap uses eV²/Å² for both scores.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it

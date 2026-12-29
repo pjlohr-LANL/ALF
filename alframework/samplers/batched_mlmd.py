@@ -47,7 +47,7 @@ import time
 import numpy as np
 from ase import units
 
-from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_CURVATURE_SIGNALS, ENSEMBLE_PROBE_OPTIONS
+from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_PROBE_OPTIONS, curvature_signals, is_curvature_signal
 from alframework.ml_interfaces.ensemble_inference import atomic_uncertainty_batch, ensemble_statistics, SelectedStateEvaluator
 from alframework.samplers.acquisition import (acquisition_settings, assess_frame, custom_terms, frame_id,
                                               require_members, resolve_force_atom_indices,
@@ -964,17 +964,29 @@ def _validate_batched_calculator(config, master_config):
     options = options or {}
     count = options.get('hessian_probes', 0)
     ensemble = supports_ensemble_curvature(loader)
+    if ensemble and count:
+        excited = supports(load_module_from_string(loader), 'excited_state_curvature')
+        required = 'excited_state' if excited else 'ground_state'
+        mode = config.get('model_mode', 'ground_state')
+        if mode != required:
+            raise ValueError(f"batched_calculator_options.hessian_probes={count!r} with {loader} requires "
+                             f"model_mode {required!r}. Received {mode!r}.")
     ntk = loader in (*_WORKER_NTK_LOADERS, 'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk')
     for name, term in custom_terms(config).items():
         signal = term['uncertainty']
-        if signal in ENSEMBLE_CURVATURE_SIGNALS:
+        if is_curvature_signal(signal):
             if not ensemble:
                 raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but batched_calculator={loader!r} "
                                  "cannot supply it. Use a batched loader that supports ensemble curvature.")
-        elif signal in ('ntk_hessian', 'ntk_hvp_rms'):
+            available = curvature_signals(options.get('hessian_targets'))
+            if count and signal not in available:
+                raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but {loader} reports {available!r}. "
+                                 "Choose one of those signals or adjust the excited-state hessian_targets.")
+        elif signal in ('ntk_hessian', 'ntk_hvp_rms') or (
+                ensemble and signal.startswith(('ntk_hessian_', 'ntk_hvp_rms_'))):
             if ensemble:
                 raise ValueError(f"acquisition.terms.{name} requests {signal!r} from an ensemble loader. "
-                                 "Use an NTK loader or select 'ensemble_hessian' or 'ensemble_hvp_rms'.")
+                                 "Use an NTK loader or select an ensemble curvature signal.")
             if not ntk:
                 continue
         else:
@@ -983,13 +995,9 @@ def _validate_batched_calculator(config, master_config):
             raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but "
                              f"batched_calculator_options.hessian_probes is {count!r}. Set a positive count.")
     selection = (config.get('acquisition') or {}).get('selection') or {}
-    if ensemble and count:
-        if config.get('model_mode') == 'excited_state':
-            raise ValueError(f"batched_calculator_options.hessian_probes={count!r} with {loader} requires "
-                             "model_mode 'ground_state'. Remove the probes for model_mode 'excited_state'.")
-        if selection.get('selector') == 'adaptive_ntk':
-            raise ValueError(f"acquisition.selection.selector 'adaptive_ntk' needs NTK rows, but {loader} reports "
-                             "ensemble curvature. Use 'top_k' or 'fps' instead.")
+    if ensemble and count and selection.get('selector') == 'adaptive_ntk':
+        raise ValueError(f"acquisition.selection.selector 'adaptive_ntk' needs NTK rows, but {loader} reports "
+                         "ensemble curvature. Use 'top_k' or 'fps' instead.")
     if ntk and selection.get('selector') == 'adaptive_ntk':
         _check_adaptive_rows(loader, options, selection.get('ntk_score'), master_config or {})
 
