@@ -73,7 +73,7 @@ file when you move a run. For ``status.txt``, the directory is
 
 Each ensemble member stores ``revisit_rows.json`` in its model directory.
 ALF uses these records to build the index. It ignores older indexes that
-included held-out frames. If it cannot verify all members' splits when
+didn't check them. If it cannot verify all members' splits when
 building an index, the other recipes supply the structures until a later
 model has eligible frames.
 

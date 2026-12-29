@@ -111,8 +111,8 @@ Supported Builder Tasks
      - Adjusting the mix of starting structures during a run.
        See :ref:`builders-adaptive`.
    * - ``alframework.builders.revisit_builder.revisit_builder_task``
-     - Starts trajectories from recent sampled frames in every ensemble
-       member's training split.
+     - Starts trajectories from recent sampled frames that most ensemble
+       members trained on.
      - Exploring the neighborhood of a labeled frame. Use it as an
        :ref:`adaptive recipe <builders-revisit>`.
 
@@ -745,19 +745,23 @@ When A Frame Becomes Available
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 When ALF promotes a model, it checks saved frames from the most recent
-HDF5 label files (shards). A frame qualifies only if **every ensemble
-member** kept its row in the training split after filtering and
-``training_selection``. If even one member held it out for validation or
-testing, the frame cannot start a trajectory with that model.
+HDF5 label files (shards). A frame qualifies if **more than half of the
+ensemble members** kept its row in the training split after filtering and
+``training_selection``. An ensemble of two needs both members, and an
+ensemble of four needs three. Each member holds out different rows, so
+the rule doesn't ask for all of them, which would leave a large ensemble
+few frames. A ``training_selection`` that keeps a small part of the rows
+also leaves few, because each member selects its own.
 
 The recipe has probability zero until a frame qualifies. Other recipes
-supply all structures during bootstrap and for the first model. They
-also cover rounds when the members have no eligible rows in common.
+supply all structures during bootstrap and for the first model, and in
+rounds when no frame qualifies.
 ALF skips a queued revisit if a model change makes its source ineligible
 or if the next cohort would run it on an older model.
 
-The check applies to the current ensemble's splits. A future split can
-assign close neighbors to different sets. Use an independent test set
+A trajectory can start from a frame that some members held out, and a
+later split can assign close neighbors to different sets. Both can make
+test errors look too low. Use an independent test set
 (``h5_test_dir``, :doc:`ml_interfaces`) to compare models.
 
 Configure A Revisit Recipe

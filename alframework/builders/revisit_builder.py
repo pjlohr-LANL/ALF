@@ -1,7 +1,8 @@
 """Start new trajectories from frames that sampling already sent to QM.
 
 ``revisit_builder_task`` returns one such frame per molecule ID. When ALF promotes a model, the coordinator
-lists recent saved frames in every member's final training split (:mod:`alframework.tools.revisit_frames`).
+lists recent saved frames that more than half of the ensemble members trained on
+(:mod:`alframework.tools.revisit_frames`).
 Use the task as a recipe of
 :func:`alframework.builders.adaptive_builder.adaptive_builder_task` alongside a recipe that can build new
 structures before any sampled frames are available.
@@ -66,8 +67,9 @@ def revisit_builder_task(moleculeids, builder_config, status_path, current_model
     """
     frames = published_frames(status_path, current_model_id, recent_rounds(builder_config))
     if not frames:
-        raise ValueError(f'No saved frame in the last {recent_rounds(builder_config)} shards belongs to every '
-                         f'training split for model {current_model_id:04d}. Use another recipe until one qualifies.')
+        raise ValueError(f'No saved frame in the last {recent_rounds(builder_config)} shards is in the training '
+                         f'splits of more than half of the members of model {current_model_id:04d}. Use another '
+                         'recipe until one qualifies.')
     weights = draw_weights([frame['score'] for frame in frames], builder_config.get('prefer_uncertain', True))
     structures = []
     for moleculeid in moleculeids:

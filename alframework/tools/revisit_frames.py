@@ -7,7 +7,9 @@ A builder that declares ``revisit_frames``, such as
 - **save** each selected frame before it goes to QM. Keep its fixed atoms, tags, cell and ``info``.
   The label shard alone lacks the information needed to reconstruct the frame.
 - **publish** the index when ALF promotes a model. Match saved frames to recent label rows in the final training
-  split of every ensemble member. Each trainer records those rows after filtering, splitting and selection.
+  splits of more than half of the ensemble members. Each trainer records its members' rows after filtering,
+  splitting and selection. Members hold out different rows, so requiring all of them would leave a large ensemble
+  few frames.
 
 A sampler lets a structure's own metadata override what it records, so sampling results carried into a second
 trajectory would replace that trajectory's results. The coordinator therefore notes which metadata came from the
@@ -24,6 +26,7 @@ import math
 import numbers
 import pickle
 import re
+from collections import Counter
 from pathlib import Path
 
 from alframework.tools.capabilities import require, supports, wrapped_tasks
@@ -98,11 +101,15 @@ def write_revisit_rows(member_dir, context, rows):
     write_json_atomic(Path(member_dir) / ROWS_FILE, record, indent=None)
 
 
-def _shared_rows(ensemble_dir, model):
-    """Read only successful member directories. A partial set of records cannot establish eligibility."""
+def _majority_rows(ensemble_dir, model):
+    """The number of shards the ensemble trained from, and the rows more than half of its members trained on.
+
+    Read only successful member directories. A partial set of records cannot establish eligibility.
+    """
     members = len(member_directories(ensemble_dir))
     if not members:
         raise ValueError(f'No member directories in {ensemble_dir}.')
+    trained = Counter()
     for member in range(members):
         path = Path(member_directory(ensemble_dir, member)) / ROWS_FILE
         with path.open() as handle:
@@ -111,12 +118,8 @@ def _shared_rows(ensemble_dir, model):
             shards = integer(record['shards'], 'shards', minimum=0)
         if (record['model'], record['members'], record['shards']) != (model, members, shards):
             raise ValueError(f'{path} does not match model {model:04d} with {members} members and {shards} shards.')
-        rows = {(shard, group, row) for shard, group, row in record['rows']}
-        if member == 0:
-            common = rows
-        else:
-            common.intersection_update(rows)
-    return shards, common
+        trained.update({(shard, group, row) for shard, group, row in record['rows']})
+    return shards, {row for row, count in trained.items() if 2 * count > members}
 
 
 @functools.lru_cache(maxsize=4)
@@ -273,16 +276,16 @@ class RevisitFrames:
         try:
             if self.model_path is None:
                 raise ValueError('Set model_path to read the ensemble training records.')
-            shards, common = _shared_rows(self.model_path.format(model), model)
+            shards, trained = _majority_rows(self.model_path.format(model), model)
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f'No verified training rows for model {model:04d} ({error}). Revisit recipes will wait for '
                   'a model with complete training records.', flush=True)
-            shards, common = 0, set()
+            shards, trained = 0, set()
         frames = []
         for shard in range(max(0, shards - self.rounds), shards):
             labels = frame_ids(self.h5_path.format(shard))
             ids = sorted({name for (group, row), name in labels.items()
-                          if (shard, group, row) in common and name in self._saved})
+                          if (shard, group, row) in trained and name in self._saved})
             frames.extend(dict(id=frame, shard=shard, **self._saved[frame]) for frame in ids)
         self.index = dict(format=INDEX_FORMAT, model=model, shards=shards, rounds=self.rounds, frames=frames)
         write_json_atomic(_index_path(self.directory, model), self.index, indent=None)

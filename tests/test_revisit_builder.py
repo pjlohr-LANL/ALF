@@ -199,7 +199,17 @@ def test_revisit_builder_draws_only_the_row_selected_for_training(tmp_path):
     assert {m.get_metadata()["revisit_source"] for m in run.build([f"mol-{i}" for i in range(40)])} == set(trained)
 
 
-def test_revisit_builder_requires_every_members_train_split(tmp_path):
+def test_revisit_builder_starts_from_frames_more_than_half_of_the_members_trained_on(tmp_path):
+    run = Run(tmp_path)
+    run.store(run.select(*(sampled(slab(name)) for name in ("all", "three", "two", "one", "none"))))
+    run.promote([["all", "three", "two", "one"], ["all", "three", "two"], ["all", "three"], ["all"]])
+    assert run.published() == ["all", "three"]
+    assert [name for name in ("all", "three", "two", "one", "none") if run.frames.eligible(name)] == ["all", "three"]
+    run.promote([["two", "one"], ["two"], []])
+    assert run.published() == ["two"]
+
+
+def test_revisit_builder_requires_both_members_of_a_pair(tmp_path):
     run = Run(tmp_path)
     run.store(run.select(*(sampled(slab(name)) for name in ("shared", "held-out", "filtered"))))
     run.promote([["shared", "held-out"], ["shared", "filtered"]])
@@ -319,7 +329,7 @@ def test_revisit_builder_task_prefers_uncertain_frames_by_rank(tmp_path):
 
 def test_revisit_builder_task_names_the_model_without_frames(tmp_path):
     run = Run(tmp_path)
-    for model, reason in ((0, "training split for model 0000"), (3, "model 0003 has no sampled frames")):
+    for model, reason in ((0, "members of model 0000"), (3, "model 0003 has no sampled frames")):
         run.status["current_model_id"] = model
         failure = run.build()
         with pytest.raises((ValueError, FileNotFoundError), match=reason):

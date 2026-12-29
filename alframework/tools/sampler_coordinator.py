@@ -324,7 +324,7 @@ class SamplerCoordinator(BatchedSubmitter):
             self._admission_ordinal += 1
         if self.pool is not None:
             model_id = _lookup("current_model_id", input_dicts)
-            # A revisit source was checked against the current model. An older cohort may have held it out.
+            # A revisit source was checked against the current model. An older one may not have trained on it.
             if current_model_only and self.pool.would_use_older_model(molecule_object, model_id):
                 return
             molecule_object.update_metadata({"sampling_model_id": self.pool.admit(molecule_object, model_id)})
