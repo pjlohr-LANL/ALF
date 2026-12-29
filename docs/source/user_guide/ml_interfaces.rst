@@ -215,25 +215,37 @@ labels still count toward ``maximum_stored_labels``. Selection leaves the
 :ref:`retraining trigger <batching-retraining>` and any MACE ``fine_tune.replay_file``
 unchanged.
 
+Choosing A Method And Limit
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 * ``"method": "random"`` draws frames without replacement.
-* ``"method": "stratified"`` shuffles within groups and draws from each group.
-  ``group_by`` takes ``"composition"`` (default, the count of each element),
-  ``"elements"`` (which elements a frame contains, whatever their counts) or
-  ``"shard"`` (the source HDF5 file). ``share`` takes ``"proportional"``
-  (default), which draws from each group in proportion to its size, or
-  ``"equal"``, which draws the same number of frames from every group. A group
-  with fewer frames gives all of them, and the others divide the rest.
-  With proportional shares, a small group can go unrepresented.
+* ``"method": "stratified"`` balances draws across groups of frames.
 * ``"method": "fps"`` uses :ref:`training-fps` to cover a range of geometries.
-* ``"method": "environments"`` compares atoms, and keeps frames that together hold
-  every distinct local environment. See :ref:`training-environments`.
+* ``"method": "environments"`` prioritizes frames that add distinct
+  :ref:`local environments <training-environments>`.
 * For a rule of your own, set ``method`` to a Python function's import path.
   See :ref:`extending-training-selectors`.
 
-Frames of a mixture often differ in their number of atoms or ratio of elements, so
-grouping by composition can make every frame its own group. Group by elements to
-balance binary, ternary and larger mixtures. This block divides the limit evenly
-among the sets of elements in the training split.
+Set one positive integer limit for a built-in method. ``max_structures`` caps the
+number of frames per member. ``max_atoms`` caps the total number of atoms across
+those frames. ALF skips whole frames that do not fit, so some of the atom budget
+can go unused. Every built-in method keeps the full training split if it fits.
+
+For ``stratified``, ALF shuffles the frames within each group. Two settings
+control how it draws from the groups.
+
+* ``group_by`` takes ``"composition"`` (default, the count of each element),
+  ``"elements"`` (the set of elements present, regardless of their counts) or
+  ``"shard"`` (the source HDF5 file).
+* ``share`` sets the target number of frames per group, even with ``max_atoms``.
+  ``"proportional"`` (default) draws in proportion to group size, so a small
+  group may go unrepresented. ``"equal"`` draws from each group in turn until
+  the group runs out of frames. The remaining groups divide the rest.
+
+When mixture ratios vary, grouping by composition can put every frame in its
+own group. Use ``"group_by": "elements"`` to keep different ratios of the same
+elements together. For groups of 1,000, 6,000 and 8,000 frames, the following
+settings select 1,000, 4,500 and 4,500 frames respectively.
 
 .. code-block:: json
 
@@ -246,24 +258,13 @@ among the sets of elements in the training split.
      }
    }
 
-Shares count frames, also with ``max_atoms``.
-
-Choose one positive integer limit for a built-in method.
-
-* ``max_structures`` keeps up to that many frames per member. With a limit of
-  100, FPS takes the first 100 diversity picks, random draws 100 frames and
-  stratified divides those 100 picks among groups. Every built-in method keeps
-  the full training split if it has 100 or fewer frames.
-* ``max_atoms`` limits the total atoms across the selected structures. ALF
-  skips whole frames that do not fit, so some of the budget can go unused.
-
-If a draw misses an element, ALF starts again by reserving
-frames for each element, rarest first. Random, stratified and environment
-selection fill the remaining space in the original draw order. FPS restarts with
-the reserved frames. This can change which frames are kept and can miss a feasible
-combination. If ALF fails to cover all elements, increase the limit or
-supply a selector. For a small HIPPYNN
-subset, also check ``controller_options.fraction_train_eval`` below.
+Every subset must include every element in the training split. If a built-in
+method misses an element, ALF reserves frames for the elements, rarest first.
+FPS restarts from those frames. Other built-in methods fill the remaining
+space in the original draw order. This can change the group shares or miss a
+feasible combination. If ALF cannot fit all elements, increase the limit or
+supply a custom selector. For a small HIPPYNN subset, also check
+``controller_options.fraction_train_eval`` below.
 
 ALF combines ``training_selection.seed`` (a nonnegative integer, default 0) with
 the member's split seed. With selection enabled, ground-state HIPPYNN training
@@ -311,7 +312,8 @@ alone and need no extra packages.
   ``"element_mean"``. ALF averages the vectors separately for centers of each
   element, using zeros for missing elements. For *S* elements in the training
   split, each vector has *S* × *S* × ``radial_bins`` entries. Averaging can
-  hide a rare local environment, which :ref:`training-environments` keeps.
+  hide a rare local environment. To compare individual atoms instead, see
+  :ref:`training-environments`.
 * ``{"method": "pair_distances"}`` requires nonperiodic structures of the same
   composition with at least two atoms. ALF sorts distances in Å within each
   element pair, so reordering atoms leaves the vector unchanged. Its length
@@ -340,13 +342,17 @@ search cost scales as *N* × *K* × *D* for *K* selected frames.
 Covering Local Environments
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Use ``"method": "environments"`` when what matters is the surroundings of single
-atoms, such as a defect in a large cell or an uncommon neighbor in a mixture. ALF
-describes each atom by a vector and groups atoms of the same element whose vectors
-are close. It then picks the frame that adds the most new groups, repeats until every
-group is held, and fills the rest of the limit at random. With ``max_atoms``, it
-picks the frame that adds the most new groups per atom. Selection uses geometry alone,
-without labels or a model.
+Use ``"method": "environments"`` to capture local features such as a defect in a
+large cell or an uncommon neighbor in a mixture. ALF describes each atom by a
+vector and groups atoms of the same element whose vectors are close. Each group
+represents one local environment.
+
+ALF ranks frames one at a time. At each step, it picks the frame that adds
+the most new environments, or the most per atom with ``max_atoms``. It breaks
+ties at random. Once the list covers all environments, ALF appends the
+remaining frames in random order. It then works down the list, skipping
+frames that exceed the remaining budget. **The selected frames may cover
+only some of the environments.**
 
 .. code-block:: json
 
@@ -362,32 +368,33 @@ without labels or a model.
 * ``features`` (required) takes ``{"method": "radial"}``, with the ``cutoff`` and
   ``radial_bins`` of :ref:`training-fps` but no ``pooling``, or
   :ref:`a function of your own <extending-training-environments>`. The radial vector
-  holds distances to neighbors of each element and no angles. ``cutoff`` sets how much
-  of the surroundings counts. A value just beyond the bonded neighbors responds mostly to
-  bonds that break or form. A larger one also separates conformations and packing.
+  summarizes neighbor distances by element and contains no angles. A ``cutoff`` just
+  beyond the bonded neighbors emphasizes local bonding. A larger cutoff also
+  captures differences in conformation and packing.
 * ``tolerance`` (positive, required) is the largest Euclidean distance from an atom's
   vector to the center of its group, in the units of the vector. Radial vectors have no
   units.
-* ``group_by`` (optional) and ``share`` divide the limit among groups of frames, as
-  for ``stratified``. Each group of frames then covers its own environments.
+* By default, ALF ranks all training frames together. Set ``group_by`` to rank
+  frames separately within each group. With ``group_by`` set, ``share`` works
+  as for ``stratified``.
 
-The tolerance decides what counts as distinct. Adding or removing one neighbor at
-distance *r* changes a radial vector by about 0.67 × (1 + cos(π *r* / ``cutoff``)),
-which is 0.67 at half the cutoff and falls to zero at the cutoff. Set the tolerance
-below the change you want ALF to notice. Smaller values also separate thermal
-motion, so ALF finds more environments and needs more frames to hold them. If every
-group is held, each atom in the training split has an atom of its element within twice
-the tolerance in the selected frames.
+Two vectors in the same group can be up to **twice** the tolerance apart
+because both are within the tolerance of the same center. For example, adding
+one neighbor at half the cutoff changes a radial vector by about 0.67 with
+the default 12 bins. At a tolerance of 0.4, both vectors can share a group
+if its center lies near their midpoint. A tolerance of 0.3 guarantees
+separate groups. Smaller tolerances can also separate thermal fluctuations
+and increase the number of frames needed for full coverage.
 
-ALF prints how many environments it found and kept, and records them under
-``environments`` in ``training_selection.json``. If ``selected`` is lower than
-``found``, raise the limit or the tolerance to hold them all. ``element_sets`` gives the
-same counts for the frames with each set of elements. There, ``found_only_here`` counts the
-environments that no other set of elements has. These entries are absent when all
-frames fit the limit.
+Check ``environments`` in the member's ``training_selection.json``. ALF reports
+how many environments it found (``found``) and kept (``selected``). If
+``selected`` is smaller, increase the budget for more coverage or increase
+``tolerance`` to group more atoms together. ``element_sets`` gives the same
+counts for each set of elements. ``found_only_here`` counts environments unique
+to that set. ALF skips this report when all frames fit.
 
-For mixtures, this block divides the limit evenly among the sets of elements and
-covers the environments within each.
+For mixtures, this block gives each set of elements an equal share of the
+frame budget and prioritizes new environments within each set.
 
 .. code-block:: json
 
@@ -402,12 +409,12 @@ covers the environments within each.
      }
    }
 
-For each new selection, a member describes every atom in its training split on one CPU
-process, which takes most of the time. The comparison grows with the number of atoms
-times the number of environments. ALF keeps one vector per environment in memory, not
-one per atom. It stops with an error above 50,000 environments, where the tolerance is
-too small to be useful. If all frames fit the limit, ALF keeps them and describes only
-the first frame, to check the settings.
+Each member computes descriptors in one CPU process. The cost of comparing
+vectors grows with the number of atoms times the number of environments.
+ALF processes atoms in blocks and retains one vector per environment. If it
+finds more than 50,000 environments, it stops with an error. Increase
+``tolerance`` to reduce the number of groups. If all frames fit the limit,
+ALF checks the descriptor on the first frame only.
 
 HIPPYNN Interface
 -----------------

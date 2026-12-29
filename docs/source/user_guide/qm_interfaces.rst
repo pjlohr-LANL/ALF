@@ -139,9 +139,9 @@ QM configuration
    workflow. These choices should be made explicitly in the engine-specific QM
    configuration and checked against the intended chemistry. For ORCA and
    Q-Chem, the method, basis, and property requests come from the configured
-   input/rem blocks. The legacy ORCA generator uses a neutral singlet; the
+   input/rem blocks. The legacy ORCA generator uses a neutral singlet. The
    legacy Q-Chem task uses the molecule's ``charge`` and ``mult`` metadata,
-   defaulting to 0 and 1, and so do ORCA and Q-Chem through ASE.
+   defaulting to 0 and 1. For the state used by ASE, see :ref:`qm-ase-orca-qchem`.
 
 For HPC runs, the QM command and Parsl resource configuration must agree. For
 example, an MPI VASP command such as ``srun -n 128 vasp_std`` should be paired
@@ -368,11 +368,12 @@ Q-Chem
    ``"no_reorient": "true"`` to ``input``.
 
 Charge, spin and units
-   ALF copies the molecule's ``charge`` and ``mult`` metadata into the atoms given to the calculator; the
-   configured ``charge`` and ``mult`` (``multiplicity`` for Q-Chem) apply when a molecule has none, and
-   otherwise 0 and 1. Both must be integers, and the multiplicity positive. The multiplicity must also suit
-   the electrons, the atomic numbers' sum minus the charge: ``mult - 1`` unpaired electrons, no more than
-   there are and of the same parity. The PySCF and coupled-cluster labelers, the teacher and the defect
+   For each of ``charge`` and ``mult``, ALF checks the molecule's metadata first, then ``atoms.info``,
+   then the calculator's ``input``. In ``input``, use ``mult`` for ORCA and ``multiplicity`` for Q-Chem.
+   Charge defaults to 0 and multiplicity to 1. Both must be integers, and multiplicity must be positive.
+   ALF subtracts the charge from the sum of the atomic numbers to get the electron count.
+   The number of unpaired electrons (``mult - 1``) must have the same parity as the electron
+   count and cannot exceed it. The PySCF and coupled-cluster labelers, the teacher and the defect
    builders apply the same check. The label's metadata records the charge and multiplicity used, so the
    shard stores the same state as the calculation.
 
@@ -688,8 +689,10 @@ Quantum ESPRESSO
      }
    }
 
-``pw.x`` settings go in ``input_data``, by namelist section, in any letter case, and ``pseudopotentials``
-names a file in ``pseudo_dir`` for each element. ALF labels single points, so ``calculation`` must be ``scf`` or unset.
+In ``pseudopotentials``, replace the placeholders ``X`` and ``Y`` with your element symbols.
+Map each symbol to a file in ``pseudo_dir``. Group ``pw.x`` settings in ``input_data`` by
+namelist section, in any letter case.
+ALF labels single points, so ``calculation`` must be ``scf`` or unset.
 Hybrid functionals aren't supported, because ASE doesn't read the final energy ``pw.x`` prints for them. ALF stops at
 startup when ``input_dft`` names one, and fails the label when the pseudopotentials set one.
 For each structure, ALF adds:
@@ -697,21 +700,23 @@ For each structure, ALF adds:
 * ``tprnfor`` when ``properties_list`` asks for forces, and ``tstress`` when it asks for stress;
 * a Γ-centered mesh from ``kpoint_spacing_A_inv``, as for VASP: one point along each axis the builder
   lists in ``vacuum_axes``, and enough along the others to meet the spacing;
-* the structure's own ``charge`` and multiplicity, when the builder gives them, as ``tot_charge``, and
-  ``nspin: 2`` with ``tot_magnetization``. ``input_data`` can't set these to other values: a
-  structure with ``mult`` 1 fails if ``tot_magnetization`` is configured as anything but 0. A
-  structure without its own is labeled with the ``tot_charge`` and ``tot_magnetization`` that
-  ``input_data`` sets, which must be whole numbers, and its label stores that charge and the
-  multiplicity ``tot_magnetization`` + 1.
+* ``tot_charge`` when the structure supplies ``charge``, and ``nspin: 2`` with
+  ``tot_magnetization`` equal to ``mult - 1`` when the structure supplies ``mult`` above 1.
+
+ALF rejects conflicting values in ``input_data``. For a singlet (``mult: 1``), leave
+``tot_magnetization`` unset or set it to 0. If the structure omits its charge or multiplicity,
+ALF uses the corresponding ``tot_charge`` or ``tot_magnetization`` from ``input_data`` when
+provided. These must be whole numbers. The label records the charge and the multiplicity
+``abs(tot_magnetization) + 1`` when those values are specified.
 
 After each run, ALF reads ``pw.x``'s output and fails the label unless the run printed ``JOB DONE``,
 holds exactly one SCF, which converged, and printed the structure ALF sent: the same elements in the
 same order, the same cell, and the same positions modulo the cell. ASE would otherwise read the last
 energy printed, converged or not.
 
-A structure that is periodic in no direction is a molecule in a box: ``pw.x`` is still periodic, so its
-cell must hold enough vacuum, and ALF uses the Γ point alone. Without ``kpoint_spacing_A_inv``, give
-``kpts`` in ``input``, or leave it out for the Γ point.
+For a nonperiodic structure, ``pw.x`` still repeats the cell, so provide enough vacuum around the
+molecule. With ``kpoint_spacing_A_inv``, ALF uses just the Γ point for these structures. Without
+it, set ``kpts`` or ``kspacing`` in ``input``, or omit both for the Γ point.
 
 ``pw.x`` treats a charged molecule in a box as a periodic array of charges in a neutralizing background,
 and a polar one as interacting with its images. To label isolated molecules, set ``assume_isolated`` in
@@ -739,10 +744,11 @@ derivatives of, as both ``energy`` and ``free_energy``, in eV. Store it as ``ene
 Amsterdam Modeling Suite Through ASE
 -------------------------------------
 
-Select ``alframework.qm_interfaces.ase.generic.ase_calculator_task`` in the master configuration.
-Install the ``ams`` extra on the coordinator and QM workers. Set up AMS, including ``AMSBIN`` and
-the license, in the workers' environment. Leave ``QM_run_command`` unset. Each label runs a
-separate job under ``plams/ams`` in the molecule's scratch directory.
+Use ``alframework.qm_interfaces.ase.generic.ase_calculator_task`` to label molecules with ADF
+or periodic cells with BAND. Install the ``ams`` extra on the coordinator and QM workers for
+PLAMS. The workers also need a licensed AMS installation with ``AMSBIN`` set. Leave
+``QM_run_command`` unset. Each label runs a separate job under ``plams/ams`` in the
+molecule's scratch directory.
 
 This QM configuration selects ADF for molecular single points through
 `PLAMS's ASE calculator <https://www.scm.com/doc/plams/interfaces/amscalculator.html>`__.
@@ -761,20 +767,12 @@ This QM configuration selects ADF for molecular single points through
      }
    }
 
-``input.settings`` holds the PLAMS job settings. Inside ``settings.input``, give an ``ams``
-block and one engine block. ``Task`` defaults to ``SinglePoint``. ALF supplies ``System``,
-including the geometry and charge. Use named settings in these blocks and ``ams.Properties``
-so PLAMS writes every setting ALF adds. Omit ``Gradients`` and ``StressTensor`` from
-``ams.Properties``. ALF requests them from ``properties_list``. For parallel execution, set
-``settings.runscript.nproc`` to the number of processes available to one QM job.
-
-**Restarts.** ALF compares PLAMS keyword names without regard to capitalization, including
-in nested blocks and in existing label records. For example, ``Task`` and ``task`` name the
-same setting. Give each keyword only once per block. If two spellings occur together,
-the startup check reports the block and both values. Write the keyword alone as the JSON
-key, without spaces. For example, use ``"EngineRestart": "A.rkf"``. ALF preserves the spelling of
-file names and the order of repeated blocks. Changing either can change the method and
-stops a restart. Changing ``settings.runscript.nproc`` alone is safe.
+Give ``input.settings.input`` two blocks, ``ams`` and one engine such as ``ADF``.
+``SinglePoint`` is the only supported task and the default. ALF supplies the ``System`` block
+with geometry and charge. Use named settings in the driver, engine and ``ams.Properties``
+blocks. Omit ``Gradients`` and ``StressTensor`` from ``ams.Properties``. ALF requests them
+based on ``properties_list``. For parallel execution, set ``input.settings.runscript.nproc``
+to the number of processes available to one QM job.
 
 **Charge and spin.** For each of ``charge`` and ``mult``, ALF uses the molecule's metadata,
 then ``atoms.info``, then the value alongside ``settings`` under ``input``. The defaults are 0
@@ -787,17 +785,23 @@ or BAND's ``EnforcedSpinPolarization``. Omit these spin keys, ``Occupations``, `
 and ``UnpairedElectrons`` from the engine block. Other engines, such as DFTB, require ``mult``
 equal to 1 through this adapter.
 
-**Properties and units.** Request ``energy`` (eV) and ``forces`` (eV/Å) in ``properties_list``
-with multipliers of 1.0. PLAMS requests gradients for forces. ADF labels nonperiodic molecules
-and reports an energy relative to its `reference fragments <https://www.scm.com/doc/ADF/Input/Results_Output.html>`__.
-Keep different energy references in separate label directories. For a fully periodic cell and
-an engine that provides stress, such as BAND, request ``stress`` (eV/Å³, system scope). PLAMS
-returns the six components in ASE order ``xx, yy, zz, yz, xz, xy``. Failed jobs leave the
-structure unconverged, with a diagnostic in ``qm_error``.
+**Properties and units.** In ``properties_list``, use a multiplier of 1.0 for each property.
+The ADF adapter accepts only nonperiodic molecules and supports ``energy`` (eV) and ``forces`` (eV/Å).
+ADF reports energy relative to its `reference fragments <https://www.scm.com/doc/ADF/Input/Results_Output.html>`__.
+Keep different energy references in separate label directories. For cells periodic in all
+three directions, engines such as BAND can also provide :ref:`stress <qm-stress-labels>`
+(eV/Å³, system scope). ALF rejects partially periodic structures for all AMS engines.
 
 ADF must report full `SCF convergence <https://www.scm.com/doc/ADF/Input/SCF.html>`__.
 Meeting only its secondary threshold can give a normal exit with a warning, which ALF rejects.
 For BAND and DFTB, ALF checks the self-consistency flag when the engine reports one.
+Failed jobs leave the structure unconverged, with a diagnostic in ``qm_error``.
+
+**Restarts.** ALF ignores changes to the process count and to the capitalization of PLAMS
+keywords, including those in nested blocks and existing label records. Give each keyword
+once per block. If both ``Task`` and ``task`` occur, the startup check identifies the block and
+both values. Put data in the value, as in ``"EngineRestart": "A.rkf"``. Changing the spelling
+of a file name or the order of repeated blocks stops a restart.
 
 .. _qm-interfaces-pyscf:
 
@@ -1287,6 +1291,7 @@ You can link from this guide directly to API pages:
 Related Examples
 ----------------
 
+- :ref:`water-ams` uses ``qm_config_ams.json`` to label molecular clusters.
 - ORCA through ASE: :doc:`../examples/simple_water`, :doc:`../examples/reactive_sampling`,
   :doc:`../examples/seeded_active_learning`, :doc:`../examples/fine_tuning`,
   :doc:`../examples/mace_fine_tuning`, and :doc:`../examples/uma_fine_tuning`. :doc:`../examples/il`

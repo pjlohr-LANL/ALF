@@ -204,16 +204,18 @@ runs a UMA teacher and a HIPPYNN student on one machine.
 
 .. _neb-install:
 
-**Batched reaction paths.** ``batched_reactive_task`` needs NEB functions that follow
-TorchSim 0.8.0. The ``neb`` extra fetches a tested commit with Git. Install it in the
-sampler worker environment:
+**Batched reaction paths.** The :ref:`batched reactive sampler <samplers-batched-reactive>`
+needs a TorchSim revision that can resume a nudged elastic band (NEB) calculation.
+Install the ``neb`` extra on the sampler workers. The coordinator can run without
+TorchSim, but if it finds an incompatible version, the configuration check fails.
 
 .. code-block:: bash
 
    python -m pip install -e ".[neb]"
 
-The commit has the same version number as the release, so pip keeps a TorchSim 0.8.0 that
-is already installed. Replace it with:
+The pinned commit and the 0.8.0 release share a version number, so pip may leave the
+release in place. If ALF reports that TorchSim cannot continue NEB paths, replace
+the installed version in the affected environment.
 
 .. code-block:: bash
 

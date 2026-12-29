@@ -1,7 +1,7 @@
 """The random draws of a builder, seeded by the builder configuration's ``seed`` and the structure's molecule ID.
 
-The same ``seed`` and molecule ID always give the same structure, whichever worker builds it and in whatever
-order, and different IDs give independent draws.
+The same ``seed`` and molecule ID reproduce ALF's random draws regardless of worker or build order.
+External tools can still vary the coordinates, as in the metal complex builder.
 """
 import hashlib
 

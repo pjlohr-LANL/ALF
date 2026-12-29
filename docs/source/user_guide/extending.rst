@@ -364,7 +364,8 @@ by defining this function in ``my_package/selection.py``.
            selected.extend(rng.choice(group, size=min(limit, len(group)), replace=False))
        return selected
 
-In the ML configuration, put the function's options in ``settings`` (default ``{}``).
+In the ML configuration, put the function's options in ``settings`` (default
+``{}``). Here each composition contributes up to 100 frames.
 
 .. code-block:: json
 
@@ -378,9 +379,15 @@ In the ML configuration, put the function's options in ``settings`` (default ``{
 ``frames`` is a tuple of immutable ``TrainingFrame`` records. Each gives the absolute
 HDF5 file name (``shard``), the group path (``group``), the row within that group
 (``row``) and the atomic numbers without padding (``numbers``). Use the supplied NumPy
-generator ``rng`` for random draws. Return distinct zero-based positions in ``frames``.
-ALF uses them in input order. The subset must be nonempty and cover every element.
-If you also set ``max_structures`` or ``max_atoms``, ALF checks the result against that limit.
+generator ``rng`` for random draws. Return distinct zero-based positions in
+``frames``. A position indexes the whole tuple, whereas ``row`` starts over in
+each HDF5 group. ALF uses the selected frames in input order.
+
+The subset must be nonempty and cover every element in the training split.
+For a custom selector, ``max_structures`` and ``max_atoms`` are optional and
+mutually exclusive. If you set one, ALF checks the returned subset against
+it and rejects a result over budget. Only options inside ``settings`` reach
+the function as configuration arguments.
 
 Check the function on small inputs without reading a shard or training a model.
 
@@ -467,10 +474,11 @@ the last, which is farther from it than the first.
 Descriptors For Local Environments
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:ref:`training-environments` takes a function with the same arguments as a featurizer
-for FPS. Return a matrix of finite real values with one row per atom in input order,
-and the same width for every frame. There is no ``pooling`` setting. ALF compares rows of the
-same element by Euclidean distance.
+To customize :ref:`training-environments`, set ``features.method`` to a function
+with the same arguments as the :ref:`FPS featurizer <extending-training-fps>`.
+Return a matrix of finite real values with one row per atom in input order and
+the same width for every frame. Omit ``pooling`` and ``metric``. ALF compares
+rows of the same element by Euclidean distance.
 
 For example, SOAP vectors from `DScribe <https://singroup.github.io/dscribe/>`_ also
 describe angles between neighbors. They have many more entries than radial vectors and take

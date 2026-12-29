@@ -56,23 +56,59 @@ See :ref:`samplers-initial-velocities` for optional thermal starts.
 New Species
 ~~~~~~~~~~~
 
-In reactive sampling, molecules can turn into products or intermediates that none of your input structures contain.
-``species_tracking`` in the master config records them:
+Use ``species_tracking`` to find possible products and intermediates without changing
+which structures ALF samples or labels. Add this setting to the master configuration.
 
 .. code-block:: json
 
-   {
-     "species_tracking": {
-       "directory": "species",
-       "known": ["fragment_library/r.xyz", "fragment_library/p.xyz"]
-     }
-   }
+   {"species_tracking": {"directory": "species"}}
 
-The coordinator takes one frame of each trajectory, splits it into molecules by the distances between atoms, and
-names each one by its formula and connectivity, such as ``C2H6O-0b63df0d01``. Species in the builder's structures
-and in the ``known`` files are known. For a structure with a ``reactant`` and a ``product``, such as the reactive
-builder's, those two are read instead of the transition state. Every other species is new. Tracking only reads what
-samplers return, so it doesn't change which structures are sampled or labeled.
+ALF identifies the starting species from the structures it sends to the sampler.
+For reactions it uses the reactant and product, excluding the transition state.
+List additional reference files under ``known``, as in the
+:ref:`reactive sampling example <reactive-tracking-example>`.
+ALF marks a species as new when it first sees it in a sampler result and has no
+match among the starting or reference species.
+
+Run ``--check_config`` to check the settings and reference files. Then start the run
+as usual. ALF starts writing to ``species/`` after the first usable frame.
+
+**What to open first**
+
+1. Open ``common_species.xyz`` to inspect recurring species, most frequent first.
+   By default, a species qualifies if it appears in at least 1% of recorded frames.
+   ALF removes the file when the list is empty.
+2. Look up a species by name in ``species.json``. Its ``frames`` count tells you how
+   many frames contained it. Three copies in one frame count once. Divide by the
+   top-level ``frames`` to get its share. For example, a species seen in 5 of 500 frames
+   meets the default threshold, even if all five came from an earlier model.
+3. Open ``new_species.xyz`` to see rare species too. ALF appends one example of each
+   new species and keeps it even if the species later becomes known. Molecules
+   that cross a periodic boundary appear in one piece.
+
+The counts describe how often ALF observed a species. They cannot establish a
+reaction yield or lifetime. An NEB image can catch a bond forming or breaking,
+and intermediates can disappear between recorded frames.
+
+**Which frames count?** ALF reads at most one frame per sampler result, before
+cohort selection. It uses the candidate returned for labeling or, if there is none,
+the final geometry in the metadata of a completed or eligible trajectory. It skips
+frames flagged for close contacts (``distcrit``), even when sent for labeling.
+With ``returned_metadata`` set to ``"compact"``, only returned candidates are available.
+Leave ``data_by_reference.sampler_frames`` off so the coordinator receives the frames.
+
+**How ALF identifies species.** A name such as ``C2H6O-0b63df0d01`` combines the
+formula with a code for which atoms are bonded. Conformers, stereoisomers, charge
+states and spin states with the same connectivity share a name. ALF leaves a group
+unnamed if a distance falls between the two bond thresholds, the group has more
+than 1,000 atoms or it bonds to its own periodic images. These frames still count
+toward the total. ``frames_with_unnamed`` counts frames with at least one such group.
+
+In ``species.json``, ``source`` identifies a reference file (``known``), a starting
+structure (``builder``) or a new species (``sampled``). For a new species, check
+``first_molecule_id`` and ``started_from`` to find the first trajectory and its
+starting species. ALF infers ``first_model`` from the molecule ID when possible.
+A newer model may have taken over between building and sampling.
 
 .. list-table::
    :header-rows: 1
@@ -81,57 +117,39 @@ samplers return, so it doesn't change which structures are sampled or labeled.
    * - Setting
      - Meaning
    * - ``directory``
-     - Required. Where the files below are written.
+     - Required output directory. Relative paths here and in ``known`` start at
+       ``master_directory`` or, if omitted, the working directory.
    * - ``known``
-     - Files of known structures, in any format ASE reads. Names can contain wildcards. Default: none.
+     - Optional list of structure files, for example ``["references/*.xyz"]``.
+       Each pattern must match at least one file. ALF reads all frames with ASE at startup.
    * - ``common_fraction``
-     - New species in at least this fraction of the recorded frames go to ``common_species.xyz``. Above 0 and up to 1.
-       Default ``0.01``, which is 1% of the frames.
+     - Minimum share of recorded frames for ``common_species.xyz``. Set a value above 0
+       and at most 1. The default is ``0.01`` (1%).
    * - ``bond_scales``
-     - Two multiples of the summed covalent radii of a pair of atoms. Pairs up to the first are bonded, and pairs from
-       the second on are not. Default ``[1.25, 1.35]``.
+     - Two positive, nondecreasing multiples of the sum of the atoms' covalent radii.
+       With the default ``[1.25, 1.35]``, distances up to 1.25 times the sum indicate
+       a bond and distances at or above 1.35 times the sum indicate no bond.
    * - ``unbonded_elements``
-     - Elements that never bond, such as ``["Li"]`` for an electrolyte. Without it, a dissolved metal ion counts as
-       bonded to its nearest solvent molecules, and each arrangement is a species. Default: none.
+     - Optional list of element symbols to treat as isolated atoms. For example,
+       ``["Li"]`` prevents short contacts with solvent molecules from counting as bonds.
 
-ALF writes three files:
+**Restarting.** Reuse the directory to keep the counts from the same run. Choose a new
+directory if you change ``bond_scales`` or ``unbonded_elements``. To mark a species
+as known, add its example to a ``known`` file and restart. A later builder input can
+also make it known. ALF updates the files after recording another frame.
 
-- ``common_species.xyz`` is the short list to look at first. It has one example of each new species in at least
-  ``common_fraction`` of the frames, the most common first, with its number of frames. There is no file while no species
-  qualifies.
-- ``new_species.xyz`` has one example of each new species. Examples are whole, even if the molecule crossed a periodic
-  boundary.
-- ``species.json`` lists every species, the most common first. ``source`` is ``known``, ``builder`` or ``sampled``, and
-  ``frames`` counts the frames it was in. A sampled species also has the trajectory and model that first formed it, and
-  the species that trajectory started from. ``frames_with_unnamed`` counts frames with a group that has no name.
+If you lower ``common_fraction`` on restart, some species that qualify under the new
+threshold may be missing from ``common_species.xyz`` until they appear again.
+Check their counts in ``species.json``.
 
-Hot or decomposing systems form many fragments that appear once and vanish, so ``new_species.xyz`` keeps growing. Start
-with ``common_species.xyz``. The share counts every frame of the run, so the list stays short in a long run. Early on,
-one frame is enough to be on it, and it settles after a few hundred. A species that only later models form joins it
-slowly, or not at all if it stays rare. ``species.json`` still counts it.
+**If counts look incomplete.** ALF spaces out writes as the record grows and saves
+pending changes on normal exit. A crash can lose recent counts. A recording error
+prints one warning and the run continues. A malformed frame can also leave gaps in
+the counts and examples for other results processed at the same time.
 
-A restarted run continues the record, and refuses different ``bond_scales`` or ``unbonded_elements``. You can change
-``common_fraction``. To accept a new species as known, add its example to a ``known`` file and restart. A species that
-the builder makes later on also stops being new.
-
-ALF keeps up to 100,000 new species. It then prints a message and leaves out further ones, while the counts of the
-others still grow. Each write takes longer as the list grows, so ALF spaces them out. It also writes when the
-coordinator stops, except after a crash of the node or ``SIGKILL``, which can lose the latest counts.
-
-A new species is a lead to check, not a confirmed product. The model that formed it may be wrong, and the frame can
-catch a reaction halfway. A species seen in many frames is a better lead than one seen once. Also note:
-
-- Conformers, stereoisomers, charge states and spin states of a molecule share one name.
-- A group has no name if a distance between its atoms falls between the two ``bond_scales``, if it has more than 1,000
-  atoms, or if it is bonded to its own periodic images. This leaves out crystals, slabs and whatever is adsorbed
-  on them.
-- The frame is the one returned for labeling, or else the last one of a completed trajectory. A species that formed and
-  reacted again in between is missed. NEB samplers return images from along the reaction path, which are often
-  between two species.
-- With ``returned_metadata`` ``"compact"``, last frames stay with the sampler, so only frames returned for labeling are
-  read. Tracking can't be combined with ``sampler_frames`` in ``data_by_reference``.
-- The coordinator does this work for each structure it submits and each trajectory it receives. The time grows in
-  proportion to the number of atoms, so check the :ref:`coordinator loop <monitoring-coordinator-loop>` in large runs.
+At 100,000 new species ALF warns and stops adding new ones while continuing to
+count those already recorded. Identifying large molecules can slow the coordinator.
+Check the :ref:`coordinator loop <monitoring-coordinator-loop>` on large runs.
 
 .. _samplers-progress-plots:
 

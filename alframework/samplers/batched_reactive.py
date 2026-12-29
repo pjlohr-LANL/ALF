@@ -7,7 +7,8 @@ one device, with the mean forces of a ``batched_calculator`` ensemble.
 
 Each of up to ``max_iter`` rounds takes up to ``neb_steps`` optimizer steps and then scores every image, both ends
 included, with the ``acquisition`` settings of the MLMD sampler. A path stops at the first round with an eligible image
-and returns the one that ranks highest. The others continue from where they are, until they converge.
+and returns the one that ranks highest. A path can also stop without a candidate if it converges, reaches the
+round limit or fails the distance check for every image in a round.
 
 TorchSim is imported on the worker. The functions this module needs are newer than TorchSim's latest release, so
 :func:`check_torchsim` looks for them and names the commit to install.
@@ -118,7 +119,7 @@ def _validate(config, master_config=None):
 
 @alf_task('sampler', validate_config=_validate)
 def batched_reactive_task(molecule_objects, sampler_config, model_path, current_model_id, gpus_per_node=None):
-    """Optimize one NEB path per reaction, all in one batch, and return an uncertain image of each.
+    """Optimize reaction paths together and select at most one image per path for labeling.
 
     Args:
         molecule_objects (list): Structures from ``load_reactive_task``.
