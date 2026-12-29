@@ -132,10 +132,11 @@ force scaled by the wrong factor.
 **Stress is trained in eV/Å³**, ASE's unit and sign, by the HIPPYNN trainer and by every fine-tuning
 family. See :ref:`qm-stress-labels`.
 
-**Hessians and Hessian-vector products** use eV/Å² for HIPPYNN. In ``properties_list``,
-give ``hessian`` or ``hvp`` the same multiplier as the ground-state forces. ALF takes
-displacements in Å. The probe directions (``hvp_probes``) are dimensionless and require
-a multiplier of ``1.0``. See :ref:`qm-hessian-labels`.
+**Hessians and Hessian-vector products** use eV/Å² for HIPPYNN. ALF measures
+displacements in Å, so ``hessian`` or ``hvp`` takes the same multiplier as
+the ground-state forces in ``properties_list``. Probe directions
+(``hvp_probes``) are dimensionless and require a multiplier of ``1.0``.
+See :ref:`qm-hessian-labels`.
 
 **Fine-tuning keeps the pretrained model's units.** MACE and UMA use eV and eV/Å, and so do HIPPYNN models
 trained for ALF's samplers. Shards must hold the same units as the pretrained model, whatever the QM
@@ -167,10 +168,21 @@ before a round trains any member, and to the shards of an external ``h5_test_dir
 startup. Existing shards can still be read in place. Check the engine's raw units and
 ``properties_list``, since the declaration does not change the conversion.
 
-For :ref:`hippynn-hessian-training`, use ``"eV/Å²"`` for the matrix or product dataset.
-Use ``"1"``, ``"dimensionless"`` or ``"unitless"`` for the probe dataset. For example, if
-the projected datasets are named ``hvp`` and ``hvp_probes``, add
-``"hvp": "eV/Å²"`` and ``"hvp_probes": "1"`` to ``label_units``.
+For :ref:`hippynn-hessian-training`, declare ``"eV/Å²"`` for a matrix or product
+dataset. Use ``"1"``, ``"dimensionless"`` or ``"unitless"`` for the directions.
+The :ref:`water example <water-hessian-training>` stores the two datasets as
+``products`` and ``directions``. Its optional unit declaration would be
+
+.. code-block:: json
+
+   {
+     "label_units": {
+       "energy": "eV",
+       "forces": "eV/Å",
+       "products": "eV/Å²",
+       "directions": "1"
+     }
+   }
 
 What ALF Does Not Check
 -----------------------

@@ -1218,11 +1218,15 @@ quadrupole, and the dipole of a charged molecule, also need the same origin.
 Hessian Labels
 --------------
 
-Use Hessian labels to train a model on second derivatives of the energy. You can also fit an NTK basis
-with Hessian rows so :ref:`adaptive-ntk-selection` accounts for the curvature each selected frame adds.
-Ranking frames by curvature uncertainty alone requires no Hessian labels. See :ref:`hessian-workflows`.
+To :ref:`rank frames by curvature uncertainty <water-curvature-score>`, you can
+keep your energy and force labels. Request Hessian labels to train on second
+derivatives of the energy or to include Hessian rows in an NTK basis for
+:ref:`adaptive-ntk-selection`.
 
-To store Hessian labels, choose one of two forms in ``properties_list``.
+Choose **projected labels** to limit storage or **full matrices** to draw
+new directions during training. For N atoms and k directions, the two
+forms use 6Nk and 9N² numbers per frame, respectively. Choose one form
+in ``properties_list``.
 
 .. list-table::
    :header-rows: 1
@@ -1233,20 +1237,22 @@ To store Hessian labels, choose one of two forms in ``properties_list``.
      - Stored per frame
    * - Projected
      - ``"hvp": ["hvp", "atomic", m]`` and ``"hvp_probes": ["hvp_probes", "atomic", 1.0]``
-     - The products H·v\ :sub:`j` along k probes v\ :sub:`j`, and the probes, each ``[atoms, k, 3]``.
+     - Products H·v and their directions v, each ``[N, k, 3]``.
    * - Full
      - ``"hessian": ["hessian", "atomic_matrix", m]``
-     - The whole Hessian, ``[atoms, 3, atoms, 3]``.
+     - The whole Hessian, ``[N, 3, N, 3]``.
 
-Include one ground-state force entry in ``properties_list``, either ``forces`` or ``F0``. ALF rejects excited-state
-forces such as ``F1`` for these labels. The Hessian multiplier ``m`` must equal the force multiplier, since a
-Hessian is a force per length.
+Include one ground-state force entry in ``properties_list``, either ``forces``
+or ``F0``. ALF rejects excited-state forces such as ``F1`` for these labels.
+Replace ``m`` with the force multiplier. ALF measures displacements in Å, so
+forces in eV/Å give matrices and products in eV/Å². Directions are dimensionless.
 
-Each probe is an unnormalized Gaussian vector. ALF draws the probes from the frame's molecule ID and
-``QM_config.hessian_probes = {"count": k, "seed": s}``. Set a positive integer count and an optional
-nonnegative integer seed (default 0). The projected form used by
-`Projected Hessian Learning <https://arxiv.org/abs/2603.04523>`_ stores 6k numbers per atom. The full form
-stores 9N² numbers per frame. Omit ``hessian_probes`` for the full form.
+For `Projected Hessian Learning <https://arxiv.org/abs/2603.04523>`_, add
+``"hessian_probes": {"count": 2, "seed": 0}`` to the QM configuration to
+draw two directions per frame. Set ``count`` to any positive integer k.
+ALF combines the frame's molecule ID with the optional nonnegative integer
+``seed`` (default 0) to draw unnormalized Gaussian directions. Omit
+``hessian_probes`` for a full matrix.
 
 Supply real, finite derivatives and nonzero probe directions. A product may be zero.
 For each native Hessian, the largest difference between opposite entries must be at most
@@ -1332,9 +1338,10 @@ The ``hessian.method`` setting controls how the labeler computes either form.
 
 Set a positive ``hessian.finite_difference_step`` in Å for finite differences. With ``auto``, omitting the
 step stops preflight if ALF would need displacements. Omit the step for both native methods.
-``--check_config`` reports the selected method and extra force evaluations requested by ALF. A native
-calculation may do additional work internally. ALF chooses once for the run. A solver failure,
-unsupported structure or malformed derivative fails the label without switching methods.
+With an explicit ``hessian`` block, ``--check_config`` reports the selected method and the number of
+extra force evaluations ALF requests. A native calculation may do additional work internally.
+ALF chooses the method before labeling. A solver failure, unsupported structure or malformed
+derivative fails the label without switching methods.
 
 Native Derivatives
 ~~~~~~~~~~~~~~~~~~
@@ -1352,11 +1359,13 @@ Native Derivatives
   PySCF datasets for nonzero one-atom derivatives. Relabel affected structures in a separate
   directory. When using ``PySCFCalculator.calculate`` directly, each call clears the previous
   results, including derivatives computed for a different geometry or set of directions.
-- ``ase_calculator_task`` accepts a generic calculator that advertises the ASE property ``hessian`` or
-  provides ``get_hessian(atoms)``. Direct products require ``get_hessian_vector_products(atoms, directions)``.
-  Both the dimensionless directions and the products have shape ``[probes, atoms, 3]``. Return real
-  Cartesian derivatives in eV/Å² in the input atom order, without mass weighting. Use finite differences
-  for calculators handled by ALF's code-specific ASE adapters.
+- For ``ase_calculator_task``, a generic calculator can support either native method or both.
+  For ``native``, advertise the ASE property ``hessian`` or provide ``get_hessian(atoms)``.
+  For ``native_hvp``, provide ``get_hessian_vector_products(atoms, directions)``. Both the
+  dimensionless directions and the returned products have shape ``[probes, atoms, 3]``.
+  ALF stores them as ``[atoms, probes, 3]`` per frame. Return real Cartesian derivatives in
+  eV/Å² in the input atom order, without mass weighting. Use finite differences for
+  calculators handled by ALF's code-specific ASE adapters.
 - ``teacher_task`` and ``teacher_batch_task`` can use any teacher with ``hessians(atoms_list)``, such as an ASE
   teacher whose calculator has ``get_hessian``. Return one finite matrix per structure, as ``[3N, 3N]``,
   ``[N, 3, N, 3]`` or ``[3N, N, 3]``, in eV/Å². ALF resets the ASE calculator for each Hessian so that

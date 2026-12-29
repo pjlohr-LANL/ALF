@@ -560,10 +560,14 @@ Important HIPPYNN configuration fields include:
 Training HIPPYNN On Hessians
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-To train on energy curvature, set ``force_key`` and choose one form of :ref:`Hessian labels
-<qm-hessian-labels>`. HIPPYNN predicts each Hessian-vector product (HVP) as the negative directional
-derivative of the forces. Use the HIPPYNN revision installed by ALF's ``full`` extra. For a worked example, see
-:ref:`hessian-workflows`.
+For ground-state training, set ``force_key`` and choose one form of
+:ref:`Hessian labels <qm-hessian-labels>`. Use the HIPPYNN revision installed
+by ALF's ``full`` extra. See :ref:`water-hessian-training` for a worked example.
+
+Both forms train on Hessian-vector products (HVPs). HIPPYNN predicts H·v as
+the negative directional derivative of the forces along v. With full matrices,
+ALF computes the target products during training. With projected labels, it
+reads the products and directions from the training shards.
 
 .. list-table::
    :header-rows: 1
@@ -579,13 +583,16 @@ derivative of the forces. Use the HIPPYNN revision installed by ALF's ``full`` e
      - Set ``hessian_key`` to the dataset for ``hessian``.
      - Draw ``hessian_random_probes`` new directions per frame at each evaluation (default 1).
 
-Both forms use Gaussian directions with unit variance per component. More directions reduce the
-variation in validation loss from redrawing probes for a full matrix. Each direction costs another
-derivative calculation and increases training memory use.
+ALF draws Gaussian directions with unit variance per component. With a full
+matrix, using more directions reduces the variation in validation loss from
+redrawing probes. Each direction costs another derivative calculation and
+increases training memory use. The :ref:`sampler's probe settings
+<hessian-probe-settings>` are independent of the training count.
 
-**Loss weights.** ALF excludes padded atoms, computes the mean absolute error (``HVPMAE``) and
-root mean squared error (``HVPRMSE``) for each direction, then averages each metric over directions.
-A direction with zero error contributes zero gradient.
+**Loss weights.** For each direction, ALF computes the mean absolute error
+(``HVPMAE``) and root mean squared error (``HVPRMSE``) over the product
+components of real atoms. It averages each metric over directions. Both
+metrics use eV/Å². A direction with zero error contributes zero gradient.
 
 - ``hvp_mae_loss_weight`` weights ``HVPMAE`` (default 0.1).
 - ``hvp_rmse_loss_weight`` weights ``HVPRMSE`` (default 0.1).

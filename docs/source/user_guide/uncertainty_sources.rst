@@ -248,7 +248,9 @@ loader has its own ``force_score`` setting.
        See :ref:`ntk-curvature-scores`.
    * - ``hvp_probes=k``
      - ``ntk_hvp`` (per atom)
-     - The per-atom Hessian uncertainty from k Hessian-vector products: 3N rows per probe.
+     - Per-atom uncertainty from k Hessian-vector products, at 3N rows per probe.
+       The generic packed evaluator skips this diagnostic for a single-state,
+       energy-only basis.
 
 Use ``forces=True`` for exact RMS, the maximum, and per-atom force scores
 in eV/Å. A positive ``force_probes`` count alone selects projected RMS.
@@ -321,15 +323,21 @@ ROCm. Run the first two commands on NVIDIA and AMD, and the third on NVIDIA.
 Curvature Scores
 ~~~~~~~~~~~~~~~~
 
-For N atoms, ``ntk_hessian`` averages variance over the (3N)² Hessian
-elements before taking the square root. ``ntk_hvp_rms`` spreads the same
-total variance over the 3N components of H·v for a standard Gaussian
-direction v. Both scores use eV/Å².
+Set ``batched_calculator_options.hessian_probes`` to a positive integer
+to get two estimates of curvature uncertainty from the same projections.
+Both scores use eV/Å². For a frame with N atoms,
 
-The second score equals √(3N) times the first. They rank frames the same
-way at fixed atom count. Across sizes, ``ntk_hvp_rms`` can help when most
-distant pairs have negligible interactions. Calibrate the cutoff for the
-score you use. See :ref:`water-curvature-score` for a sampler configuration.
+* ``ntk_hessian`` takes the square root of the mean variance over the
+  (3N)² Hessian elements.
+* ``ntk_hvp_rms`` takes the square root of the mean variance over the 3N
+  components of H·v for a standard Gaussian direction v.
+
+``ntk_hvp_rms`` equals √(3N) times ``ntk_hessian``. The scores rank frames
+the same way at fixed atom count, but their cutoffs differ. Across sizes,
+``ntk_hvp_rms`` can help when most distant pairs have negligible interactions.
+Calibrate the cutoff for the score you use. See :ref:`water-curvature-score`
+for a sampler configuration and :ref:`adaptive-ntk-selection` for the
+corresponding variances in eV²/Å⁴.
 
 .. _hessian-probe-settings:
 
@@ -367,9 +375,8 @@ trained model unchanged.
      - 8 projections per adaptive pick for a basis with Hessian rows.
        These can also rank candidates when the scoring count is zero.
 
-The generic evaluator's separate ``hvp_probes`` option computes per-atom
-diagnostics. It does not set the number of directions stored in the
-``hvp_probes`` dataset.
+For per-atom diagnostics, see the ``hvp_probes`` score option above. The
+``hvp_probes`` dataset holds the directions used for QM labeling.
 
 .. _ntk-how-it-works:
 
@@ -431,11 +438,11 @@ frame then lowers the Hessian scores of other frames only as far as its energy
 and force labels constrain the same weights.
 
 For a basis fitted with Hessian rows, a choice also adds m projections uᵀHw.
-Summed over the projections, their outer products average m times the
-information of a full Hessian. A frame's labels add that information once for a
-full Hessian, and k times on average for k products along `Projected Hessian
-Learning <https://arxiv.org/abs/2603.04523>`__ probes. The projections are
-therefore scaled by ``hessian_scale``·√(m / k), with k = 1 for a full Hessian.
+Before scaling, the sum of their row outer products estimates m times the
+information of a full Hessian. ALF divides each row by
+``hessian_scale``·√(m / k) to match the expected contribution of the new labels.
+Use k = 1 for a full matrix. For `Projected Hessian Learning
+<https://arxiv.org/abs/2603.04523>`__, k is the number of stored products.
 
 **Compared with an ensemble.** One model gives this estimate, where an ensemble
 trains several. The estimate covers only the weights the posterior includes, such

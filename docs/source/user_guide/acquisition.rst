@@ -404,12 +404,13 @@ observation scale, as the training frames were:
        <qm-hessian-labels>`. For HIPPYNN fine-tuning, set ``fine_tune.ntk.rows``
        to ``["energy", "forces", "hessian"]`` and supply ``hessian_scale`` in eV/Å².
 
-For a basis with Hessian rows, the multi-trajectory sampler checks that the
-QM task will supply the label form recorded in the basis. A full-Hessian
-basis needs full Hessians in ``properties_list``. A basis fitted to projected
-products needs products and probes with the same ``QM_config.hessian_probes.count``.
-If the new QM task supplies only energies and forces, prepare a basis with
-those rows. It can still rank frames by Hessian uncertainty.
+**Matching the labels to the update.** For ``adaptive_ntk``, the sampler
+worker checks the loaded basis against the QM settings before dynamics.
+If the basis includes Hessian rows, ``properties_list`` must request the
+same label form. For projected labels, ``QM_config.hessian_probes.count``
+must also match the number of products per training frame. If QM supplies
+only energies and forces, fit the basis with just those rows. You can still
+rank frames by curvature uncertainty.
 
 For force rows, omit ``fine_tune.ntk.force_scale`` to use 0.1 eV/Å or supply a
 finite positive value in eV/Å. An explicit ``null`` is invalid with force rows.
@@ -452,9 +453,8 @@ observation scales.
        model's parameters; the factor of two doesn't change which frames rank
        highest.
 
-**Ranking by curvature.** A model trained on energies and forces can rank
-frames by curvature uncertainty. A high score indicates uncertainty. It gives
-neither the sign of the curvature nor the location of a saddle point. The two
+**Ranking by curvature.** A high score indicates uncertainty about the
+curvature. It gives neither its sign nor the location of a saddle point. The two
 :ref:`curvature scores <ntk-curvature-scores>` agree in rank at fixed atom
 count and can differ across sizes.
 
@@ -474,7 +474,8 @@ count and can differ across sizes.
 
 Set ``hessian_probes`` in ``batched_calculator_options`` to a positive integer
 to report both signals and rank with the same projections. This works with
-HIPPYNN, MACE and UMA. For an example with a cutoff, see :ref:`water-curvature-score`.
+the ground-state NTK loaders for HIPPYNN, MACE and UMA. For an example
+with a cutoff, see :ref:`water-curvature-score`.
 
 **Updating after a pick.** A HIPPYNN basis fitted with Hessian rows uses
 ``pick_hessian_probes`` projections for each update. Equal scoring and update
