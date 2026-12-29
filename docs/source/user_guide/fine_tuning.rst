@@ -239,10 +239,10 @@ nonsingular cell, periodic in all three directions, and six finite stress compon
 Voigt order (``xx, yy, zz, yz, xz, xy``). HIPPYNN also requires a right-handed cell. Stress does
 not add rows to the NTK basis.
 
-**Hessians.** The ground-state :doc:`HIPPYNN fine-tuner <fine_tuning_hippynn>` can add a loss
-on :ref:`Hessian labels <qm-hessian-labels>` and include those directions in the NTK basis.
-To score Hessian uncertainty using a model trained on energies and forces alone, see
-:ref:`adaptive-ntk-selection`.
+**Hessians.** The ground-state :ref:`HIPPYNN fine-tuner <hippynn-hessian-fine-tuning>` can add
+a loss on :ref:`Hessian labels <qm-hessian-labels>`. You choose separately whether to include
+:ref:`Hessian rows in the NTK basis <hippynn-ntk-rows>`. A model trained on energies and forces
+alone can still :ref:`score curvature uncertainty <water-curvature-score>`.
 
 Model Families
 --------------

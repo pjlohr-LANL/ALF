@@ -13,6 +13,17 @@ Breaking Changes
   molecular Hessians and their products are zero for a single atom. Some
   methods previously returned nonzero curvature. If an older label directory
   contains such frames, relabel them in a separate directory before training.
+- **Check experimental HIPPYNN checkpoints before continuing Hessian training.**
+  A source with a Hessian loss must record its loss weights and use compatible
+  probe directions. If it lacks the weights or used unit-length directions
+  for full matrices, retrain on the labels or start from a checkpoint without
+  a Hessian loss. Existing checkpoints remain usable for inference.
+- **Check Hessian labels when fitting an NTK basis.** With ``hessian_scale``
+  set, ``NTKEstimator`` requires one label form per basis and a consistent
+  probe count for projected labels. Fit separate bases for incompatible
+  labels or omit ``hessian_scale`` to score curvature without fitting Hessian
+  rows. Older Hessian bases without a recorded label form still work for
+  scoring. Refit them before using adaptive selection.
 - **Check GPU4PySCF inputs that carry an ASE charge or spin.** For each of
   ``charge`` and ``mult``, ``gpu4pyscf_excited_state_task`` now reads ALF
   metadata first, then ``atoms.info``, then the QM configuration. Earlier
@@ -281,17 +292,17 @@ Improvements
   ``ams`` extra. The PLAMS adapter passes the charge and multiplicity of
   each structure, checks electronic convergence and also supports periodic
   stress with BAND.
-- **Ground-state Hessians.** Label full Hessians or directional products,
-  train or fine-tune HIPPYNN with them, and optionally include their rows in
-  an NTK basis. Adaptive acquisition can rank frames by curvature uncertainty
-  with or without Hessian labels. Use ``ntk_hessian`` for uncertainty per
-  Hessian element or ``ntk_hvp_rms`` for uncertainty per component of a
-  Hessian-vector product. The optional ``hessian.method`` setting selects
-  native derivatives or finite differences from a force labeler. CPU PySCF
-  and compatible generic ASE calculators can compute products directly.
-  ALF checks probe counts against the checkpoint before labeling and validates
-  derivatives before training. Training with many probes no longer requires
-  increasing Python's recursion limit.
+- **Label ground-state Hessians.** Store full matrices or Hessian-vector
+  products and their directions. Set ``hessian.method`` to choose native
+  derivatives or finite differences of forces. CPU PySCF and compatible
+  ASE calculators can compute products directly.
+- **Train HIPPYNN on curvature.** Training and fine-tuning accept either
+  label form. ALF checks probe counts against the source checkpoint before
+  labeling and validates the derivatives before training.
+- **Rank frames by curvature uncertainty.** Models trained on energies and
+  forces can score uncertainty per Hessian element (``ntk_hessian``) or per
+  product component (``ntk_hvp_rms``). With Hessian labels, HIPPYNN can also
+  include Hessian rows in the NTK basis for adaptive selection.
 - For ground-state HIPPYNN sampling with TorchSim or ALCHEMI, set
   ``ntk_batch_size`` in ``batched_calculator_options`` to score several
   structures together at acquisition checks. The default of 1 preserves

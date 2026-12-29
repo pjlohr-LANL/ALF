@@ -63,7 +63,7 @@ The property key and HDF5 dataset name are often the same, as in
 task could store ``"SCF_energy"`` in ``MoleculesObject.results`` and write it
 to an HDF5 dataset named ``"energy"``.
 
-There are three scopes:
+ALF supports four property scopes.
 
 .. list-table::
    :header-rows: 1
@@ -74,14 +74,17 @@ There are three scopes:
    * - ``system``
      - One value per structure, such as an energy or a dipole.
    * - ``atomic``
-     - One value per atom, such as forces or charges.
+     - One entry per atom, such as a force or charge. Hessian-vector products and their
+       probes each have shape ``[atoms, probes, 3]``.
    * - ``pair_atomic``
      - ``[pairs, atoms, 3]``, such as the nonadiabatic coupling vectors in
        :doc:`excited_states`.
+   * - ``atomic_matrix``
+     - ``[atoms, 3, atoms, 3]`` for a full Cartesian Hessian.
 
 ALF sorts atoms by atomic number before writing a shard, to match the sorted
-``species`` and ``coordinates`` arrays. Atom-level values are reordered to
-match, along the atom axis for both ``atomic`` and ``pair_atomic``.
+``species`` and ``coordinates`` arrays. It applies the same permutation to the atom
+axis of ``atomic`` and ``pair_atomic`` properties and to both atom axes of ``atomic_matrix``.
 
 Units Each Part Of ALF Uses
 ---------------------------
@@ -129,6 +132,11 @@ force scaled by the wrong factor.
 **Stress is trained in eV/Å³**, ASE's unit and sign, by the HIPPYNN trainer and by every fine-tuning
 family. See :ref:`qm-stress-labels`.
 
+**Hessians and Hessian-vector products** use eV/Å² for HIPPYNN. In ``properties_list``,
+give ``hessian`` or ``hvp`` the same multiplier as the ground-state forces. ALF takes
+displacements in Å. The probe directions (``hvp_probes``) are dimensionless and require
+a multiplier of ``1.0``. See :ref:`qm-hessian-labels`.
+
 **Fine-tuning keeps the pretrained model's units.** MACE and UMA use eV and eV/Å, and so do HIPPYNN models
 trained for ALF's samplers. Shards must hold the same units as the pretrained model, whatever the QM
 engine; see :doc:`fine_tuning`.
@@ -158,6 +166,11 @@ dataset they train on in anything but eV/Å³ (the same spellings followed by ``
 before a round trains any member, and to the shards of an external ``h5_test_dir``, checked at
 startup. Existing shards can still be read in place. Check the engine's raw units and
 ``properties_list``, since the declaration does not change the conversion.
+
+For :ref:`hippynn-hessian-training`, use ``"eV/Å²"`` for the matrix or product dataset.
+Use ``"1"``, ``"dimensionless"`` or ``"unitless"`` for the probe dataset. For example, if
+the projected datasets are named ``hvp`` and ``hvp_probes``, add
+``"hvp": "eV/Å²"`` and ``"hvp_probes": "1"`` to ``label_units``.
 
 What ALF Does Not Check
 -----------------------

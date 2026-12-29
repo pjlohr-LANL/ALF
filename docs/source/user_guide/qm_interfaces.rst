@@ -1218,9 +1218,11 @@ quadrupole, and the dipole of a charged molecule, also need the same origin.
 Hessian Labels
 --------------
 
-Use Hessian labels to train a model on second derivatives of the energy. Training on these labels also lets
-:ref:`adaptive-ntk-selection` account for the curvature each selected frame would add to the training set.
-Choose one of two stored forms in ``properties_list``.
+Use Hessian labels to train a model on second derivatives of the energy. You can also fit an NTK basis
+with Hessian rows so :ref:`adaptive-ntk-selection` accounts for the curvature each selected frame adds.
+Ranking frames by curvature uncertainty alone requires no Hessian labels. See :ref:`hessian-workflows`.
+
+To store Hessian labels, choose one of two forms in ``properties_list``.
 
 .. list-table::
    :header-rows: 1
@@ -1252,7 +1254,7 @@ For each native Hessian, the largest difference between opposite entries must be
 after this check. For finite differences, columns can have different truncation errors,
 so ALF symmetrizes the completed matrix before checking the stored label.
 
-When a run uses Hessians, every frame needs a Hessian label. To add Hessians to existing energy and force labels,
+For Hessian training, every frame needs a Hessian label. To add Hessians to existing energy and force labels,
 relabel those frames in a separate label directory. HIPPYNN training pads each full Hessian to the largest frame, so
 it holds frames × (3N\ :sub:`max`)² numbers in memory. Use the projected form for datasets with many frames or a few
 large ones.
@@ -1260,9 +1262,26 @@ large ones.
 Choosing A Derivative
 ~~~~~~~~~~~~~~~~~~~~~
 
-Keep your ground-state force labeler as ``QM_task``. In the file named by ``QM_config_path``, add
-``hessian`` to choose how ALF obtains the labels. For example, these settings for ``pyscf_task``
-request eight products and allow a displacement of 0.005 Å if finite differences are needed.
+Keep your ground-state force labeler as ``QM_task``. The following three fragments show how to
+request eight Hessian-vector products from molecular PySCF and train HIPPYNN on them.
+
+**Master configuration.** Set ``QM_task`` and ``properties_list``. The first string in each
+property entry names the dataset that HIPPYNN will read.
+
+.. code-block:: json
+
+   {
+     "QM_task": "alframework.qm_interfaces.pyscf.pyscf_task",
+     "properties_list": {
+       "E0": ["energy", "system", 1.0],
+       "F0": ["forces", "atomic", 1.0],
+       "hvp": ["hvp", "atomic", 1.0],
+       "hvp_probes": ["hvp_probes", "atomic", 1.0]
+     }
+   }
+
+**QM configuration** (``QM_config_path``). Set ``hessian.method`` to ``"auto"`` to prefer direct
+products. Here ALF can use a step of 0.005 Å if the labeler needs finite differences.
 
 .. code-block:: json
 
@@ -1274,18 +1293,26 @@ request eight products and allow a displacement of 0.005 Å if finite difference
      "hessian_probes": {"count": 8, "seed": 0}
    }
 
-Use these entries in ``properties_list`` in the master configuration. In the ML configuration,
-set ``energy_key``, ``force_key``, ``hvp_key`` and ``hvp_probe_key`` to ``energy``, ``forces``, ``hvp``
-and ``hvp_probes``, respectively.
+**HIPPYNN training configuration** (``ML_config_path``). Match the keys to the dataset names
+in the master configuration.
 
 .. code-block:: json
 
    {
-     "E0": ["energy", "system", 1.0],
-     "F0": ["forces", "atomic", 1.0],
-     "hvp": ["hvp", "atomic", 1.0],
-     "hvp_probes": ["hvp_probes", "atomic", 1.0]
+     "energy_key": "energy",
+     "force_key": "forces",
+     "hvp_key": "hvp",
+     "hvp_probe_key": "hvp_probes"
    }
+
+**Full matrix.** To switch this example to full Hessians, change all three files.
+
+- In ``properties_list``, replace ``hvp`` and ``hvp_probes`` with ``"hessian": ["hessian", "atomic_matrix", 1.0]``.
+- In the QM configuration, remove ``hessian_probes``.
+- In the ML configuration, replace ``hvp_key`` and ``hvp_probe_key`` with ``"hessian_key": "hessian"``.
+  See :ref:`hippynn-hessian-training` for the loss settings.
+
+The ``hessian.method`` setting controls how the labeler computes either form.
 
 .. list-table::
    :header-rows: 1
@@ -1339,6 +1366,8 @@ Native Derivatives
 Without a ``hessian`` block, PySCF and compatible teachers use the full matrix for either stored form.
 Generic ASE requires an explicit block for Hessian labels.
 
+.. _qm-hessian-finite-differences:
+
 Finite Differences
 ~~~~~~~~~~~~~~~~~~
 
@@ -1354,17 +1383,23 @@ The **full form** costs two per Cartesian coordinate, for a total of 6N + 1. The
 in Å. Central differences are exact for a quadratic energy and otherwise err by about ε². The SCF convergence
 tolerance limits how small ε can usefully be.
 
-An inner labeler that takes ``molecule_objects`` gets the center and all of its displacements in one call.
-The outer task handles one frame at a time. Omit ``batching.mode`` or use ``sequential``. Each displacement
-gets its own ID and the center keeps the frame ID. A custom labeler can return results in any order. Return
+**Batching.** The wrapper handles one frame at a time. Omit ``batching.mode`` or set it to
+``"sequential"``, even when the inner labeler accepts batches. A labeler that takes
+``molecule_objects`` gets the center and all its displacements in one call. Omit
+``data_by_reference`` from the master configuration. Both ``sampler_frames`` and ``labels``
+require native QM batching, which the wrapper cannot use.
+
+Each displacement gets its own ID and the center keeps the frame ID.
+A custom labeler can return results in any order. Return
 each ID once with its original geometry and atom order. ALF checks these before computing differences.
 A failed displaced calculation fails the frame. Check ``qm_failed_stage`` for the displacement
 and ``qm_error`` for the reason the force labeler reported.
 
-ALF records the effective method, stored form and any probe count and seed. Finite differences also record
-the displacement step, inner task and its label source. On restart ALF checks the inner teacher's checkpoint
-and model head even when the calculation used finite differences. Use a separate label directory to change
-these settings.
+**Restarts.** ALF records the effective method, stored form and any probe count and seed.
+Finite differences also record the displacement step, inner task and its label source.
+Use a separate label directory to change these settings. For a :ref:`teacher <qm-teacher-labeling>`,
+ALF also checks the checkpoint and model head on restart unless ``teacher.allow_mixed_labels``
+is ``true``.
 
 .. _qm-interfaces-layout:
 

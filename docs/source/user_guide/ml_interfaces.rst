@@ -477,9 +477,9 @@ Important HIPPYNN configuration fields include:
        frame is periodic, since the model would fit its labels to an isolated cluster of the same atoms. ALF's shards
        mark a periodic frame by its ``cell``; a ``pbc`` dataset, where a shard has one, decides instead.
    * - ``stress_key``
-     - Optional. The HDF5 dataset holding the stress (see :ref:`qm-stress-labels`), which turns on stress
-       training; the default, ``null``, trains on energies and forces only. It needs ``cell_key``, every
-       training frame must be a fully periodic cell with a stress, and ALF checks at startup that
+     - The HDF5 dataset holding stress in eV/Å³ (see :ref:`qm-stress-labels`). The default,
+       ``null``, disables the stress loss. To train on stress, set ``cell_key`` and supply stress
+       for every frame in a fully periodic cell. ALF checks at startup that
        ``properties_list`` stores the stress under this name. The model predicts the stress as the strain
        derivative of its energy divided by the cell volume. Forces are the negative energy gradient
        with respect to atomic positions. Every cell must be
@@ -553,26 +553,55 @@ Important HIPPYNN configuration fields include:
      - Optional. ``true`` records each member's training rows, so that an NTK basis
        can be prepared after training; see :ref:`prepared-ground-state-hippynn-force-ntk`.
    * - ``hvp_key`` and ``hvp_probe_key``, or ``hessian_key``
-     - Optional. Train on :ref:`Hessian labels <qm-hessian-labels>` as well: products along the stored
-       probes, or along ``hessian_random_probes`` random directions per frame (default 1) for a full Hessian.
-       Both are Gaussian vectors with unit variance per component, so the loss weights mean the same for either form
-       and any number of atoms. A full Hessian gets new directions at each evaluation, which adds noise to the
-       validation loss that selects the checkpoint. More directions reduce that noise. For either label form,
-       each direction adds a derivative calculation and increases memory use during training.
-       ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` (default 0.1 each) weight the products' errors.
-       ALF excludes padded atoms, computes the MAE and RMSE separately for each direction, then takes
-       the mean of each metric over all directions. A direction with
-       zero error contributes zero gradient. Both weights must be nonnegative and at least one
-       must be positive. A zero weight excludes the term from training while keeping the metric
-       in the validation report. Set ``force_key``
-       and use the HIPPYNN revision installed by ALF's ``full`` extra. For projected labels, ``hvp_key`` must name the
-       ``hvp`` dataset in ``properties_list`` and ``hvp_probe_key`` must name ``hvp_probes``.
-       The products have units of eV/Å² and the probes are dimensionless. Use the same probe
-       count across training shards and any external test set. ALF appends ``_0``, ``_1`` and so on
-       to the two dataset names when it splits the directions into training columns. Reserve
-       these names for the products and probes. ALF checks the stored shapes and numeric types at
-       startup and validates the values in training precision when reading the data. Use real,
-       finite labels and a nonzero direction for every probe.
+     - Optional ground-state targets. See :ref:`hippynn-hessian-training`.
+
+.. _hippynn-hessian-training:
+
+Training HIPPYNN On Hessians
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To train on energy curvature, set ``force_key`` and choose one form of :ref:`Hessian labels
+<qm-hessian-labels>`. HIPPYNN predicts each Hessian-vector product (HVP) as the negative directional
+derivative of the forces. Use the HIPPYNN revision installed by ALF's ``full`` extra. For a worked example, see
+:ref:`hessian-workflows`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 36 44
+
+   * - Stored form
+     - ML settings
+     - Directions used for training
+   * - Projected
+     - Set ``hvp_key`` to the dataset for ``hvp`` and ``hvp_probe_key`` to the dataset for ``hvp_probes``.
+     - Reuse every stored direction. Keep the same probe count across all shards, including any external test set.
+   * - Full
+     - Set ``hessian_key`` to the dataset for ``hessian``.
+     - Draw ``hessian_random_probes`` new directions per frame at each evaluation (default 1).
+
+Both forms use Gaussian directions with unit variance per component. More directions reduce the
+variation in validation loss from redrawing probes for a full matrix. Each direction costs another
+derivative calculation and increases training memory use.
+
+**Loss weights.** ALF excludes padded atoms, computes the mean absolute error (``HVPMAE``) and
+root mean squared error (``HVPRMSE``) for each direction, then averages each metric over directions.
+A direction with zero error contributes zero gradient.
+
+- ``hvp_mae_loss_weight`` weights ``HVPMAE`` (default 0.1).
+- ``hvp_rmse_loss_weight`` weights ``HVPRMSE`` (default 0.1).
+
+Both weights must be nonnegative and at least one must be positive. A zero weight excludes a term
+from the loss while keeping its metric in the validation report. The weighted errors contribute to
+``Loss-Error``, which selects the checkpoint.
+See :ref:`hippynn-hessian-fine-tuning` for how a checkpoint carries these weights into fine-tuning.
+
+**Data checks.** Use the HDF5 dataset names from ``properties_list``. Matrices and products are in eV/Å².
+Probes are dimensionless and each direction must be nonzero. ALF checks shapes and numeric types at
+startup and checks for finite values in training precision when reading the data. For projected labels,
+reserve the names ALF creates by appending ``_0``, ``_1`` and so on to each product and probe dataset name.
+
+Loading HIPPYNN Models For Sampling
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``HIPNN_ASE_load_ensemble(model_dir, device="cuda:0")`` loads each
 ``model-*`` subdirectory under the current model directory and returns a list

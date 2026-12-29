@@ -32,6 +32,9 @@ Models trained on so few labels can differ widely in how much they disagree, so 
 ``Fscut`` below that range and every trajectory selects a frame. That keeps the demonstration reliable, but it
 isn't a cutoff to use for real models. See :doc:`../user_guide/acquisition` for choosing cutoffs.
 
+To use a single model's curvature uncertainty or train on Hessian labels,
+follow :ref:`hessian-workflows` in a fresh copy of this example.
+
 Run It On GPUs
 --------------
 

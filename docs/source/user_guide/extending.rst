@@ -142,10 +142,14 @@ both or neither. Inspect the configuration without starting the solver. Raise an
 settings. Return an empty set only for a valid configuration without native derivatives.
 
 With an explicit ``hessian`` block, preflight passes the selected native method to the task in
-``QM_config["hessian"]["method"]`` or wraps the force task for displacements. The wrapper passes
-only force-task settings and removes the derivative entries from ``properties_list``. It accepts
-one structure or a batch and can forward ``QM_scratch_dir``, ``sampler_config``, ``gpus_per_node``
-and ``master_directory``. Use ``alframework.qm_interfaces.hessian_labels`` for reproducible probes,
+``QM_config["hessian"]["method"]`` or wraps the force task for displacements. The
+:ref:`finite-difference wrapper <qm-hessian-finite-differences>` takes one structure at a time.
+It calls a force task that accepts ``molecule_objects`` once with the center and all displacements,
+or a task that accepts ``molecule_object`` once per geometry. It removes the derivative settings
+and properties and can forward ``QM_scratch_dir``, ``sampler_config``, ``gpus_per_node``
+and ``master_directory``.
+
+Use ``alframework.qm_interfaces.hessian_labels`` for reproducible probes,
 projection and storage. For direct calls outside the coordinator, use its ``resolve_task`` with the
 task path, a copy of the QM configuration and the properties. Load the returned path and pass that
 updated configuration to ``check_labeler_task``.

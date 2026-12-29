@@ -126,6 +126,10 @@ descriptor and nearest-reference scoring with ASE's neighbor search.
 Neural Tangent Kernel
 ---------------------
 
+To choose frames by curvature uncertainty, you can start with a model trained
+on energies and forces. See :ref:`hessian-workflows` for a worked example and
+:ref:`hessian-probe-settings` for the settings at each stage.
+
 These loaders give a ready NTK for a model trained or fine-tuned by ALF. Use one as
 the sampler's ``batched_calculator``:
 
@@ -185,12 +189,18 @@ fit one estimator, and return a list containing its calculator:
 For a MACE copy fine-tuned by ALF, ``fine_tune.ntk`` fits the basis for you; see
 :doc:`fine_tuning_mace`. For another MACE model, use
 ``NTKEstimator(MACENTKAdapter.from_checkpoint(path, device=device), training_atoms, ...)``
-from ``alframework.ml_interfaces.ntk``. Each training geometry adds the rows its loss supervised, each
-divided by its scale. The scales are an energy scale in eV and an optional force scale in eV/Å. An
-optional ``hessian_scale`` in eV/Å² applies to geometries trained on Hessians:
-``atoms.info["hessian_probes"]`` (``[k, N, 3]``) holds the fixed probes of `Projected Hessian Learning
-<https://arxiv.org/abs/2603.04523>`__, and ``atoms.info["hessian"]`` marks a stored full Hessian. Use the
-model's validation RMSE of each quantity as its scale.
+from ``alframework.ml_interfaces.ntk``. The estimator always fits energy rows.
+Supply ``force_scale`` in eV/Å to include force rows. To include Hessian rows,
+supply ``hessian_scale`` in eV/Å² and identify the labels on the training geometries.
+Use the model's validation RMSE for each scale, with total energy in eV.
+
+For a full Hessian, set ``atoms.info["hessian"] = True``. For projected labels,
+put the stored directions in ``atoms.info["hessian_probes"]`` in ``[k, N, 3]``
+order. Swap the first two axes of the per-frame ``[N, k, 3]`` array from an ALF
+shard. One basis accepts one Hessian label form and, for projections, one
+probe count. Prepare separate bases for incompatible labels. An older basis
+with Hessian rows but no recorded label form can still score frames. Refit
+it before using :ref:`adaptive-ntk-selection`.
 
 Fit a new estimator after retraining the model. Pass the ``device`` argument supplied by ALF to the loader.
 The estimator defaults to float64 on CPU and float32 on GPU. Use ``dtype=torch.float64`` to request
@@ -231,10 +241,11 @@ loader has its own ``force_score`` setting.
    * - ``force_probes=k`` with k > 0
      - ``ntk_force_rms``
      - The RMS force-component uncertainty from k random projections wᵀF, using E‖δF‖² = E[(wᵀδF)²]: k rows.
-   * - ``hessian_probes=k``
+   * - ``hessian_probes=k`` with k > 0
      - ``ntk_hessian``, ``ntk_hvp_rms``
      - RMS uncertainty per Hessian element and per component of the Hessian-vector product H·v, both in
        eV/Å². Both estimates share k rows from k projections uᵀHv, without forming the full Hessian.
+       See :ref:`ntk-curvature-scores`.
    * - ``hvp_probes=k``
      - ``ntk_hvp`` (per atom)
      - The per-atom Hessian uncertainty from k Hessian-vector products: 3N rows per probe.
@@ -259,14 +270,6 @@ To take force scores from a separate force-fitted estimator, pass it as
 It supplies exact scores by default and honors the same force options.
 The energy uncertainty, energy row and any ``hessian_probes`` scores come from
 the energy basis.
-
-**Choosing a curvature score.** For N atoms, ``ntk_hessian`` averages variance
-over (3N)² elements of the Hessian before taking the square root.
-``ntk_hvp_rms`` uses the same total variance spread over the 3N components of
-H·v for a standard Gaussian direction v. It equals √(3N) times ``ntk_hessian``.
-This can help compare systems of different sizes when most distant pairs
-have negligible interactions. Calibrate the cutoff for the score you use.
-The separate ``hvp_probes`` option gives per-atom diagnostics at higher cost.
 
 A model with several states adds the state name to each score (``ntk_energy_E1``, ``ntk_hessian_E1``).
 It reports adjacent gaps by default. To score specific pairs, give ``gap_pairs`` to ``predict`` or in
@@ -313,6 +316,61 @@ ROCm. Run the first two commands on NVIDIA and AMD, and the third on NVIDIA.
    python examples/atom_resolved_uncertainty/ntk_replay.py --device cuda:0 --engine torchsim
    python examples/atom_resolved_uncertainty/ntk_replay.py --device cuda:0 --engine alchemi
 
+.. _ntk-curvature-scores:
+
+Curvature Scores
+~~~~~~~~~~~~~~~~
+
+For N atoms, ``ntk_hessian`` averages variance over the (3N)² Hessian
+elements before taking the square root. ``ntk_hvp_rms`` spreads the same
+total variance over the 3N components of H·v for a standard Gaussian
+direction v. Both scores use eV/Å².
+
+The second score equals √(3N) times the first. They rank frames the same
+way at fixed atom count. Across sizes, ``ntk_hvp_rms`` can help when most
+distant pairs have negligible interactions. Calibrate the cutoff for the
+score you use. See :ref:`water-curvature-score` for a sampler configuration.
+
+.. _hessian-probe-settings:
+
+Hessian Probe Settings
+~~~~~~~~~~~~~~~~~~~~~~
+
+A probe is a direction in the atoms' Cartesian coordinates. Each stage
+has its own count. Changing a sampler count leaves the stored labels and
+trained model unchanged.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 21 33 46
+
+   * - Stage
+     - Setting
+     - Default and purpose
+   * - QM labeling
+     - ``hessian_probes.count`` in the QM file
+     - Required for projected labels. Store that many products and directions
+       per frame. Omit the block for a full Hessian.
+   * - HIPPYNN training
+     - ``hessian_random_probes`` in the ML file or inside ``fine_tune``
+     - 1 new direction per frame and evaluation for a full Hessian. With
+       projected labels, training uses all the stored directions.
+   * - Fitting a basis
+     - ``hessian_fit_probes`` in the Python ``NTKEstimator`` constructor
+     - 4 random directions per full matrix when fitting Hessian rows.
+       Projected labels use the stored directions.
+   * - Scoring a frame
+     - ``hessian_probes`` in ``batched_calculator_options``
+     - 0. Set a positive integer to report both curvature scores.
+   * - Updating after a pick
+     - ``pick_hessian_probes`` in ``batched_calculator_options``
+     - 8 projections per adaptive pick for a basis with Hessian rows.
+       These can also rank candidates when the scoring count is zero.
+
+The generic evaluator's separate ``hvp_probes`` option computes per-atom
+diagnostics. It does not set the number of directions stored in the
+``hvp_probes`` dataset.
+
 .. _ntk-how-it-works:
 
 How The NTK Works
@@ -326,9 +384,9 @@ projection uᵀHw, a Hessian-vector product, and an energy gap. The inner produc
 of two structures' energy rows is the `neural tangent kernel
 <https://arxiv.org/abs/1806.07572>`__ (Jacot, Gabriel and Hongler).
 
-**Posterior.** Each training geometry adds the rows its loss supervised, each
-divided by its scale s: its energy row, its 3N force rows when the model trained
-on forces, and Hessian rows when it trained on Hessians. Together they form the
+**Posterior.** Each training geometry contributes the rows selected for the
+basis. A model trained on energies, forces and Hessians can use an energy-only
+basis, for example. Each included row r has an observation scale s. The rows form the
 information matrix A = Σ r rᵀ / s². The posterior variance of a quantity with row
 q is λ qᵀ(A + λI)⁻¹q. The ridge λ is ``ridge_factor`` times the mean diagonal of
 A, so it follows the size of the training rows. With a small ridge, the variance
@@ -336,10 +394,10 @@ is close to the squared distance of q from the span of the training rows: a
 quantity is uncertain when its row points in weight directions that the training
 data leave unconstrained.
 
-The scales act as observation noise. A quantity the model fits closely
-constrains the weights more, which is why each scale is the validation RMSE of
-its quantity. One training frame's 3N force rows usually constrain many more
-directions than its single energy row.
+The scales act as observation noise. A smaller scale gives a row more
+weight. Use validation RMSE as a starting point for each scale. When the
+basis includes forces, a frame's 3N force rows usually constrain many
+more directions than its single energy row.
 
 **Sketch.** A model has far more weights than there are rows. Each row is
 projected onto ``sketch_dim`` random directions in weight space before it enters
@@ -365,9 +423,9 @@ uncertain directions. The ``adaptive_ntk`` selector works this way, as does
 <https://arxiv.org/abs/2203.09410>`__ compare batch selection methods built on
 these gradient kernels.
 
-**Scores and choices.** A score names the quantity to be certain about. A choice
-adds the rows its labels supply, as a refit with its frame would. The two can
-differ: with ``hessian_probes``, a selector can rank frames by Hessian
+**Scores and choices.** A score measures uncertainty in a quantity. A choice
+adds the rows a refit with that frame would include. With
+``hessian_probes``, a selector can rank frames by Hessian
 uncertainty while each choice adds only its energy and force rows. A chosen
 frame then lowers the Hessian scores of other frames only as far as its energy
 and force labels constrain the same weights.
