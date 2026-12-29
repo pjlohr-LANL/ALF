@@ -13,8 +13,16 @@ from alframework.tools.probes import gaussian_probes
 
 #: Per-element and per-product-component RMS spreads in eV/Å².
 ENSEMBLE_CURVATURE_SIGNALS = ("ensemble_hessian", "ensemble_hvp_rms")
+#: Probe family for ensemble scoring when the sampler requests a positive count.
+DEFAULT_HESSIAN_PROBE_METHOD = "orthogonal"
 #: Bound the number of running means held on the scoring device for each Cartesian component.
 _PROBE_BLOCK = 16
+
+
+def _validate_probe_method(method):
+    if method not in ("orthogonal", "gaussian"):
+        raise ValueError("batched_calculator_options.hessian_probe_method must be 'orthogonal' or 'gaussian', "
+                         f"received {method!r}.")
 
 
 def curvature_settings(options):
@@ -22,39 +30,51 @@ def curvature_settings(options):
     prefix = "batched_calculator_options."
     count = integer(options.get("hessian_probes", 0), prefix + "hessian_probes", minimum=0)
     seed = integer(options.get("hessian_probe_seed", 0), prefix + "hessian_probe_seed", minimum=0, maximum=2**63 - 1)
-    if seed and not count:
-        raise ValueError(f"{prefix}hessian_probes is 0. Set a positive count to use "
-                         f"{prefix}hessian_probe_seed={seed!r} or omit the seed.")
+    method = options.get("hessian_probe_method", DEFAULT_HESSIAN_PROBE_METHOD)
+    _validate_probe_method(method)
+    if not count and (seed or method != DEFAULT_HESSIAN_PROBE_METHOD):
+        override = f"hessian_probe_seed={seed!r}" if seed else f"hessian_probe_method={method!r}"
+        raise ValueError(f"{prefix}hessian_probes is 0. Set a positive count to use {prefix}{override} "
+                         "or omit the probe overrides.")
     if count and options.get("compile_networks"):
         raise ValueError(f"{prefix}compile_networks=True is incompatible with {prefix}hessian_probes={count}. "
                          "Disable compilation or set the probe count to 0.")
-    return count, seed
+    return count, seed, method
 
 
-def _probe_blocks(counts, probes, seed, positions):
-    """Generate orthogonal directions once per atom count, independent of the packing order and the MD random stream.
+def _probe_blocks(counts, probes, seed, positions, method=DEFAULT_HESSIAN_PROBE_METHOD):
+    """Share directions by atom count, independent of the packing order and the MD random stream.
 
-    Directions have norm √(3N), so E[v vᵀ] = I as for Gaussian probes. Being orthogonal, they estimate the
-    spread with less noise. A thin QR of Gaussian draws gives a partial set. For a complete basis, stream scaled
-    Cartesian axes instead. Smaller frames in a mixed batch have zero directions after their last axis.
+    A thin QR of Gaussian draws gives mutually orthogonal directions. Scaling them to length √(3N) gives
+    E[v vᵀ] = I as for independent Gaussian probes. For a complete orthogonal basis, stream scaled Cartesian
+    axes instead. Smaller frames in a mixed batch have zero directions after their last axis.
     """
     import torch
 
+    def draw(k, n, start, dtype):
+        # Mix all seed bits and separate blocks without reusing a neighboring seed's directions.
+        stream = np.random.SeedSequence([seed, n, start]).generate_state(1)[0]
+        return gaussian_probes(k, n, seed=stream, device="cpu", dtype=dtype)
+
+    _validate_probe_method(method)
     sizes = set(counts)
+    orthogonal = method == "orthogonal"
     frames = {}
-    for n in sizes:
-        if probes < 3 * n:
-            # PyTorch's CPU generator reads only the seed's low 32 bits, so mix all of them first.
-            stream = np.random.SeedSequence([seed, n]).generate_state(1)[0]
-            sample = gaussian_probes(probes, n, seed=stream, device="cpu", dtype=torch.float64)
-            basis, _ = torch.linalg.qr(sample.flatten(1).T, mode="reduced")
-            frames[n] = basis.T.reshape(probes, n, 3) * math.sqrt(3 * n)
-    limit = min(probes, 3 * max(sizes))
+    limit = probes
+    if orthogonal:
+        limit = min(probes, 3 * max(sizes))
+        for n in sizes:
+            if probes < 3 * n:
+                sample = draw(probes, n, 0, torch.float64)
+                basis, _ = torch.linalg.qr(sample.flatten(1).T, mode="reduced")
+                frames[n] = basis.T.reshape(probes, n, 3) * math.sqrt(3 * n)
     for start in range(0, limit, _PROBE_BLOCK):
         width = min(_PROBE_BLOCK, limit - start)
         directions = {}
         for n in sizes:
-            if n in frames:
+            if not orthogonal:
+                block = draw(width, n, start, positions.dtype)
+            elif n in frames:
                 block = frames[n][start:start + width].to(positions.dtype)
             else:
                 block = torch.zeros((width, n, 3), dtype=positions.dtype, device="cpu")
@@ -74,19 +94,20 @@ def _products(gradient, positions, directions):
             yield torch.autograd.grad(gradient, positions, direction, retain_graph=index + 1 < len(directions))[0]
 
 
-def ensemble_curvature(energies, positions, counts, probes, seed):
+def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT_HESSIAN_PROBE_METHOD):
     """Return both curvature signals for each packed frame.
 
     For each block, ``energies()`` yields independent graphs of the member energies in eV as functions
-    of the same packed ``positions`` in Å. A probe has unit covariance, so the expected squared norm of
-    the product disagreement equals the squared Frobenius norm of the Hessian disagreement.
+    of the same packed ``positions`` in Å. The mean of v vᵀ is the identity in expectation for random
+    probes and exactly over the complete scaled Cartesian basis. The corresponding mean of ‖A v‖² is
+    therefore the squared Frobenius norm of the Hessian disagreement A.
     """
     import torch
 
     counts = tuple(map(int, counts))
     squared = torch.zeros_like(positions)
     finite = torch.ones((), dtype=torch.bool, device=positions.device)
-    for directions in _probe_blocks(counts, probes, seed, positions):
+    for directions in _probe_blocks(counts, probes, seed, positions, method):
         means = torch.zeros_like(directions)
         members = 0
         for members, energy in enumerate(energies(), 1):
@@ -108,6 +129,7 @@ def ensemble_curvature(energies, positions, counts, probes, seed):
         if not math.isfinite(total):
             raise FloatingPointError("Nonfinite ensemble curvature. Check the model derivatives and geometry.")
         d = 3 * n
-        rms = math.sqrt(total / (members * min(probes, d) * d))
+        k = min(probes, d) if method == "orthogonal" else probes
+        rms = math.sqrt(total / (members * k * d))
         rows.append({"uncertainty": dict(zip(ENSEMBLE_CURVATURE_SIGNALS, (rms / math.sqrt(d), rms)))})
     return rows

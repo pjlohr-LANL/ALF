@@ -7,6 +7,36 @@ import pytest
 from alframework.ml_interfaces import ensemble_curvature as curvature
 
 
+def test_ensemble_curvature_defaults_to_zero_probes_and_orthogonal_directions():
+    assert curvature.curvature_settings({}) == (0, 0, "orthogonal")
+    assert curvature.curvature_settings({"hessian_probes": 4}) == (4, 0, "orthogonal")
+
+
+def test_ensemble_curvature_refuses_unknown_directions_before_evaluating_members():
+    torch = pytest.importorskip("torch")
+    x = torch.zeros((1, 3), requires_grad=True)
+    with pytest.raises(ValueError, match="hessian_probe_method.*unknown"):
+        curvature.ensemble_curvature(lambda: pytest.fail("unexpected model call"), x, [1], 2, 0, method="unknown")
+
+
+@pytest.mark.science
+def test_gaussian_ensemble_curvature_counts_every_probe_even_beyond_the_cartesian_dimension():
+    torch = pytest.importorskip("torch")
+    x = torch.zeros((2, 3), dtype=torch.float64, requires_grad=True)
+
+    def energies():
+        # Opposite Hessians with one diagonal entry of 2 and two off-diagonal entries of 3.
+        for sign in (1, -1):
+            yield sign * (x[0, 0].square() + 3 * x[0, 1] * x[1, 2])
+
+    directions = torch.cat(list(curvature._probe_blocks([2], 19, 7, x, method="gaussian")))
+    assert directions.shape == (19, 2, 3)
+    expected = 4 * directions[:, 0, 0].square() + 9 * (directions[:, 0, 1].square() + directions[:, 1, 2].square())
+    row, = curvature.ensemble_curvature(energies, x, [2], 19, 7, method="gaussian")
+    assert row["uncertainty"]["ensemble_hvp_rms"] == pytest.approx(math.sqrt(expected.mean().item() / 6))
+    assert row["uncertainty"]["ensemble_hessian"] == pytest.approx(math.sqrt(expected.mean().item()) / 6)
+
+
 @pytest.mark.science
 def test_ensemble_curvature_uses_shared_isotropic_directions_without_changing_the_rng():
     torch = pytest.importorskip("torch")
@@ -60,17 +90,19 @@ def test_partial_ensemble_probes_are_orthogonal_across_blocks():
     torch.testing.assert_close(directions @ directions.T, 24 * torch.eye(20, dtype=x.dtype))
 
 
-def test_ensemble_probes_depend_on_the_whole_seed():
+@pytest.mark.parametrize("method", ["orthogonal", "gaussian"])
+def test_ensemble_probes_depend_on_the_whole_seed(method):
     torch = pytest.importorskip("torch")
     x = torch.zeros((12, 3))
 
     def directions(seed):
-        return torch.cat(list(curvature._probe_blocks([12], 32, seed, x)))
+        return torch.cat(list(curvature._probe_blocks([12], 32, seed, x, method=method)))
 
     original = directions(0)
     torch.testing.assert_close(directions(0), original)
     assert not torch.allclose(directions(1), original)
     assert not torch.allclose(directions(2**32), original)
+    assert not torch.allclose(directions(16)[:16], original[16:])
 
 
 @pytest.mark.parametrize("power", [1, 2])

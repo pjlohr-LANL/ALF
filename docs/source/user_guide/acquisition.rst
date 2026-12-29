@@ -64,6 +64,13 @@ and :doc:`uncertainty_sources`.
 ``Escut`` is in eV and applies to the spread of the members' total energies, which
 grows with the size of the structure. ``Fscut`` is in eV/Å.
 
+In the frame metadata, ``Ecrit``, ``Fcrit`` and ``Fmcrit`` record whether
+the energy, mean-force and maximum-force spreads exceed their respective
+cutoffs. Each flag is false if its signal or cutoff is missing. For example,
+with ``Fscut`` alone, ``Fmcrit`` still reports a spread above three times
+``Fscut``. Use ``acquisition_trigger_flags`` to see which of the configured
+eligibility terms crossed their cutoffs.
+
 To choose different terms, list them in ``eligibility``. Each listed term then
 needs a positive cutoff:
 

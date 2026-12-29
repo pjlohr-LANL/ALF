@@ -20,10 +20,10 @@ The QM configuration still determines which labels a selected frame receives.
 
 For the multi-trajectory sampler (``mlmd_trajectories_task``), use the
 batched ground-state HIPPYNN loader with at least two members and a packed
-engine such as TorchSim. ALF's ASE ensemble loaders, and so the
-single-structure sampler, do not supply these scores. The following sampler
-fragment selects a frame when either the force spread or the curvature score
-passes its cutoff:
+engine such as TorchSim. ALF's ASE ensemble loaders and NeuroChem do not
+supply these scores. A custom ASE calculator can report its own scores
+through ``alf_uncertainty``. The following sampler fragment selects a frame
+when either the force spread or the curvature score passes its cutoff.
 
 .. code-block:: json
 
@@ -56,12 +56,17 @@ frames before choosing a cutoff. Members can agree and still be wrong.
 What The Scores Measure
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-At an acquisition check, each member evaluates the Hessian-vector product
-H·v along the **same** direction v at fixed cell. Each product measures the
-negative directional derivative of the forces. Different directions for
-different members would produce apparent disagreement even for identical
+For N atoms at fixed cell, the Hessian H has 3N rows and 3N columns.
+Entry :math:`H_{ij} = -\partial F_i / \partial x_j` measures how force
+component i responds to a displacement of coordinate j. A probe along a
+single Cartesian axis reads one column. A general direction v combines
+columns into a Hessian-vector product,
+:math:`(Hv)_i = \sum_j H_{ij} v_j`. This includes couplings between atoms.
+
+At each acquisition check, every member uses the **same** directions.
+Different directions would produce apparent disagreement even for identical
 models. ALF takes the population variance across members for each signed
-component, then averages over directions and components.
+product component, then averages over directions and components.
 
 - ``ensemble_hvp_rms`` is the square root of that mean variance. It measures
   disagreement per product component. Try it first when comparing structures
@@ -78,17 +83,30 @@ no update rows for ``adaptive_ntk`` and do not change the forces used for MD.
 Choosing Directions
 ~~~~~~~~~~~~~~~~~~~
 
-``batched_calculator_options.hessian_probes`` is the number of directions.
-The default of zero disables scoring. With a positive count, both scores
-come from the same products. ALF draws random directions that are mutually
-perpendicular and have length √(3N). They give a less noisy estimate than the
-same number of independent directions. With at least 3N probes, ALF uses all
-3N scaled Cartesian axes once. This gives the exact spread up to numerical
-precision.
+Set ``batched_calculator_options.hessian_probes`` to a positive count to
+enable both scores. They use the same products. The default count of zero
+disables scoring. Set ``hessian_probe_method`` in the same options block
+to choose the directions.
+
+- ``"orthogonal"`` (default) uses mutually perpendicular directions of length
+  √(3N). Below 3N probes, ALF orthogonalizes Gaussian draws with a QR
+  factorization on the CPU. This usually reduces sampling noise. At 3N or
+  more probes, ALF uses each scaled Cartesian axis once. The spread is then
+  exact up to numerical precision and independent of the seed.
+- ``"gaussian"`` draws each component independently from a standard normal
+  distribution. The lengths vary and directions can overlap. ALF draws
+  them in blocks without a QR factorization and uses the entire count even
+  above 3N. To reproduce a Gaussian run, keep the same count and seed.
+
+Both methods give each coordinate the same weight on average.
+For a member's deviation :math:`A = H_m - \bar H` from the mean Hessian,
+the expected squared response :math:`\mathbb{E}\lVert Av\rVert^2 = \sum_{ij} A_{ij}^2`
+counts every entry, including off-diagonal terms. Averaging over a complete
+orthogonal basis gives this sum exactly.
 
 ``hessian_probe_seed``, in the same options block, defaults to zero and
 accepts integers from 0 through 2⁶³ − 1. Frames of the same size reuse the
-same directions for a given count and seed, including after a batch split.
+same directions for a given method, count and seed, including after a batch split.
 With a partial set of directions, check whether the selected frames change
 across seeds. Increase the count if rankings are sensitive to seed, atom
 ordering or orientation.
@@ -98,7 +116,7 @@ The sampler's directions are independent of the :ref:`Hessian label settings
 ``hessian_probes.count`` in the QM file for the number of products to
 store. The training and scoring counts can differ.
 
-Each additional direction costs a product per member at each check, so one
+Each direction used costs a product per member at each check, so one
 check can take as long as many MD steps. ``Ncheck`` sets the number of steps
 between checks. Raise it, or lower the probe count, if scoring dominates the
 sampling time.
@@ -473,6 +491,10 @@ trained model unchanged.
      - ``hessian_fit_probes`` in the Python ``NTKEstimator`` constructor
      - 4 random directions per full matrix when fitting Hessian rows.
        Projected labels use the stored directions.
+   * - Scoring a frame with an ensemble
+     - ``hessian_probes`` in ``batched_calculator_options``
+     - 0. A positive count enables :ref:`ensemble curvature <ensemble-curvature>`
+       with orthogonal probes by default. Choose ``"gaussian"`` with ``hessian_probe_method``.
    * - Scoring a frame with the NTK
      - ``hessian_probes`` in ``batched_calculator_options``
      - 0. Set a positive integer to report both NTK curvature scores.

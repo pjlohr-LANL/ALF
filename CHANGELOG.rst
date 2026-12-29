@@ -382,7 +382,9 @@ Batched Sampling
   HIPPYNN ensembles, set a positive ``hessian_probes`` count in
   ``batched_calculator_options`` and use ``ensemble_hvp_rms`` or
   ``ensemble_hessian`` as a named acquisition signal in eV/Å².
-  Scoring is off by default and needs no Hessian training labels.
+  Scoring is off by default and needs no Hessian training labels. When
+  enabled, it uses orthogonal directions. To reproduce a Gaussian run,
+  set ``"hessian_probe_method": "gaussian"`` with the same count and seed.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it
@@ -636,6 +638,12 @@ VASP And Quantum ESPRESSO
 Sampling And Uncertainty
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Samplers reject requests for ensemble curvature from ALF's ASE loaders
+  and NeuroChem at startup. Custom calculators can supply their own scores.
+- Frame metadata reports each of ``Ecrit``, ``Fcrit`` and ``Fmcrit`` when
+  its signal and cutoff are available. Omitting ``Escut`` used to clear both
+  force flags, and omitting ``Fscut`` cleared the energy flag. Eligibility
+  and ranking are unchanged.
 - HIPPYNN NTK rejects unrecognized elements before they can be treated as
   padding. Prepared bases verify both checkpoint files on load, and models
   trained without force labels can supply forces for packed dynamics.

@@ -58,7 +58,7 @@ from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _P
                                              _StateMeanCalculator, has_fixed_atoms)
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.samplers.engines.factory import BUILT_IN_ENGINES, engine_class as named_engine_class, make_engine
-from alframework.samplers.mlmd_sampling import NONPERIODIC_DENSITY, langevin_friction
+from alframework.samplers.mlmd_sampling import NONPERIODIC_DENSITY, langevin_friction, validate_ase_curvature
 from alframework.tools.gap_seeking import adjacent_pairs, gap_seeking_settings, select_trigger
 from alframework.tools.geometry import minimum_distance
 from alframework.tools.molecules import MoleculesObject
@@ -866,6 +866,8 @@ _WORKER_LOADER_REQUIRED = {
     'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk': ('properties_list',),
     **dict.fromkeys(_WORKER_NTK_LOADERS, ()),
 }
+#: Settings specific to ensemble disagreement. NTK loaders use their own probe streams.
+_ENSEMBLE_PROBE_OPTIONS = ('hessian_probe_method', 'hessian_probe_seed')
 
 
 def supports_ensemble_curvature(path):
@@ -907,7 +909,7 @@ def _validate_loader_options(path, options):
         for key in _WORKER_LOADER_REQUIRED[path]:
             if key not in options:
                 raise ValueError(f"{path} requires {key} in batched_calculator_options.")
-        for key in ('compile_networks', 'warn_low_distances', 'ntk_batch_size', 'hessian_probe_seed'):
+        for key in ('compile_networks', 'warn_low_distances', 'ntk_batch_size', *_ENSEMBLE_PROBE_OPTIONS):
             if key in options:
                 hint = "Remove the option or choose a loader that supports it."
                 if path == _LOCAL_NOVELTY and key in ('compile_networks', 'warn_low_distances'):
@@ -936,7 +938,7 @@ def _validate_loader_options(path, options):
 def _batched_calculator_options(config):
     """Check that the worker will pass scoring options to a loader. The loader owns their values."""
     options = config.get('batched_calculator_options')
-    for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes', 'hessian_probe_seed'):
+    for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes', *_ENSEMBLE_PROBE_OPTIONS):
         if key in config:
             raise ValueError(f"This sampler does not read top-level {key}={config[key]!r}. "
                              f"Set batched_calculator_options.{key} instead.")
@@ -955,8 +957,11 @@ def _validate_batched_calculator(config, master_config):
     anomaly_check_settings(config)
     loader, options = config.get('batched_calculator'), _batched_calculator_options(config)
     _validate_loader_options(loader, options)
+    if loader is None:
+        validate_ase_curvature(config)
+        return
     # External providers can supply their own scores. Built-in loaders share the scoring count.
-    if _external_loader(loader or config.get('ase_calculator')):
+    if _external_loader(loader):
         return
     options = options or {}
     count = options.get('hessian_probes', 0)

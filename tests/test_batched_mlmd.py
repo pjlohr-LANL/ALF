@@ -1143,6 +1143,8 @@ LOADS = []
     ({"compile_networks": "false"}, "compile_networks"), ({"compile_networks": None}, "compile_networks"),
     ({"warn_low_distances": 0}, "warn_low_distances"), ({"warn_low_distances": "true"}, "warn_low_distances"),
     ({"hessian_probes": True}, "hessian_probes"), ({"hessian_probes": -1}, "hessian_probes"),
+    ({"hessian_probes": 2, "hessian_probe_method": "unknown"}, "hessian_probe_method.*unknown"),
+    ({"hessian_probe_method": "gaussian"}, "hessian_probes.*hessian_probe_method='gaussian'"),
     ({"hessian_probe_seed": 1.5}, "hessian_probe_seed"), ({"hessian_probe_seed": -1}, "hessian_probe_seed"),
     ({"hessian_probe_seed": 3}, "hessian_probes.*hessian_probe_seed=3"),
     ({"hessian_probes": 2, "compile_networks": True}, "compile_networks"),
@@ -1171,6 +1173,9 @@ def test_ensemble_curvature_terms_require_enabled_probes_on_a_supported_loader(s
         validate_task_config(task, config, {})
     options = dict(hessian_probes=3, hessian_probe_seed=2)
     validate_task_config(task, dict(config, batched_calculator_options=options), {})
+    for method in ("orthogonal", "gaussian"):
+        explicit = dict(options, hessian_probe_method=method)
+        validate_task_config(task, dict(config, batched_calculator_options=explicit), {})
 
     # A positive probe count is shared with the NTK loaders, but the source of the variance differs.
     ntk = "alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk"
@@ -1186,17 +1191,19 @@ def test_ensemble_curvature_terms_require_enabled_probes_on_a_supported_loader(s
 
 
 @pytest.mark.parametrize("signal", ["ensemble_hessian", "ensemble_hvp_rms"])
-def test_single_structure_samplers_refuse_curvature_terms_alf_calculators_cannot_report(signal):
+@pytest.mark.parametrize("loader", ["hippynn.HIPNN_ASE_load_ensemble", "neurochem_interface.NeuroChemCalculator"])
+def test_samplers_refuse_curvature_terms_alf_ase_calculators_cannot_report(signal, loader):
     from alframework.samplers.mlmd_sampling import simple_mlmd_sampling_task
     from alframework.samplers.udd_sampling import simple_udd_sampling_task
     from alframework.tools.capabilities import validate_task_config
 
-    config = dict(ase_calculator="alframework.ml_interfaces.hippynn.HIPNN_ASE_load_ensemble",
+    config = dict(ase_calculator=f"alframework.ml_interfaces.{loader}",
                   MLMD_calculator_options={"udd_bias_weight": -0.45},
                   acquisition={"strategy": "largest", "terms": {"bend": {"uncertainty": signal, "cutoff": 0.5}},
                                "eligibility": ["bend"]})
-    for task in (simple_mlmd_sampling_task, simple_udd_sampling_task):
-        with pytest.raises(ValueError, match=rf"acquisition.terms.bend.*{signal}.*mlmd_trajectories_task"):
+    for task in (simple_mlmd_sampling_task, simple_udd_sampling_task, batched_mlmd.mlmd_trajectories_task):
+        message = rf"acquisition.terms.bend.*{signal}.*{loader}.*mlmd_trajectories_task.*batched_calculator"
+        with pytest.raises(ValueError, match=message):
             validate_task_config(task, config, {})
         # A custom calculator can report its own score under this name.
         validate_task_config(task, dict(config, ase_calculator="worker_only.custom_calculator"), {})
@@ -1248,6 +1255,10 @@ def test_ntk_batch_size_is_checked_before_loading_the_basis(value):
     ({"ase_calculator": "unused", "batched_calculator_options": {"ntk_batch_size": 4}},
      r"batched_calculator_options\.ntk_batch_size=4.*requires batched_calculator"),
     ({"hessian_probes": 2}, r"hessian_probes=2.*batched_calculator_options\.hessian_probes"),
+    ({"hessian_probe_method": "gaussian"},
+     r"hessian_probe_method='gaussian'.*batched_calculator_options\.hessian_probe_method"),
+    ({"ase_calculator": "unused", "batched_calculator_options": {"hessian_probe_method": "orthogonal"}},
+     r"batched_calculator_options\.hessian_probe_method='orthogonal'.*requires batched_calculator"),
     ({"ase_calculator": "unused", "batched_calculator_options": {"hessian_probe_seed": 3}},
      r"batched_calculator_options\.hessian_probe_seed=3.*requires batched_calculator"),
 ])
@@ -1275,6 +1286,7 @@ def test_batched_options_cannot_be_silently_ignored_at_startup_or_on_workers(con
     ("ntk.mace.load_mace_ntk", {"ntk_batch_size": 2}, r"batched_calculator_options\.ntk_batch_size=2.*Remove"),
     ("ntk.mace.load_mace_ntk", {"warn_low_distances": False}, "warn_low_distances"),
     ("ntk.mace.load_mace_ntk", {"hessian_probe_seed": 3}, "hessian_probe_seed"),
+    ("ntk.mace.load_mace_ntk", {"hessian_probe_method": "gaussian"}, "hessian_probe_method"),
     ("ntk.uma.load_uma_ntk", {"compile_networks": True}, "compile_networks"),
     ("ntk.uma.load_uma_ntk", {"device": "cuda"}, "device"),
 ])
