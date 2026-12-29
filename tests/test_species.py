@@ -57,6 +57,12 @@ def saved(directory):
     return json.loads((directory / 'species.json').read_text())
 
 
+def common(directory):
+    """The species in the short list, in order, with the number of frames it gives for each."""
+    path = directory / 'common_species.xyz'
+    return [(atoms.info['species'], atoms.info['frames']) for atoms in read(path, ':')] if path.exists() else []
+
+
 def test_a_species_name_depends_on_connectivity_and_not_on_atom_order_or_orientation():
     turned = ETHANOL[np.random.default_rng(0).permutation(len(ETHANOL))]
     turned.rotate(50, (1, 2, 3))
@@ -83,6 +89,23 @@ def test_a_molecule_across_a_periodic_boundary_keeps_its_name_and_comes_back_who
     (name, whole), (water, _) = molecules(box)
     assert [name, water] == names(ETHANOL) + names(WATER)
     assert whole.get_all_distances() == pytest.approx(ETHANOL.get_all_distances())
+
+
+def test_joining_molecules_across_boundaries_takes_one_search_however_many_there_are(monkeypatch):
+    # One search per molecule reads the whole box each time, so the time grew with the square of the box size.
+    from scipy.sparse import csgraph
+
+    search, calls = csgraph.breadth_first_order, []
+    monkeypatch.setattr(csgraph, 'breadth_first_order',
+                        lambda *args, **options: calls.append(1) or search(*args, **options))
+    box = apart(*[WATER, ETHANOL, ETHER] * 4, cell=[96.0, 9.0, 9.0])
+    box.wrap()
+    assert np.ptp(box.positions[:3], axis=0).max() > 7
+    found = molecules(box)
+    assert [name for name, _ in found] == (names(WATER) + names(ETHANOL) + names(ETHER)) * 4
+    for (_, whole), original in zip(found, [WATER, ETHANOL, ETHER] * 4):
+        assert whole.get_all_distances() == pytest.approx(original.get_all_distances())
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('atoms', [
@@ -178,6 +201,56 @@ def test_a_restarted_run_continues_its_species_record(tmp_path):
         record(tmp_path)
 
 
+def test_the_short_list_has_the_new_species_in_a_large_enough_share_of_the_frames(tmp_path, monkeypatch):
+    monkeypatch.setattr(species, 'WRITE_SPACING', 0)
+    (ether,), (water,), (methane,) = names(ETHER), names(WATER), names(molecule('CH4'))
+    tracking = record(tmp_path, common_fraction=0.5)
+    tracking.start(structure(ETHANOL))
+    listed = []
+    for parts in ([ETHANOL, WATER], [ETHANOL, ETHER], [ETHANOL, ETHER], [ETHANOL], [ETHANOL, WATER], [ETHANOL, WATER]):
+        tracking.record([structure(apart(*parts))])
+        listed.append(common(tmp_path))
+    # Ethanol is the builder's. Water falls below half of the frames, then comes back when it forms again.
+    assert listed == [[(water, 1)], [(water, 1), (ether, 1)], [(ether, 2)], [(ether, 2)], [], [(water, 3)]]
+    assert {name: entry['frames'] for name, entry in saved(tmp_path)['species'].items()} == {
+        names(ETHANOL)[0]: 6, water: 3, ether: 2}
+    example, = read(tmp_path / 'common_species.xyz', ':')
+    assert example.info == {'species': water, 'molecule_id': 'mol-0002-0000000007', 'frames': 3}
+    assert example.get_all_distances() == pytest.approx(WATER.get_all_distances(), abs=1e-6)
+
+    # A restart keeps the list, and can use another fraction.
+    restarted = record(tmp_path, common_fraction=0.4)
+    restarted.record([structure(molecule('CH4'))])
+    assert common(tmp_path) == [(water, 3)] and methane in saved(tmp_path)['species']
+    (tmp_path / 'common_species.xyz').write_text('not a structure\n')
+    with pytest.raises(ValueError, match='species_tracking cannot read .*common_species.xyz'):
+        record(tmp_path)
+
+
+def test_the_short_list_stays_short_while_every_frame_forms_another_species(tmp_path, monkeypatch):
+    frames = iter(range(1000))
+    monkeypatch.setattr(species, 'molecules', lambda atoms, **bonding: [
+        ('kept', WATER.copy()), (f'fragment-{next(frames)}', WATER.copy())])
+    tracking, lengths = record(tmp_path), []
+    for _ in range(4):
+        tracking.record([structure(WATER) for _ in range(250)])
+        tracking.write(final=True)
+        lengths.append((len(saved(tmp_path)['species']), common(tmp_path)))
+    assert lengths == [(251, [('kept', 250)]), (501, [('kept', 500)]), (751, [('kept', 750)]), (1001, [('kept', 1000)])]
+
+
+def test_a_species_the_builder_makes_after_sampling_formed_it_is_no_longer_new(tmp_path, monkeypatch):
+    monkeypatch.setattr(species, 'WRITE_SPACING', 0)
+    monkeypatch.setattr(species, 'MAX_NEW_SPECIES', 1)
+    tracking = record(tmp_path)
+    tracking.record([structure(ETHER)])
+    assert common(tmp_path) == [(names(ETHER)[0], 1)]
+    tracking.start(structure(ETHER))
+    tracking.record([structure(WATER)])  # it has made room for another new species
+    assert saved(tmp_path)['species'][names(ETHER)[0]]['source'] == 'builder'
+    assert common(tmp_path) == [(names(WATER)[0], 1)]
+
+
 def test_species_writes_are_spaced_out_and_the_last_one_saves_everything(tmp_path, monkeypatch):
     monkeypatch.setattr(species, 'WRITE_SPACING', 1e9)
     tracking = record(tmp_path)
@@ -213,6 +286,9 @@ def test_the_species_record_stops_adding_new_species_at_its_limit(tmp_path, monk
     ({'directory': 'species', 'bond_scales': [1.25]}, r'species_tracking\.bond_scales must be two numbers'),
     ({'directory': 'species', 'bond_scales': [1.4, 1.3]}, r'species_tracking\.bond_scales must not decrease'),
     ({'directory': 'species', 'bond_scales': [0, 1.3]}, r'species_tracking\.bond_scales'),
+    ({'directory': 'species', 'common_fraction': 0}, r'species_tracking\.common_fraction must be .*received 0'),
+    ({'directory': 'species', 'common_fraction': 5}, r'species_tracking\.common_fraction must be .*received 5'),
+    ({'directory': 'species', 'common_fraction': '1%'}, r"species_tracking\.common_fraction must be .*received '1%'"),
 ])
 def test_a_wrong_species_tracking_setting_is_named(block, message):
     with pytest.raises(ValueError, match=message):
@@ -235,7 +311,8 @@ def test_the_coordinator_returns_the_same_frames_when_the_species_record_cannot_
         sampling = SamplerCoordinator(simple_mlmd_sampling_task, 'mlmd', {}, master)
         assert sampling.harvest(results) == sampling.harvest(results) == results[:1]
     assert capsys.readouterr().out.count('Could not update the species record') == 1
-    assert sorted(path.name for path in tmp_path.rglob('*')) == ['file', 'new_species.xyz', 'record', 'species.json']
+    assert sorted(path.name for path in tmp_path.rglob('*')) == [
+        'common_species.xyz', 'file', 'new_species.xyz', 'record', 'species.json']
 
 
 def test_species_tracking_refuses_sampled_frames_the_coordinator_never_receives(tmp_path):

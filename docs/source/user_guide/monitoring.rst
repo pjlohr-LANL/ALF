@@ -81,9 +81,12 @@ samplers return, so it doesn't change which structures are sampled or labeled.
    * - Setting
      - Meaning
    * - ``directory``
-     - Required. Where the two files below are written.
+     - Required. Where the files below are written.
    * - ``known``
      - Files of known structures, in any format ASE reads. Names can contain wildcards. Default: none.
+   * - ``common_fraction``
+     - New species in at least this fraction of the recorded frames go to ``common_species.xyz``. Above 0 and up to 1.
+       Default ``0.01``, which is 1% of the frames.
    * - ``bond_scales``
      - Two multiples of the summed covalent radii of a pair of atoms. Pairs up to the first are bonded, and pairs from
        the second on are not. Default ``[1.25, 1.35]``.
@@ -91,27 +94,25 @@ samplers return, so it doesn't change which structures are sampled or labeled.
      - Elements that never bond, such as ``["Li"]`` for an electrolyte. Without it, a dissolved metal ion counts as
        bonded to its nearest solvent molecules, and each arrangement is a species. Default: none.
 
-ALF writes two files:
+ALF writes three files:
 
-- ``new_species.xyz`` has one example of each new species, whole even if it crossed a periodic boundary.
-- ``species.json`` lists every species, the most common first. ``source`` is ``known``, ``builder`` or ``sampled``, and ``frames`` counts
-  the frames it was in. A sampled species also has the trajectory and model that first formed it, and the species that
-  trajectory started from. ``frames_with_unnamed`` counts frames with a group that has no name.
+- ``common_species.xyz`` is the short list to look at first. It has one example of each new species in at least
+  ``common_fraction`` of the frames, the most common first, with its number of frames. There is no file while no species
+  qualifies.
+- ``new_species.xyz`` has one example of each new species. Examples are whole, even if the molecule crossed a periodic
+  boundary.
+- ``species.json`` lists every species, the most common first. ``source`` is ``known``, ``builder`` or ``sampled``, and
+  ``frames`` counts the frames it was in. A sampled species also has the trajectory and model that first formed it, and
+  the species that trajectory started from. ``frames_with_unnamed`` counts frames with a group that has no name.
 
-Hot or decomposing systems form many fragments that appear once and vanish. To look only at new species seen in at least
-10 frames:
+Hot or decomposing systems form many fragments that appear once and vanish, so ``new_species.xyz`` keeps growing. Start
+with ``common_species.xyz``. The share counts every frame of the run, so the list stays short in a long run. Early on,
+one frame is enough to be on it, and it settles after a few hundred. A species that only later models form joins it
+slowly, or not at all if it stays rare. ``species.json`` still counts it.
 
-.. code-block:: python
-
-   import json
-   from ase.io import read, write
-
-   species = json.load(open("species/species.json"))["species"]
-   examples = read("species/new_species.xyz", ":")
-   write("common.xyz", [atoms for atoms in examples if species[atoms.info["species"]]["frames"] >= 10])
-
-A restarted run continues the record, and refuses different ``bond_scales`` or ``unbonded_elements``. To accept a new
-species as known, add its example to a ``known`` file and restart.
+A restarted run continues the record, and refuses different ``bond_scales`` or ``unbonded_elements``. You can change
+``common_fraction``. To accept a new species as known, add its example to a ``known`` file and restart. A species that
+the builder makes later on also stops being new.
 
 ALF keeps up to 100,000 new species. It then prints a message and leaves out further ones, while the counts of the
 others still grow. Each write takes longer as the list grows, so ALF spaces them out. It also writes when the

@@ -3,7 +3,10 @@
 The coordinator splits one frame of every trajectory into molecules by the distances between atoms, and names each
 molecule by its formula and connectivity (:func:`molecules`). The builder's structures and the files in
 ``species_tracking.known`` give the known species. :class:`SpeciesRecord` writes every other one to a file with an
-example structure. It only reads what samplers return, so sampling and labeling are the same with or without it.
+example structure. Hot chemistry forms many fragments that appear once, and their number grows with the run, so the
+species in at least ``common_fraction`` of the frames also go to a short file of their own. A fraction keeps that file
+short in a long run, where a fixed number of frames would not. The record only reads what samplers return, so sampling
+and labeling are the same with or without it.
 
 A name depends on which atoms are bonded. Conformers, stereoisomers, charges and spin states share one.
 """
@@ -18,18 +21,20 @@ from pathlib import Path
 import numpy as np
 
 from alframework.tools.config import finite_float
-from alframework.tools.files import resolve_path, write_json_atomic
+from alframework.tools.files import replaced_atomically, resolve_path, write_json_atomic
 from alframework.tools.trajectory_summary import MODEL_IN_ID
 
 #: Bonds are this many times the sum of two covalent radii or shorter, and other distances at least the second value.
 #: Equilibrium bonds stay below about 1.15, and atoms two bonds apart above about 1.35.
 BOND_SCALES = (1.25, 1.35)
+#: New species in at least this fraction of the recorded frames are common.
+COMMON_FRACTION = 0.01
 #: Larger connected groups, such as polymers, surfaces and crystals, aren't named. The cost grows with the square.
 MAX_ATOMS = 1000
 #: At most this many new species are recorded, which bounds the coordinator's memory and the size of the files.
 MAX_NEW_SPECIES = 100_000
-#: ``species.json`` is written whole. The next write waits this many times as long as the last one took, so that a long
-#: record takes about 1% of the coordinator's time.
+#: ``species.json`` and ``common_species.xyz`` are written whole. The next write waits this many times as long as the
+#: last one took, so that a long record takes about 1% of the coordinator's time.
 WRITE_SPACING = 100
 #: Metadata a tracked structure takes through sampling: its species and its periodic directions.
 START = 'species_tracking'
@@ -145,7 +150,8 @@ def species_settings(master_config):
         return None
     if not isinstance(block, dict):
         raise ValueError(f'species_tracking must be a dictionary with a directory; received {block!r}.')
-    settings = {'directory': None, 'known': [], 'bond_scales': list(BOND_SCALES), 'unbonded_elements': []}
+    settings = {'directory': None, 'known': [], 'common_fraction': COMMON_FRACTION, 'bond_scales': list(BOND_SCALES),
+                'unbonded_elements': []}
     unknown = set(block) - set(settings)
     if unknown:
         raise ValueError(f'Unknown species_tracking settings {sorted(unknown)}; available: {sorted(settings)}.')
@@ -165,11 +171,17 @@ def species_settings(master_config):
     scales = [finite_float(scale, 'species_tracking.bond_scales', positive=True) for scale in scales]
     if scales[0] > scales[1]:
         raise ValueError(f'species_tracking.bond_scales must not decrease; received {scales!r}.')
-    return dict(settings, bond_scales=scales)
+    fraction = finite_float(settings['common_fraction'], 'species_tracking.common_fraction', maximum=1, positive=True)
+    return dict(settings, bond_scales=scales, common_fraction=fraction)
 
 
 class SpeciesRecord:
-    """The species a run has seen, in ``species.json``, with an example of each new one in ``new_species.xyz``.
+    """The species a run has seen, in ``species.json``, with an example of each new one in ``new_species.xyz`` and of
+    each common new one in ``common_species.xyz``.
+
+    A species can only become common in a frame that has it, and that frame gives its example. So only the examples of
+    common species stay in memory. The species per frame and ``common_fraction`` limit their number, however long the
+    run is.
 
     A restarted run continues the record. Nothing is written before the first frame arrives, so ``--check_config`` can
     build one. A failure while recording prints one warning and never stops the run. :meth:`write` spaces out the
@@ -180,9 +192,12 @@ class SpeciesRecord:
         self.bonding = {key: settings[key] for key in ('bond_scales', 'unbonded_elements')}
         self.path = Path(resolve_path(settings['directory'], master_directory)) / 'species.json'
         self.examples = self.path.with_name('new_species.xyz')
+        self.common_path = self.path.with_name('common_species.xyz')
+        self.common_fraction = settings['common_fraction']
         self.frames = self.unnamed = 0
         self.species = {}
         self._examples_to_write = []
+        self._common = {}  # an example of each common new species
         self._changed = self._warned = self._full = False
         self._next_write = 0.0
         if self.path.exists():
@@ -192,6 +207,8 @@ class SpeciesRecord:
         self._new_species = sum(entry['source'] == 'sampled' for entry in self.species.values())
 
     def _load(self):
+        from ase.io import read
+
         try:
             saved = json.loads(self.path.read_text())
             bonding = {key: saved[key] for key in self.bonding}
@@ -203,6 +220,17 @@ class SpeciesRecord:
             if bonding[key] != value:
                 raise ValueError(f'species_tracking.{key} is {value}, but {self.path} was recorded with '
                                  f'{bonding[key]}. Restore the setting or choose another species_tracking.directory.')
+        if self.common_path.exists():
+            try:
+                self._common = {atoms.info['species']: atoms for atoms in read(self.common_path, ':')}
+            except Exception as exc:
+                raise ValueError(f'species_tracking cannot read {self.common_path} ({type(exc).__name__}: {exc}). Move '
+                                 'it away, and ALF makes it again as sampling goes on.') from exc
+
+    def _is_common(self, name):
+        entry = self.species.get(name)
+        return (entry is not None and entry['source'] == 'sampled'
+                and entry['frames'] >= self.common_fraction * self.frames)
 
     def _read_known(self, pattern):
         from ase.io import iread
@@ -243,7 +271,10 @@ class SpeciesRecord:
             ends = [metadata[key] for key in ('reactant', 'product') if key in metadata]
             names = sorted({name for structure in ends or [atoms] for name in self._names(structure)})
             for name in names:
-                self._entry(name, 'builder')
+                entry = self._entry(name, 'builder')
+                if entry['source'] == 'sampled':  # formed before the builder first made it
+                    entry['source'] = 'builder'
+                    self._new_species -= 1
             molecule.update_metadata({START: {'species': names, 'pbc': atoms.pbc.tolist()}})
 
     def record(self, results):
@@ -277,8 +308,21 @@ class SpeciesRecord:
             common_first = dict(sorted(self.species.items(), key=lambda item: -item[1]['frames']))
             write_json_atomic(self.path, {**self.bonding, 'frames': self.frames, 'frames_with_unnamed': self.unnamed,
                                           'species': common_first})
+            self._write_common(name for name in common_first if self._is_common(name))
             finished = time.monotonic()
             self._changed, self._next_write = False, finished + WRITE_SPACING * (finished - started)
+
+    def _write_common(self, names):
+        from ase.io import write
+
+        self._common = {name: self._common[name] for name in names if name in self._common}
+        for name, example in self._common.items():
+            example.info['frames'] = self.species[name]['frames']
+        if self._common:
+            with replaced_atomically(self.common_path) as temporary:
+                write(temporary, list(self._common.values()), format='extxyz')
+        else:
+            self.common_path.unlink(missing_ok=True)  # ASE can't read an empty file
 
     def _record_frame(self, molecule, atoms):
         """Count the species in one frame and return an example of each new one."""
@@ -296,10 +340,12 @@ class SpeciesRecord:
                 self._entry(name, 'sampled').update(
                     first_molecule_id=moleculeid, first_model=int(model.group(1)) if model else None,
                     started_from=molecule.get_metadata().get(START, {}).get('species', []))
-                example.info.update(species=name, molecule_id=moleculeid)
                 new.append(example)
             self.species[name]['frames'] += 1
             self.species[name]['last_molecule_id'] = moleculeid
+            example.info.update(species=name, molecule_id=moleculeid)
+            if name not in self._common and self._is_common(name):
+                self._common[name] = example
         return new
 
     def _stop_adding(self):
