@@ -123,6 +123,20 @@ def test_keys_an_adaptive_builder_passes_to_the_wrapped_builder_are_checked(tmp_
     assert "'wobble_amplitude_A'," not in line and "'recipes'" not in line
 
 
+def test_keys_a_recipes_own_builder_gets_are_checked(tmp_path, monkeypatch):
+    from alframework.builders.adaptive_builder import adaptive_builder_task
+
+    custom_task_module(tmp_path, monkeypatch, 'my_trimers', (
+        'def build(moleculeid, builder_config, wobble_amplitude_A=0.1):\n    return moleculeid\n'))
+    own = {'builder_task': 'my_trimers.build', 'builder_config_path': 'trimers.json',
+           'builder_config': {'wobble_amplitud_A': 0.3}, 'settings': {'qwzx_recipe_key': 1.0}}
+    config = {'builder_task': 'alframework.builders.builders.simple_cfg_loader_task',
+              'recipes': {'plain': {'settings': {'qwzx_plain_key': 1.0}}, 'own': own}}
+    line, = unread_key_warnings({'builder': config}, {'builder': adaptive_builder_task})
+    assert "'wobble_amplitud_A' (did you mean 'wobble_amplitude_A'?)" in line
+    assert "'qwzx_recipe_key'" in line and "'qwzx_plain_key'" in line
+
+
 def test_integer_settings_take_python_and_numpy_integers_and_nothing_else():
     assert integer(3, 'n', minimum=1) == 3
     assert type(integer(np.int64(3), 'n', minimum=1)) is int

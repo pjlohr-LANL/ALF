@@ -8,8 +8,8 @@ that neither ALF nor the configured tasks read, and names the closest setting wh
 A key counts as read when it is a parameter name or a string in ALF's source, in the source of a configured
 task's module or of the Python files beside it, in a module-level collection of strings in one of those modules
 (keys built at import time), or a feature a task declares. A ``*path`` key also counts when its ``*dir`` is read,
-since ALF derives one from the other. The settings a wrapping task passes to the task it runs, such as the adaptive
-builder's file and recipes, are checked like top-level keys. Other nested settings, such as a calculator's ``input``
+since ALF derives one from the other. The settings a wrapping task passes to the tasks it runs, such as the files and
+recipes of an adaptive builder, are checked like top-level keys. Other nested settings, such as a calculator's ``input``
 block or a network's parameters, aren't checked. The check only warns.
 """
 
@@ -137,9 +137,9 @@ def unread_key_warnings(configs, tasks, master=None):
     for role, task in tasks.items():
         wrapped_settings = getattr(getattr(task, 'func', task), 'wrapped_settings', None)
         if wrapped_settings is not None:
-            wrapped, settings = wrapped_settings(configs[role])
-            reading.append(wrapped)
-            configs[role] = {**settings, **configs[role]}
+            for wrapped, settings in wrapped_settings(configs[role]):
+                reading.append(wrapped)
+                configs[role] = {**settings, **configs[role]}
     return describe(unread_keys(configs, read_names(reading)), master)
 
 

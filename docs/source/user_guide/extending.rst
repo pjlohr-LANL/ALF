@@ -92,9 +92,9 @@ sampler, QM or ML configuration, so a mistake stops the run instead of failing t
 A task declared with ``@python_app`` sets it as an attribute instead: ``my_labeler_task.func.validate_config =
 validate_my_labeler``.
 
-A task that runs another task can pass ``wrapped_settings`` to ``alf_task``: a function of the configuration that
-returns the inner task and a dictionary of the settings it receives. ALF then warns about keys nothing reads among
-those too (:ref:`configuration-check`).
+A task that runs other tasks can pass ``wrapped_settings`` to ``alf_task``: a function of the configuration that
+returns a list of ``(task, settings)`` pairs, one for each inner task, with a dictionary of the settings it receives.
+ALF then warns about keys nothing reads among those too (:ref:`configuration-check`).
 
 **Declaring the settings a task reads.** Some settings are read only by some tasks, and ALF refuses them for a task
 that doesn't declare it reads them, at startup, rather than letting a task ignore them. Declare them with

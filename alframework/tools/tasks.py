@@ -149,9 +149,9 @@ def alf_task(name, *, declares=(), validate_config=None, label_settings=None, wr
     ``declares`` names the settings the task reads (:func:`alframework.tools.capabilities.declares`), and
     ``validate_config(config, master_config)`` checks its configuration at startup. A labeler's
     ``label_settings(config)`` returns the settings that change what its labels mean, which ALF records with the
-    run's labels (:mod:`alframework.tools.label_settings`). For a task that runs another, ``wrapped_settings(config)``
-    returns that task and the settings it passes on, so ALF can warn about keys nothing reads among them too
-    (:mod:`alframework.tools.config_keys`).
+    run's labels (:mod:`alframework.tools.label_settings`). For a task that runs others, ``wrapped_settings(config)``
+    returns ``[(task, settings), ...]``, each with the settings it is given, so ALF can warn about keys nothing reads
+    among them too (:mod:`alframework.tools.config_keys`).
     """
     current = role(name)
 

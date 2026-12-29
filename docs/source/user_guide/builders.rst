@@ -106,8 +106,8 @@ Supported Builder Tasks
      - Assembles ligands around a metal with Architector and carries the total charge and multiplicity.
      - Nonperiodic coordination complexes. See :ref:`builders-metal-complex`.
    * - ``alframework.builders.adaptive_builder.adaptive_builder_task``
-     - Draws builder settings from named alternatives and adjusts their
-       probabilities using the number of frames selected for QM.
+     - Draws builder settings, or whole builders, from named alternatives and
+       adjusts their probabilities using the number of frames selected for QM.
      - Exploring different starting structures. See `Adaptive Builder Choices`_.
 
 Choosing A Builder
@@ -173,8 +173,8 @@ from a 2D sheet, with optional substitutions, vacancies and ligands. Use
 or for clusters of whole repeat units cut from a box. Use ``metal_complex_builder_task``
 to assemble a coordination complex from a metal core and ligands.
 
-Use ``adaptive_builder_task`` to adjust which builder settings ALF draws
-according to the frames each setting sends to QM. See `Adaptive Builder Choices`_.
+Use ``adaptive_builder_task`` to adjust which builders and builder settings ALF
+draws according to the frames each choice sends to QM. See `Adaptive Builder Choices`_.
 
 To add a step to a built-in builder, wrap it in a custom task. For instance,
 call ``surface_builder_task`` and then perturb the atom positions before sampling.
@@ -573,8 +573,9 @@ With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
    * - Field
      - Meaning
    * - ``builder_task``
-     - Import path of the builder to run. It receives the merged settings,
-       molecule ID or IDs, and any of ``master_directory``, ``current_model_id``,
+     - Import path of the builder to run, for ``factors`` and every recipe that
+       doesn't name its own. It receives the merged settings, molecule ID or IDs,
+       and any of ``master_directory``, ``current_model_id``,
        ``h5_path``, ``current_h5_id`` and ``earlier_molecule_ids`` it requests.
    * - ``builder_config_path``
      - The builder's configuration file. Its relative ``*_dir`` and ``*_path``
@@ -582,7 +583,8 @@ With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
        You can edit the file during a run, as you can the adaptive builder's own.
        Leave it out if the recipes supply every setting.
    * - ``recipes``
-     - Named choices with optional ``settings`` and ``share``. Supply either
+     - Named choices with optional ``settings`` and ``share``, and optionally a
+       ``builder_task`` and ``builder_config_path`` of their own. Supply either
        ``recipes`` or ``factors``.
    * - ``share``
      - A recipe's starting share of the builds, relative to the others. It must be
@@ -613,6 +615,34 @@ After an edit, existing names keep their counts, new names start at zero and
 removed names lose their counts. Use a new name if you change what a recipe
 represents.
 
+Recipes With Different Builders
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A recipe can name its own ``builder_task``, with a ``builder_config_path``, inline
+``settings`` or both. It then ignores the top-level builder and its file. Here,
+each recipe uses an ordinary configuration file of its own builder.
+
+.. code-block:: json
+
+   {
+     "recipes": {
+       "liquid": {
+         "builder_task": "alframework.builders.builders.simple_condensed_phase_builder_task",
+         "builder_config_path": "box_builder.json"
+       },
+       "library": {
+         "builder_task": "alframework.builders.external_geometry_builder.external_geometry_builder_task",
+         "builder_config_path": "library_builder.json",
+         "share": 0.5
+       }
+     }
+   }
+
+Leave out the top-level ``builder_task`` when no recipe uses it. All recipes share
+the run's sampler, QM and ML configurations, so choose settings that suit every
+builder. For example, a builder of slabs or finite clusters needs a sampler that
+keeps the cell fixed.
+
 Factored Choices
 ~~~~~~~~~~~~~~~~
 
@@ -642,7 +672,8 @@ ALF draws one level per factor. Each trial and each selected frame counts
 toward every level the structure drew. The same formula updates the
 probabilities separately within each factor. This averages a level's yield
 over its partners. If two settings only work in a particular pairing,
-combine them into one factor whose levels set both keys.
+combine them into one factor whose levels set both keys. All levels use the
+top-level builder. To choose between builders, use ``recipes``.
 
 Each ``exclude`` entry names a level or list of levels for at least two factors.
 ALF skips matching combinations and normalizes the remaining products of
