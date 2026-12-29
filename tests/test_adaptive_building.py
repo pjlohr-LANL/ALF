@@ -1,66 +1,78 @@
-"""Adaptive builder choices: arms of one builder, drawn more often the more labels their structures yield.
+"""Adaptive builder choices: recipes of one builder, drawn more often the more labels their structures yield.
 
-The builder side draws each ID's arm, or its level of every factor, and builds it through the wrapped builder; the
+The builder side draws each ID's recipe, or its level of every factor, and builds it through the wrapped builder; the
 coordinator side counts trials and labels and turns them into probabilities. The full loop runs through the real
-coordinator with a sampler that sends only stretched dimers to QM.
+coordinator with a sampler that sends only stretched dimers to QM. Most tests pass the wrapped builder's settings as
+``builder_config``, which ALF otherwise reads from the file ``builder_config_path`` names.
 """
+
+import json
 
 import pytest
 from ase import Atoms
 from parsl import python_app
 
-from alframework.builders.adaptive_builder import (LevelDraw, adaptive_builder_task, base_probabilities,
-                                                   current_probabilities, draw_arm, exclusion_settings,
-                                                   factor_settings, validate_adaptive_builder_config)
+from alframework.builders.adaptive_builder import (LevelDraw, adaptive_builder_task, current_probabilities,
+                                                   draw_recipe, exclusion_settings, factor_settings, starting_shares,
+                                                   validate_adaptive_builder_config)
 from alframework.testing import check_builder_task
-from alframework.tools.builder_arms import BuilderArms, arm_probabilities
+from alframework.tools.adaptive_recipes import AdaptiveRecipes, recipe_probabilities
+from alframework.tools.config import load_workflow_configs
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.parsl_tasks import ParslTaskQueue
 from tests.helpers.driver import fixed_label, restart_tasks, run_alf_driver, stored_ids
 from tests.helpers.fakes import FakeTask
 
-CONFIG = {"builder": "tests.helpers.fakes.dimer_builder_task", "base": {"bond": 1.2},
-          "arms": {"stretched": {"settings": {"bond": 2.0}}, "relaxed": {"weight": 3.0}},
-          "adaptation": {"exploration": 0.2, "memory": 0.5, "seed": 4}}
+CONFIG = {"builder_task": "tests.helpers.fakes.dimer_builder_task", "builder_config": {"bond": 1.2},
+          "recipes": {"stretched": {"settings": {"bond": 2.0}}, "relaxed": {"share": 3.0}},
+          "adaptive_fraction": 0.8, "adaptive_memory": 0.5, "seed": 4}
 
 
 def build(ids, probabilities=None, config=CONFIG):
-    return adaptive_builder_task.func(moleculeids=ids, builder_config=config, builder_arm_probabilities=probabilities)
+    return adaptive_builder_task.func(moleculeids=ids, builder_config=config,
+                                      adaptive_recipe_probabilities=probabilities)
 
 
-def test_adaptive_builder_task_builds_each_id_with_the_arm_it_draws():
+def written_config(directory, config, **changes):
+    """``config`` as a person writes it, with the wrapped builder's settings in a file of their own."""
+    config = {**config, **changes, "builder_config_path": "dimer.json"}
+    (directory / "dimer.json").write_text(json.dumps(config.pop("builder_config")))
+    return config
+
+
+def test_adaptive_builder_task_builds_each_id_with_the_recipe_it_draws():
     ids = [f"mol-0001-{n:010d}" for n in range(40)]
     probabilities = {"stretched": 0.5, "relaxed": 0.5}
     built = {m.get_moleculeid(): m for m in build(ids, probabilities)}
     assert set(built) == set(ids)
     for moleculeid, molecule in built.items():
-        arm = molecule.get_metadata()["builder_arm"]
-        assert arm == draw_arm(moleculeid, probabilities, seed=4)
-        assert molecule.get_metadata()["builder_arm_probability"] == 0.5
-        assert molecule.get_atoms().get_distance(0, 1) == pytest.approx(2.0 if arm == "stretched" else 1.2)
-    # An ID builds the same arm whatever task it is in.
+        recipe = molecule.get_metadata()["adaptive_recipe"]
+        assert recipe == draw_recipe(moleculeid, probabilities, seed=4)
+        assert molecule.get_metadata()["adaptive_recipe_probability"] == 0.5
+        assert molecule.get_atoms().get_distance(0, 1) == pytest.approx(2.0 if recipe == "stretched" else 1.2)
+    # An ID builds the same recipe whatever task it is in.
     single = adaptive_builder_task.func(moleculeid=ids[7], builder_config=CONFIG,
-                                        builder_arm_probabilities=probabilities)
-    assert single.get_metadata()["builder_arm"] == built[ids[7]].get_metadata()["builder_arm"]
-    assert {m.get_metadata()["builder_arm"] for m in built.values()} == {"stretched", "relaxed"}
+                                        adaptive_recipe_probabilities=probabilities)
+    assert single.get_metadata()["adaptive_recipe"] == built[ids[7]].get_metadata()["adaptive_recipe"]
+    assert {m.get_metadata()["adaptive_recipe"] for m in built.values()} == {"stretched", "relaxed"}
 
 
-def test_adaptive_builder_task_draws_arms_at_their_probabilities():
+def test_adaptive_builder_task_draws_recipes_at_their_probabilities():
     probabilities = {"a": 0.7, "b": 0.2, "c": 0.1}
-    draws = [draw_arm(f"mol-0000-{n:010d}", probabilities) for n in range(4000)]
+    draws = [draw_recipe(f"mol-0000-{n:010d}", probabilities) for n in range(4000)]
     for name, probability in probabilities.items():
         assert draws.count(name) / len(draws) == pytest.approx(probability, abs=0.03)
 
 
-def test_adaptive_builder_task_uses_the_weights_until_the_coordinator_has_probabilities():
+def test_adaptive_builder_task_uses_the_starting_shares_until_the_coordinator_has_probabilities():
     ids = [f"mol-boot-{n:010d}" for n in range(400)]
-    for probabilities in (None, {"stretched": 1.0}):  # none yet, or from before an edit added an arm
-        arms = [m.get_metadata()["builder_arm"] for m in build(ids, probabilities)]
-        assert arms.count("relaxed") / len(arms) == pytest.approx(0.75, abs=0.06)
-    assert base_probabilities({"a": {"weight": 1.0}, "b": {"weight": 3.0}}) == {"a": 0.25, "b": 0.75}
+    for probabilities in (None, {"stretched": 1.0}):  # none yet, or from before an edit added a recipe
+        recipes = [m.get_metadata()["adaptive_recipe"] for m in build(ids, probabilities)]
+        assert recipes.count("relaxed") / len(recipes) == pytest.approx(0.75, abs=0.06)
+    assert starting_shares({"a": {"share": 1.0}, "b": {"share": 3.0}}) == {"a": 0.25, "b": 0.75}
 
 
-def test_adaptive_builder_task_calls_a_batch_builder_once_per_arm(monkeypatch):
+def test_adaptive_builder_task_calls_a_batch_builder_once_per_recipe(monkeypatch):
     from tests.helpers import fakes
 
     calls = []
@@ -71,13 +83,13 @@ def test_adaptive_builder_task_calls_a_batch_builder_once_per_arm(monkeypatch):
         return original(moleculeids, builder_config, bond)
 
     monkeypatch.setattr(fakes, "dimer_batch_builder", counting)
-    config = dict(CONFIG, builder="tests.helpers.fakes.dimer_batch_builder")
+    config = dict(CONFIG, builder_task="tests.helpers.fakes.dimer_batch_builder")
     built = build([f"mol-0000-{n:010d}" for n in range(12)], {"stretched": 0.5, "relaxed": 0.5}, config)
     assert len(built) == 12 and sorted(bond for _, bond in calls) == [1.2, 2.0]
 
 
 def fail_stretched_builds(monkeypatch):
-    """Make the wrapped builder stand-ins raise for the ``stretched`` arm's bond length."""
+    """Make the wrapped builder stand-ins raise for the ``stretched`` recipe's bond length."""
     from tests.helpers import fakes
 
     batch = fakes.dimer_batch_builder
@@ -95,13 +107,13 @@ def fail_stretched_builds(monkeypatch):
 
 
 @pytest.mark.parametrize("builder", ["dimer_builder_task", "dimer_batch_builder"])
-def test_adaptive_builder_task_keeps_what_the_other_arms_built_when_one_fails(monkeypatch, builder):
+def test_adaptive_builder_task_keeps_what_the_other_recipes_built_when_one_fails(monkeypatch, builder):
     fail_stretched_builds(monkeypatch)
-    config = dict(CONFIG, builder=f"tests.helpers.fakes.{builder}")
+    config = dict(CONFIG, builder_task=f"tests.helpers.fakes.{builder}")
     probabilities = {"stretched": 0.5, "relaxed": 0.5}
     ids = [f"mol-0000-{n:010d}" for n in range(12)]
-    arms = {identifier: draw_arm(identifier, probabilities, seed=4) for identifier in ids}
-    kept = [identifier for identifier in ids if arms[identifier] == "relaxed"]
+    recipes = {identifier: draw_recipe(identifier, probabilities, seed=4) for identifier in ids}
+    kept = [identifier for identifier in ids if recipes[identifier] == "relaxed"]
     assert 0 < len(kept) < len(ids)
     assert [m.get_moleculeid() for m in build(ids, probabilities, config)] == kept
     # With nothing built, the task fails with the wrapped builder's own error.
@@ -111,81 +123,85 @@ def test_adaptive_builder_task_keeps_what_the_other_arms_built_when_one_fails(mo
 
 
 def test_adaptive_builder_task_resolves_directory_settings_against_the_master_directory():
-    config = {"builder": "tests.helpers.fakes.library_dimer_builder_task", "base": {"library_dir": "fragments/"},
-              "arms": {"shared": {}, "own": {"settings": {"library_path": "own_fragments/set.xyz"}}},
-              "adaptation": {"seed": 1}}
-    own = {**config, "base": {}, "arms": {"own": config["arms"]["own"]}}
+    config = {"builder_task": "tests.helpers.fakes.library_dimer_builder_task",
+              "builder_config": {"library_dir": "fragments/"},
+              "recipes": {"shared": {}, "own": {"settings": {"library_path": "own_fragments/set.xyz"}}},
+              "seed": 1}
+    own = {**config, "builder_config": {}, "recipes": {"own": config["recipes"]["own"]}}
     validate_adaptive_builder_config(own)
     assert check_builder_task(adaptive_builder_task, builder_config=own)[0].get_metadata()["library_dir"].endswith(
         "own_fragments/")
     built = adaptive_builder_task.func(moleculeids=[f"mol-0000-{n:010d}" for n in range(20)], builder_config=config,
                                        master_directory="/run/")
-    directories = {m.get_metadata()["builder_arm"]: m.get_metadata()["library_dir"] for m in built}
+    directories = {m.get_metadata()["adaptive_recipe"]: m.get_metadata()["library_dir"] for m in built}
     assert directories == {"shared": "/run/fragments/", "own": "/run/own_fragments/"}
     # An absolute directory is left alone.
-    absolute = dict(config, base={"library_dir": "/data/fragments/"}, arms={"shared": {}})
+    absolute = dict(config, builder_config={"library_dir": "/data/fragments/"}, recipes={"shared": {}})
     assert adaptive_builder_task.func(moleculeid="mol-0000-0000000001", builder_config=absolute,
                                       master_directory="/run/").get_metadata()["library_dir"] == "/data/fragments/"
 
 
 @pytest.mark.parametrize("change,reason", [
-    ({"arms": {}}, "dictionary of named arms"),
-    ({"arms": {"a": {"weight": 0}}}, "positive number"),
-    ({"arms": {"a": {"settings": [1]}}}, "settings must be a dictionary"),
-    ({"arms": {"a": {"rate": 1}}}, "takes"),
-    ({"adaptation": {"exploration": 0}}, "exploration"),
-    ({"adaptation": {"memory": 2}}, "memory"),
-    ({"adaptation": {"seed": -1}}, "seed"),
+    ({"recipes": {}}, "dictionary of named recipes"),
+    ({"recipes": {"a": {"share": 0}}}, "positive number"),
+    ({"recipes": {"a": {"settings": [1]}}}, "settings must be a dictionary"),
+    ({"recipes": {"a": {"rate": 1}}}, "takes"),
+    ({"adaptive_fraction": 1}, "adaptive_fraction must be below 1"),
+    ({"adaptive_fraction": -0.1}, "adaptive_fraction"),
+    ({"adaptive_memory": 2}, "adaptive_memory"),
+    ({"seed": -1}, "seed"),
     ({"extra": 1}, "Unknown adaptive builder settings"),
-    ({"base": {}}, "needs \\['bond'\\]"),
-    ({"builder": "alframework.builders.adaptive_builder.adaptive_builder_task"}, "another adaptive builder"),
-    ({"builder": None}, "import path"),
-], ids=["no_arms", "weight", "settings", "arm_key", "exploration", "memory", "seed", "unknown", "unresolved",
-        "nested", "no_builder"])
+    ({"builder_config": {}}, "needs \\['bond'\\]"),
+    ({"builder_task": "alframework.builders.adaptive_builder.adaptive_builder_task"}, "another adaptive builder"),
+    ({"builder_task": None}, "import path"),
+    ({"builder_config": [1]}, "must hold a dictionary"),
+], ids=["no_recipes", "share", "settings", "recipe_key", "all_adaptive", "negative_fraction", "memory", "seed",
+        "unknown", "unresolved", "nested", "no_builder", "file_type"])
 def test_adaptive_builder_task_refuses_configurations_it_cannot_run(change, reason):
     with pytest.raises(ValueError, match=reason):
         validate_adaptive_builder_config(dict(CONFIG, **change))
 
 
-def result(arm, outcome="completed", atoms=True):
-    molecule = MoleculesObject(Atoms("H2", positions=[[0, 0, 0], [0, 0, 1.0]]), f"mol-{arm}")
-    molecule.update_metadata({"builder_arm": arm, "trajectory_outcome": outcome})
+def result(recipe, outcome="completed", atoms=True):
+    molecule = MoleculesObject(Atoms("H2", positions=[[0, 0, 0], [0, 0, 1.0]]), f"mol-{recipe}")
+    molecule.update_metadata({"adaptive_recipe": recipe, "trajectory_outcome": outcome})
     if not atoms:
         molecule.update_atoms(None)
     return molecule
 
 
-def test_builder_arms_draw_arms_that_yield_labels_more_often():
+def test_builder_recipes_draw_recipes_that_yield_labels_more_often():
     status = {}
-    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, status)
-    assert status["builder_arm_probabilities"] == pytest.approx({"stretched": 0.25, "relaxed": 0.75})
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, status)
+    assert status["adaptive_recipe_probabilities"] == pytest.approx({"stretched": 0.25, "relaxed": 0.75})
     stretched = [result("stretched", "eligible") for _ in range(6)]
     relaxed = [result("relaxed", atoms=False) for _ in range(8)] + [result("relaxed", "rejected", atoms=False)]
     failed = [result("relaxed", "failed", atoms=False), result("other"), MoleculesObject(Atoms("H"), "plain")]
-    arms.observe(stretched + relaxed + failed, stretched)
-    arms.update(status, CONFIG)
-    assert status["builder_arm_counts"] == {"stretched": [6.0, 6.0], "relaxed": [0.0, 10.0]}
-    probabilities = status["builder_arm_probabilities"]
+    recipes.observe(stretched + relaxed + failed, stretched)
+    recipes.update(status, CONFIG)
+    assert status["adaptive_recipe_counts"] == {"stretched": [6.0, 6.0], "relaxed": [0.0, 10.0]}
+    probabilities = status["adaptive_recipe_probabilities"]
     assert probabilities["stretched"] > 0.25 and sum(probabilities.values()) == pytest.approx(1.0)
-    # However few labels an arm yields, it keeps its share of the exploration.
-    assert arm_probabilities({"a": {"weight": 1.0}, "b": {"weight": 1.0}}, {"a": [1e6, 1e6], "b": [0, 1e6]},
-                             0.2)["b"] == pytest.approx(0.1, abs=1e-6)
-    assert "stretched" in arms.describe() and "relaxed" in arms.describe()
+    # However few labels a recipe yields, it keeps its starting share of the builds that aren't adaptive.
+    equal, counts = {"a": {"share": 1.0}, "b": {"share": 1.0}}, {"a": [1e6, 1e6], "b": [0, 1e6]}
+    assert recipe_probabilities(equal, counts, 0.8)["b"] == pytest.approx(0.1, abs=1e-6)
+    assert recipe_probabilities(equal, counts, 0) == {"a": 0.5, "b": 0.5}
+    assert "stretched" in recipes.describe() and "relaxed" in recipes.describe()
 
 
-def test_builder_arms_discount_older_models_and_carry_on_after_a_restart():
+def test_builder_recipes_discount_older_models_and_carry_on_after_a_restart():
     status = {}
-    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, status)
-    arms.observe([result("stretched", "eligible")] * 4, [result("stretched", "eligible")] * 2)
-    arms.new_generation()
-    arms.update(status, CONFIG)
-    assert status["builder_arm_counts"]["stretched"] == [1.0, 2.0]
-    restored = BuilderArms.for_run(adaptive_builder_task, CONFIG, dict(status))
-    assert restored.counts == arms.counts and restored.probabilities == pytest.approx(arms.probabilities)
-    # An edit that adds an arm starts it with no counts; one that removes an arm drops it.
-    edited = dict(CONFIG, arms={"stretched": {"settings": {"bond": 2.0}}, "wide": {"settings": {"bond": 3.0}}})
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, status)
+    recipes.observe([result("stretched", "eligible")] * 4, [result("stretched", "eligible")] * 2)
+    recipes.new_generation()
+    recipes.update(status, CONFIG)
+    assert status["adaptive_recipe_counts"]["stretched"] == [1.0, 2.0]
+    restored = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, dict(status))
+    assert restored.counts == recipes.counts and restored.probabilities == pytest.approx(recipes.probabilities)
+    # An edit that adds a recipe starts it with no counts; one that removes a recipe drops it.
+    edited = dict(CONFIG, recipes={"stretched": {"settings": {"bond": 2.0}}, "wide": {"settings": {"bond": 3.0}}})
     restored.update(status, edited)
-    assert status["builder_arm_counts"] == {"stretched": [1.0, 2.0], "wide": [0.0, 0.0]}
+    assert status["adaptive_recipe_counts"] == {"stretched": [1.0, 2.0], "wide": [0.0, 0.0]}
 
 
 def finished_queue(task, inputs=()):
@@ -203,69 +219,70 @@ def failed_task(expired):
 
 
 @pytest.mark.parametrize("expired", [False, True], ids=["own_error", "lost_worker"])
-def test_builder_arms_count_a_lost_sampler_task_as_trials_unless_its_worker_ended(expired):
-    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, {})
+def test_builder_recipes_count_a_lost_sampler_task_as_trials_unless_its_worker_ended(expired):
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, {})
     members = [result("stretched"), result("relaxed"), result("stretched")]
-    arms.observe([], [], failed=finished_queue(failed_task(expired), members).failed_inputs_by_cause()[0])
-    assert arms.counts == ({"stretched": [0, 0], "relaxed": [0, 0]} if expired
+    recipes.observe([], [], failed=finished_queue(failed_task(expired), members).failed_inputs_by_cause()[0])
+    assert recipes.counts == ({"stretched": [0, 0], "relaxed": [0, 0]} if expired
                            else {"stretched": [0, 2], "relaxed": [0, 1]})
 
 
-def test_builder_arms_count_a_cohorts_lost_members_when_it_closes():
-    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, {})
+def test_builder_recipes_count_a_cohorts_lost_members_when_it_closes():
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, {})
     member = result("stretched")
     member.update_metadata({"cohort_id": "first"})
-    arms.observe([], [], {"open": [{"cohort_id": "first"}]}, failed=[member])
-    assert arms.counts["stretched"] == [0, 0]
-    arms.observe([], [], {"open": []})
-    assert arms.counts["stretched"] == [0, 1]
+    recipes.observe([], [], {"open": [{"cohort_id": "first"}]}, failed=[member])
+    assert recipes.counts["stretched"] == [0, 0]
+    recipes.observe([], [], {"open": []})
+    assert recipes.counts["stretched"] == [0, 1]
 
 
 @pytest.mark.parametrize("fate,counted,unbuilt", [("partly_built", True, 2), ("own_error", True, 0),
                                                  ("lost_worker", False, 0)])
-def test_builder_arms_count_structures_that_were_not_built_as_trials(fate, counted, unbuilt, capsys):
+def test_builder_recipes_count_structures_that_were_not_built_as_trials(fate, counted, unbuilt, capsys):
     status = {}
-    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, status)
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, status)
     ids = [f"mol-0000-{n:010d}" for n in range(8)]
     # The draws this task makes, not those of the probabilities in force when it is harvested.
-    drawn = [draw_arm(identifier, status["builder_arm_probabilities"], seed=4) for identifier in ids]
-    built = build(ids[2:], status["builder_arm_probabilities"])
+    drawn = [draw_recipe(identifier, status["adaptive_recipe_probabilities"], seed=4) for identifier in ids]
+    built = build(ids[2:], status["adaptive_recipe_probabilities"])
     task = FakeTask("exec_done", built) if fate == "partly_built" else failed_task(fate == "lost_worker")
     missing = drawn[:2] if fate == "partly_built" else drawn
-    arms.submitted(task, ids, CONFIG)
-    arms.observe([result("stretched", "eligible")] * 20, [result("stretched", "eligible")] * 20)
-    arms.update(status, CONFIG)
-    before = arms.counts
-    assert arms.finish_builds(finished_queue(task), [built] if fate == "partly_built" else []) == unbuilt
-    added = {arm: arms.counts[arm][1] - before[arm][1] for arm in before}
-    assert added == {arm: missing.count(arm) if counted else 0 for arm in before}
-    assert {arm: pair[0] for arm, pair in arms.counts.items()} == {arm: pair[0] for arm, pair in before.items()}
-    # A failed task is already logged; one that returned the rest is reported once for each arm.
+    recipes.submitted(task, ids, CONFIG)
+    recipes.observe([result("stretched", "eligible")] * 20, [result("stretched", "eligible")] * 20)
+    recipes.update(status, CONFIG)
+    before = recipes.counts
+    assert recipes.finish_builds(finished_queue(task), [built] if fate == "partly_built" else []) == unbuilt
+    added = {recipe: recipes.counts[recipe][1] - before[recipe][1] for recipe in before}
+    assert added == {recipe: missing.count(recipe) if counted else 0 for recipe in before}
+    assert {recipe: pair[0] for recipe, pair in recipes.counts.items()} \
+        == {recipe: pair[0] for recipe, pair in before.items()}
+    # A failed task is already logged; one that returned the rest is reported once for each recipe.
     assert capsys.readouterr().out.count("built nothing for") == (len(set(missing)) if fate == "partly_built" else 0)
 
 
-def test_builder_arms_wait_for_builder_tasks_that_are_still_running():
-    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, {})
+def test_builder_recipes_wait_for_builder_tasks_that_are_still_running():
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, {})
     queue, task = ParslTaskQueue(), FakeTask("running", done=False)
     queue.add_task(task)
-    arms.submitted(task, ["mol-0000-0000000001"], CONFIG)
-    assert arms.finish_builds(queue, []) == 0 and sum(pair[1] for pair in arms.counts.values()) == 0
+    recipes.submitted(task, ["mol-0000-0000000001"], CONFIG)
+    assert recipes.finish_builds(queue, []) == 0 and sum(pair[1] for pair in recipes.counts.values()) == 0
 
 
-def test_builder_arms_are_only_for_builders_that_declare_them():
+def test_builder_recipes_are_only_for_builders_that_declare_them():
     from alframework.builders.external_geometry_builder import external_geometry_builder_task
 
-    assert BuilderArms.for_run(external_geometry_builder_task, {}, {}) is None
+    assert AdaptiveRecipes.for_run(external_geometry_builder_task, {}, {}) is None
     with pytest.raises(ValueError, match=r"data_by_reference\.sampler_frames"):
-        BuilderArms.for_run(adaptive_builder_task, CONFIG, {},
-                            {"data_by_reference": {"directory": "spool", "sampler_frames": True}})
+        AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, {},
+                                {"data_by_reference": {"directory": "spool", "sampler_frames": True}})
 
 
-FACTORS = {"builder": "tests.helpers.fakes.dimer_builder_task", "base": {"bond": 1.2},
+FACTORS = {"builder_task": "tests.helpers.fakes.dimer_builder_task", "builder_config": {"bond": 1.2},
            "factors": {"bond": {"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}},
                        "element": {"H": {}, "He": {"settings": {"element": "He"}},
                                    "Li": {"settings": {"element": "Li"}}}},
-           "adaptation": {"seed": 3}}
+           "seed": 3}
 EXCLUDE = [{"bond": "stretched", "element": ["He", "Li"]}]
 
 
@@ -284,32 +301,32 @@ def test_adaptive_builder_task_draws_each_factor_at_its_probabilities():
     together = sum(d == {"bond": "stretched", "element": "He"} for d in draws) / len(draws)
     assert together == pytest.approx(0.09, abs=0.02)
     ids = [f"mol-0001-{n:010d}" for n in range(60)]
-    built = adaptive_builder_task.func(moleculeids=ids, builder_config=FACTORS, builder_arm_probabilities=probabilities)
+    built = build(ids, probabilities, FACTORS)
     assert sorted(m.get_moleculeid() for m in built) == ids
     for molecule in built:
         metadata = molecule.get_metadata()
         drawn, probability = draw(molecule.get_moleculeid())
-        assert metadata["builder_arm"] == drawn
-        assert metadata["builder_arm_probability"] == pytest.approx(
+        assert metadata["adaptive_recipe"] == drawn
+        assert metadata["adaptive_recipe_probability"] == pytest.approx(
             probabilities["bond"][drawn["bond"]] * probabilities["element"][drawn["element"]])
         atoms = molecule.get_atoms()
         assert atoms.get_distance(0, 1) == pytest.approx(2.0 if drawn["bond"] == "stretched" else 1.2)
         assert set(atoms.get_chemical_symbols()) == {drawn["element"]}
     # An ID builds the same levels whatever task it is in.
     single = adaptive_builder_task.func(moleculeid=ids[5], builder_config=FACTORS,
-                                        builder_arm_probabilities=probabilities)
-    assert single.get_metadata()["builder_arm"] == draw(ids[5])[0]
+                                        adaptive_recipe_probabilities=probabilities)
+    assert single.get_metadata()["adaptive_recipe"] == draw(ids[5])[0]
 
 
 def test_adaptive_builder_task_never_builds_an_excluded_combination():
     config = dict(FACTORS, exclude=EXCLUDE)
     built = adaptive_builder_task.func(moleculeids=[f"mol-0002-{n:010d}" for n in range(400)], builder_config=config)
-    combinations = [tuple(sorted(m.get_metadata()["builder_arm"].values())) for m in built]
+    combinations = [tuple(sorted(m.get_metadata()["adaptive_recipe"].values())) for m in built]
     allowed = {("H", "relaxed"), ("He", "relaxed"), ("Li", "relaxed"), ("H", "stretched")}
     assert set(combinations) == allowed
-    for combination in allowed:  # equal weights: the four allowed combinations are equally likely
+    for combination in allowed:  # equal shares: the four allowed combinations are equally likely
         assert combinations.count(combination) / len(built) == pytest.approx(0.25, abs=0.06)
-    assert [m.get_metadata()["builder_arm_probability"] for m in built] == pytest.approx([0.25] * len(built))
+    assert [m.get_metadata()["adaptive_recipe_probability"] for m in built] == pytest.approx([0.25] * len(built))
     # With the coordinator's probabilities, the allowed combinations share them in proportion.
     probabilities = {"bond": {"stretched": 0.8, "relaxed": 0.2}, "element": {"H": 0.5, "He": 0.25, "Li": 0.25}}
     draw = LevelDraw(probabilities, factors_of(config)[1], seed=3)
@@ -334,9 +351,9 @@ def test_adaptive_builder_task_calls_a_batch_builder_once_per_combination(monkey
         return original(moleculeids, builder_config, bond)
 
     monkeypatch.setattr(fakes, "dimer_batch_builder", counting)
-    config = dict(FACTORS, builder="tests.helpers.fakes.dimer_batch_builder")
+    config = dict(FACTORS, builder_task="tests.helpers.fakes.dimer_batch_builder")
     built = adaptive_builder_task.func(moleculeids=[f"mol-0004-{n:010d}" for n in range(60)], builder_config=config)
-    drawn = {tuple(sorted(m.get_metadata()["builder_arm"].items())) for m in built}
+    drawn = {tuple(sorted(m.get_metadata()["adaptive_recipe"].items())) for m in built}
     assert len(built) == 60 and len(calls) == len(drawn) == 6
     assert {(bond, element) for _, bond, element in calls} == {(b, e) for b in (1.2, 2.0) for e in ("H", "He", "Li")}
 
@@ -346,7 +363,7 @@ def many_levels(count):
 
 
 @pytest.mark.parametrize("change,reason", [
-    ({"arms": {"a": {}}}, "exactly one of"),
+    ({"recipes": {"a": {}}}, "exactly one of"),
     ({"factors": None}, "dictionary of named factors"),
     ({"factors": {"bond": {}}}, "factor 'bond' needs a dictionary of named levels"),
     ({"factors": {**FACTORS["factors"], "size": {"big": {"settings": {"bond": 3.0}}}}}, "both set \\['bond'\\]"),
@@ -357,8 +374,8 @@ def many_levels(count):
     ({"exclude": [{"bond": ["stretched", "relaxed"], "element": ["H", "He", "Li"]}]}, "leaves no combination"),
     ({"factors": {"a": many_levels(400), "b": many_levels(400)}, "exclude": [{"a": "level0", "b": "level0"}]},
      "span 160000 combinations"),
-    ({"base": {}}, "levels bond=relaxed, element=H: .* needs \\['bond'\\]"),
-], ids=["arms_and_factors", "factors_type", "empty_factor", "shared_key", "one_factor_exclusion", "unknown_factor",
+    ({"builder_config": {}}, "levels bond=relaxed, element=H: .* needs \\['bond'\\]"),
+], ids=["recipes_and_factors", "factors_type", "empty_factor", "shared_key", "one_factor_exclusion", "unknown_factor",
         "unknown_level", "exclude_type", "everything_excluded", "too_many_combinations", "unresolved"])
 def test_adaptive_builder_task_refuses_factors_it_cannot_run(change, reason):
     with pytest.raises(ValueError, match=reason):
@@ -368,15 +385,15 @@ def test_adaptive_builder_task_refuses_factors_it_cannot_run(change, reason):
 def test_adaptive_builder_task_accepts_a_setting_every_level_of_a_factor_gives():
     bond = {"stretched": {"settings": {"bond": 2.0}}, "relaxed": {"settings": {"bond": 1.2}}}
     factors = {**FACTORS["factors"], "bond": bond}
-    validate_adaptive_builder_config(dict(FACTORS, base={}, exclude=EXCLUDE, factors=factors))
+    validate_adaptive_builder_config(dict(FACTORS, builder_config={}, exclude=EXCLUDE, factors=factors))
     with pytest.raises(ValueError, match='"exclude" goes with "factors"'):
         validate_adaptive_builder_config(dict(CONFIG, exclude=EXCLUDE))
     with pytest.raises(ValueError, match="exactly one of"):
-        validate_adaptive_builder_config({key: value for key, value in CONFIG.items() if key != "arms"})
+        validate_adaptive_builder_config({key: value for key, value in CONFIG.items() if key != "recipes"})
 
 
 def test_adaptive_builder_task_runs_the_wrapped_builders_check_on_every_allowed_combination():
-    config = dict(FACTORS, builder="tests.helpers.fakes.checked_dimer_builder_task")
+    config = dict(FACTORS, builder_task="tests.helpers.fakes.checked_dimer_builder_task")
     with pytest.raises(ValueError, match="stretched Li"):
         validate_adaptive_builder_config(config)
     validate_adaptive_builder_config(dict(config, exclude=[{"bond": "stretched", "element": "Li"}]))
@@ -386,54 +403,54 @@ def sampled(levels, outcome="completed"):
     return result(levels, outcome, atoms=outcome == "eligible")
 
 
-def test_builder_arms_credit_every_level_a_structure_was_built_from():
+def test_builder_recipes_credit_every_level_a_structure_was_built_from():
     status = {}
-    arms = BuilderArms.for_run(adaptive_builder_task, FACTORS, status)
-    assert status["builder_arm_probabilities"]["bond"] == pytest.approx({"stretched": 0.5, "relaxed": 0.5})
-    assert status["builder_arm_probabilities"]["element"] == pytest.approx({"H": 1 / 3, "He": 1 / 3, "Li": 1 / 3})
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, FACTORS, status)
+    assert status["adaptive_recipe_probabilities"]["bond"] == pytest.approx({"stretched": 0.5, "relaxed": 0.5})
+    assert status["adaptive_recipe_probabilities"]["element"] == pytest.approx({"H": 1 / 3, "He": 1 / 3, "Li": 1 / 3})
     eligible = [sampled({"bond": "stretched", "element": "He"}, "eligible") for _ in range(4)]
     quiet = [sampled({"bond": "relaxed", "element": "H"}) for _ in range(6)]
     failed = [sampled({"bond": "relaxed", "element": "Li"}, "failed"), sampled("stretched")]
-    arms.observe(eligible + quiet + failed, eligible)
-    arms.update(status, FACTORS)
-    assert status["builder_arm_counts"] == {"bond": {"stretched": [4.0, 4.0], "relaxed": [0.0, 7.0]},
-                                            "element": {"H": [0.0, 6.0], "He": [4.0, 4.0], "Li": [0.0, 1.0]}}
-    probabilities = status["builder_arm_probabilities"]
+    recipes.observe(eligible + quiet + failed, eligible)
+    recipes.update(status, FACTORS)
+    assert status["adaptive_recipe_counts"] == {"bond": {"stretched": [4.0, 4.0], "relaxed": [0.0, 7.0]},
+                                                "element": {"H": [0.0, 6.0], "He": [4.0, 4.0], "Li": [0.0, 1.0]}}
+    probabilities = status["adaptive_recipe_probabilities"]
     for factor in ("bond", "element"):
         assert sum(probabilities[factor].values()) == pytest.approx(1.0)
     assert probabilities["bond"]["stretched"] > 0.5 and probabilities["element"]["He"] > 1 / 3
     assert probabilities["element"]["Li"] >= 0.2 / 3 - 1e-9
     # A structure from before an edit removed a factor still counts for the factors it shares.
-    arms.observe([sampled({"bond": "stretched", "size": "big"})], [])
-    assert arms.counts["bond"]["stretched"] == [4.0, 5.0]
-    assert arms.describe().startswith("bond: relaxed ") and "; element: H " in arms.describe()
+    recipes.observe([sampled({"bond": "stretched", "size": "big"})], [])
+    assert recipes.counts["bond"]["stretched"] == [4.0, 5.0]
+    assert recipes.describe().startswith("bond: relaxed ") and "; element: H " in recipes.describe()
 
 
-def test_builder_arms_carry_factors_through_models_restarts_and_edits():
+def test_builder_recipes_carry_factors_through_models_restarts_and_edits():
     status = {}
-    arms = BuilderArms.for_run(adaptive_builder_task, FACTORS, status)
-    arms.observe([sampled({"bond": "stretched", "element": "H"}, "eligible")] * 4,
-                 [sampled({"bond": "stretched", "element": "H"}, "eligible")] * 2)
-    arms.new_generation()
-    arms.update(status, FACTORS)
-    assert status["builder_arm_counts"]["bond"]["stretched"] == [1.0, 2.0]
-    restored = BuilderArms.for_run(adaptive_builder_task, FACTORS, dict(status))
-    assert restored.counts == arms.counts
-    for factor, levels in arms.probabilities.items():
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, FACTORS, status)
+    recipes.observe([sampled({"bond": "stretched", "element": "H"}, "eligible")] * 4,
+                    [sampled({"bond": "stretched", "element": "H"}, "eligible")] * 2)
+    recipes.new_generation()
+    recipes.update(status, FACTORS)
+    assert status["adaptive_recipe_counts"]["bond"]["stretched"] == [1.0, 2.0]
+    restored = AdaptiveRecipes.for_run(adaptive_builder_task, FACTORS, dict(status))
+    assert restored.counts == recipes.counts
+    for factor, levels in recipes.probabilities.items():
         assert restored.probabilities[factor] == pytest.approx(levels)
     # An edit that adds a factor or a level starts it with no counts; one that removes them drops them.
     edited = dict(FACTORS, factors={"bond": FACTORS["factors"]["bond"], "spin": {"low": {}, "high": {}}})
     restored.update(status, edited)
-    assert status["builder_arm_counts"] == {"bond": {"stretched": [1.0, 2.0], "relaxed": [0.0, 0.0]},
-                                            "spin": {"low": [0.0, 0.0], "high": [0.0, 0.0]}}
-    # Switching between arms and factors starts afresh, either way.
-    assert BuilderArms.for_run(adaptive_builder_task, CONFIG, dict(status)).counts == {
+    assert status["adaptive_recipe_counts"] == {"bond": {"stretched": [1.0, 2.0], "relaxed": [0.0, 0.0]},
+                                                "spin": {"low": [0.0, 0.0], "high": [0.0, 0.0]}}
+    # Switching between recipes and factors starts afresh, either way.
+    assert AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, dict(status)).counts == {
         "stretched": [0.0, 0.0], "relaxed": [0.0, 0.0]}
-    arm_status = {}
-    BuilderArms.for_run(adaptive_builder_task, CONFIG, arm_status).observe([result("stretched")], [])
-    assert all(pair == [0.0, 0.0] for levels in BuilderArms.for_run(
-        adaptive_builder_task, FACTORS, dict(arm_status)).counts.values() for pair in levels.values())
-    # The task keeps a factor's probabilities when they cover its levels, and uses the weights otherwise.
+    recipe_status = {}
+    AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, recipe_status).observe([result("stretched")], [])
+    assert all(pair == [0.0, 0.0] for levels in AdaptiveRecipes.for_run(
+        adaptive_builder_task, FACTORS, dict(recipe_status)).counts.values() for pair in levels.values())
+    # The task keeps a factor's probabilities when they cover its levels, and uses the starting shares otherwise.
     current = current_probabilities(factor_settings(FACTORS), {"bond": {"stretched": 0.9, "relaxed": 0.1},
                                                                "element": {"H": 1.0}})
     assert current["bond"] == {"stretched": 0.9, "relaxed": 0.1}
@@ -442,7 +459,7 @@ def test_builder_arms_carry_factors_through_models_restarts_and_edits():
 
 @pytest.mark.integration
 @pytest.mark.slow
-@pytest.mark.parametrize("factored", [False, True], ids=["arms", "factors"])
+@pytest.mark.parametrize("factored", [False, True], ids=["recipes", "factors"])
 def test_adaptive_builder_steers_a_run_toward_settings_that_yield_labels(tmp_path, monkeypatch, factored):
     labeled = []
 
@@ -454,19 +471,20 @@ def test_adaptive_builder_steers_a_run_toward_settings_that_yield_labels(tmp_pat
 
     @python_app(executors=["alf_QM_executor"])
     def qm(molecule_object):
-        labeled.append(molecule_object.get_metadata().get("builder_arm"))
+        labeled.append(molecule_object.get_metadata().get("adaptive_recipe"))
         return fixed_label(molecule_object)
 
-    config = dict(CONFIG, arms={"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}})
+    config = written_config(tmp_path, CONFIG, recipes={"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}})
     if factored:
-        config["factors"] = {"bond": config.pop("arms"), "element": {"H": {}, "He": {"settings": {"element": "He"}}}}
+        config["factors"] = {"bond": config.pop("recipes"),
+                             "element": {"H": {}, "He": {"settings": {"element": "He"}}}}
         config["exclude"] = [{"bond": "stretched", "element": "He"}]
     tasks = dict(restart_tasks(tmp_path, []), builder=adaptive_builder_task, sampler=sampler, qm=qm)
     run = run_alf_driver(
         tmp_path, monkeypatch, **tasks, builder_config=config, bootstrap_set=2, parallel_samplers=4,
         target_queued_QM=4, maximum_builder_structures=2, retraining={"after": 8, "counts": "sampled"},
         gpus_per_node=0, poll_interval=0.1, stop_when=lambda status: status["current_model_id"] >= 4)
-    counts, probabilities = run.status["builder_arm_counts"], run.status["builder_arm_probabilities"]
+    counts, probabilities = run.status["adaptive_recipe_counts"], run.status["adaptive_recipe_probabilities"]
     assert run.status["lifetime_failed_sampler_tasks"] == 0
     if factored:
         # Each structure counts once in every factor.
@@ -476,7 +494,7 @@ def test_adaptive_builder_steers_a_run_toward_settings_that_yield_labels(tmp_pat
         assert {"bond": "stretched", "element": "He"} not in labeled
         counts, probabilities = counts["bond"], probabilities["bond"]
     else:
-        assert counts["stretched"][1] > counts["relaxed"][1], "later builds should favor the arm that yields labels"
+        assert counts["stretched"][1] > counts["relaxed"][1], "later builds should favor the recipe that yields labels"
         assert set(labeled) <= {"stretched", "relaxed"} and "stretched" in labeled
     assert counts["relaxed"][0] == 0 and counts["stretched"][0] > 0
     assert probabilities["stretched"] > 0.6 and probabilities["relaxed"] >= 0.1 - 1e-9
@@ -485,8 +503,9 @@ def test_adaptive_builder_steers_a_run_toward_settings_that_yield_labels(tmp_pat
 @pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.parametrize("stage", ["builder", "single_sampler", "batched_sampler"])
-def test_adaptive_builder_steers_a_run_away_from_an_arm_that_fails(tmp_path, monkeypatch, stage):
-    """The working arm sends one structure in three to QM, so an arm whose failures went uncounted would look better."""
+def test_adaptive_builder_steers_a_run_away_from_a_recipe_that_fails(tmp_path, monkeypatch, stage):
+    """The working recipe sends one structure in three to QM, so a recipe whose failures went uncounted would look
+    better."""
     if stage == "builder":
         fail_stretched_builds(monkeypatch)
     sampled = []
@@ -511,8 +530,8 @@ def test_adaptive_builder_steers_a_run_away_from_an_arm_that_fails(tmp_path, mon
     def qm(molecule_object):
         return fixed_label(molecule_object)
 
-    config = dict(CONFIG, arms={"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}},
-                  adaptation={"exploration": 0.2, "memory": 1.0})
+    config = written_config(tmp_path, CONFIG, recipes={"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}},
+                            adaptive_memory=1.0, seed=0)
     tasks = dict(restart_tasks(tmp_path, []), builder=adaptive_builder_task, qm=qm,
                  sampler=batched_sampler if stage == "batched_sampler" else single_sampler)
     run = run_alf_driver(
@@ -520,30 +539,31 @@ def test_adaptive_builder_steers_a_run_away_from_an_arm_that_fails(tmp_path, mon
         sampler_config={"Escut": 1.0, "Fscut": 1.0}, target_queued_QM=4, maximum_builder_structures=2,
         retraining={"after": 4, "counts": "labels"},
         gpus_per_node=0, poll_interval=0.1, stop_when=lambda status: status["current_model_id"] >= 3)
-    counts, probabilities = run.status["builder_arm_counts"], run.status["builder_arm_probabilities"]
+    counts, probabilities = run.status["adaptive_recipe_counts"], run.status["adaptive_recipe_probabilities"]
     assert counts["stretched"][0] == 0 and counts["stretched"][1] > 0 and counts["relaxed"][0] > 0
     assert probabilities["stretched"] < 0.5 < probabilities["relaxed"]
 
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_adaptive_builder_replaces_bootstrap_seeds_one_arm_fails_to_build(tmp_path, monkeypatch):
-    """Only the failed seeds use spares, and the bootstrap leaves the arms at their configured weights."""
+def test_adaptive_builder_replaces_bootstrap_seeds_one_recipe_fails_to_build(tmp_path, monkeypatch):
+    """Only the failed seeds use spares, and the bootstrap leaves the recipes at their starting shares."""
     fail_stretched_builds(monkeypatch)
-    config = dict(CONFIG, arms={"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}})
-    arms = [draw_arm(f"mol-boot-{n:010d}", {"stretched": 0.5, "relaxed": 0.5}, seed=4) for n in range(40)]
-    needed = next(n for n in range(41) if arms[:n].count("relaxed") == 6)  # seeds that give six structures
-    failures = arms[:needed].count("stretched")
-    # Some builder task draws both arms.
-    assert any(set(arms[n:n + 3]) == {"stretched", "relaxed"} for n in range(0, needed, 3))
+    config = written_config(tmp_path, CONFIG, recipes={"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}})
+    recipes = [draw_recipe(f"mol-boot-{n:010d}", {"stretched": 0.5, "relaxed": 0.5}, seed=4) for n in range(40)]
+    needed = next(n for n in range(41) if recipes[:n].count("relaxed") == 6)  # seeds that give six structures
+    failures = recipes[:needed].count("stretched")
+    # Some builder task draws both recipes.
+    assert any(set(recipes[n:n + 3]) == {"stretched", "relaxed"} for n in range(0, needed, 3))
     tasks = dict(restart_tasks(tmp_path, []), builder=adaptive_builder_task)
     run = run_alf_driver(
         tmp_path, monkeypatch, **tasks, builder_config=config, bootstrap_set=6, finite_bootstrap=True,
         bootstrap_spares=failures, parallel_samplers=3, target_queued_QM=20, maximum_builder_structures=3,
         retraining={"after": 1000, "counts": "labels"}, gpus_per_node=0, poll_interval=0.1,
         stop_when=lambda status: status["current_model_id"] >= 0)
-    assert sorted(stored_ids(tmp_path / "h5")) == [f"mol-boot-{n:010d}" for n in range(needed) if arms[n] == "relaxed"]
-    assert run.status["builder_arm_counts"] == {"stretched": [0, 0], "relaxed": [0, 0]}
+    assert sorted(stored_ids(tmp_path / "h5")) == [f"mol-boot-{n:010d}" for n in range(needed)
+                                                   if recipes[n] == "relaxed"]
+    assert run.status["adaptive_recipe_counts"] == {"stretched": [0, 0], "relaxed": [0, 0]}
 
 
 def test_builder_contract_preserves_requested_ids_in_order_across_draws():
@@ -554,28 +574,29 @@ def test_builder_contract_preserves_requested_ids_in_order_across_draws():
 def test_adaptive_builder_rejects_unusable_inputs_in_preflight():
     with pytest.raises(ValueError, match="sampler_frames"):
         validate_adaptive_builder_config(CONFIG, {"data_by_reference": {"sampler_frames": True, "directory": "spool"}})
-    with pytest.raises(ValueError, match="adaptation"):
-        validate_adaptive_builder_config(dict(CONFIG, adaptation=[]))
-    with pytest.raises(ValueError, match="builder"):
-        validate_adaptive_builder_config(dict(CONFIG, builder="numpy.pi"))
+    with pytest.raises(ValueError, match="builder_task 'numpy.pi' must name an importable builder task"):
+        validate_adaptive_builder_config(dict(CONFIG, builder_task="numpy.pi"))
+    unread = {key: value for key, value in CONFIG.items() if key != "builder_config"}
+    with pytest.raises(ValueError, match="builder_config_path 'dimer.json' hasn't been read"):
+        validate_adaptive_builder_config(dict(unread, builder_config_path="dimer.json"))
 
 
 def test_adaptive_builder_credits_new_generations_once_and_skips_a_failed_training():
     status = {"current_model_id": 2}
-    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, status)
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, status)
     selected = [result("stretched")] * 4
-    arms.observe(selected, selected)
-    arms.update(status, CONFIG)
-    assert arms.counts["stretched"] == [4, 4]
+    recipes.observe(selected, selected)
+    recipes.update(status, CONFIG)
+    assert recipes.counts["stretched"] == [4, 4]
     status["current_model_id"] = 4
-    arms.update(status, CONFIG)
-    arms.update(status, CONFIG)
-    assert arms.counts["stretched"] == [2, 2]
-    assert BuilderArms.for_run(adaptive_builder_task, CONFIG, status).counts == arms.counts
+    recipes.update(status, CONFIG)
+    recipes.update(status, CONFIG)
+    assert recipes.counts["stretched"] == [2, 2]
+    assert AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, status).counts == recipes.counts
 
 
 def test_adaptive_builder_checks_required_settings_only_for_allowed_choices():
-    config = dict(FACTORS, base={}, exclude=[{"bond": "relaxed", "element": ["H", "He", "Li"]}])
+    config = dict(FACTORS, builder_config={}, exclude=[{"bond": "relaxed", "element": ["H", "He", "Li"]}])
     validate_adaptive_builder_config(config)
     assert len(check_builder_task(adaptive_builder_task, builder_config=config, count=2)) == 2
 
@@ -587,8 +608,8 @@ def test_adaptive_builder_preserves_shuffled_replay_across_model_changes(tmp_pat
         group = handle.create_group("dimer")
         group["coordinates"] = [[[0, 0, 0], [d, 0, 0]] for d in (0.8, 1.0, 1.2, 1.4)]
         group["species"] = [1, 1]
-    config = dict(builder="alframework.builders.external_geometry_builder.external_geometry_builder_task",
-                  base={"sources": ["pool.h5"], "selection_mode": "shuffled"}, arms={"same": {}})
+    config = dict(builder_task="alframework.builders.external_geometry_builder.external_geometry_builder_task",
+                  builder_config={"sources": ["pool.h5"], "selection_mode": "shuffled"}, recipes={"same": {}})
     options = dict(builder_config=config, master_directory=str(tmp_path) + "/")
     initial = check_builder_task(adaptive_builder_task, **options)
     later = check_builder_task(adaptive_builder_task, earlier_molecule_ids=2, **options)
@@ -597,18 +618,18 @@ def test_adaptive_builder_preserves_shuffled_replay_across_model_changes(tmp_pat
 
 def test_adaptive_builder_keeps_trials_and_selections_together_across_model_changes():
     status = {"current_model_id": 1}
-    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, status)
+    recipes = AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, status)
     early, late = result("stretched"), result("relaxed", atoms=False)
     for sample in (early, late):
         sample.update_metadata({"cohort_id": "first"})
-    arms.observe([early], [], {"open": [{"cohort_id": "first"}]})
+    recipes.observe([early], [], {"open": [{"cohort_id": "first"}]})
     status["current_model_id"] = 2
-    arms.update(status, CONFIG)
-    assert arms.counts["stretched"] == [0, 0]
-    arms.observe([late], [early], {"open": []})
-    assert arms.counts == {"stretched": [1, 1], "relaxed": [0, 1]}
-    arms.observe([], [], {"open": []})
-    assert arms.counts["stretched"] == [1, 1]
+    recipes.update(status, CONFIG)
+    assert recipes.counts["stretched"] == [0, 0]
+    recipes.observe([late], [early], {"open": []})
+    assert recipes.counts == {"stretched": [1, 1], "relaxed": [0, 1]}
+    recipes.observe([], [], {"open": []})
+    assert recipes.counts["stretched"] == [1, 1]
 
 
 def test_adaptive_builder_bounds_configuration_checks_on_the_allowed_combinations(monkeypatch):
@@ -619,8 +640,71 @@ def test_adaptive_builder_bounds_configuration_checks_on_the_allowed_combination
 
     monkeypatch.setattr(fakes.checked_dimer_builder_task.func, "validate_config", refuse)
     factors = {str(i): many_levels(2) for i in range(25)}
-    config = dict(FACTORS, builder="tests.helpers.fakes.checked_dimer_builder_task", factors=factors)
+    config = dict(FACTORS, builder_task="tests.helpers.fakes.checked_dimer_builder_task", factors=factors)
     with pytest.raises(ValueError, match="33554432"):
         validate_adaptive_builder_config(config)
     # Without a wrapped validator, independent factors are checked without enumerating their product.
     validate_adaptive_builder_config(dict(FACTORS, factors=factors))
+
+
+def adaptive_run(directory, config=None, **master):
+    """Write a run whose adaptive builder reads ``inputs/dimer.json``, and return its master configuration's path."""
+    (directory / "inputs").mkdir(exist_ok=True)
+    (directory / "inputs/dimer.json").write_text(json.dumps({"bond": 1.2, "library_dir": "fragments/"}))
+    config = config or {key: value for key, value in CONFIG.items() if key != "builder_config"}
+    (directory / "builder.json").write_text(json.dumps({"builder_config_path": "inputs/dimer.json", **config}))
+    (directory / "master.json").write_text(json.dumps({"builder_config_path": "builder.json", **master}))
+    return str(directory / "master.json")
+
+
+@pytest.mark.parametrize("master", [{"master_directory": "pwd"}, {}], ids=["master_directory", "working_directory"])
+def test_adaptive_builder_reads_the_file_its_configuration_names_as_the_master_reads_the_others(tmp_path, monkeypatch,
+                                                                                               master):
+    monkeypatch.chdir(tmp_path)
+    builder = load_workflow_configs(adaptive_run(tmp_path, **master), required=False).builder
+    assert builder["builder_config"] == {"bond": 1.2, "library_dir": f"{tmp_path}/fragments/"}
+    validate_adaptive_builder_config(builder)
+    built = build([f"mol-0000-{n:010d}" for n in range(12)], None, builder)
+    assert {m.get_atoms().get_distance(0, 1) for m in built} == {1.2, 2.0}
+    # An edit to the file shows up in the next load, which is how the coordinator notices one.
+    (tmp_path / "inputs/dimer.json").write_text(json.dumps({"bond": 1.4}))
+    assert load_workflow_configs("master.json", required=False).builder["builder_config"] == {"bond": 1.4}
+
+
+def test_adaptive_builder_settings_that_cannot_be_read_are_refused_by_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for key in ("sampler", "QM", "ML"):
+        (tmp_path / f"{key}.json").write_text("{}")
+    paths = {f"{key}_config_path": f"{key}.json" for key in ("sampler", "QM", "ML")}
+    master = adaptive_run(tmp_path, dict(CONFIG, builder_config={"bond": 1.2}), **paths)
+    with pytest.raises(ValueError, match="Remove builder_config from the adaptive builder configuration"):
+        load_workflow_configs(master)
+    master = adaptive_run(tmp_path, {"builder_config_path": "inputs/dimmer.json", "recipes": {"a": {}}}, **paths)
+    with pytest.raises(FileNotFoundError, match="adaptive builder configuration's builder_config_path .*dimmer.json"):
+        load_workflow_configs(master)
+    # A configuration without recipes or factors belongs to another builder, whatever its keys mean there.
+    (tmp_path / "builder.json").write_text(json.dumps({"builder_config_path": "inputs/dimmer.json"}))
+    assert "builder_config" not in load_workflow_configs(master).builder
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_adaptive_builder_uses_an_edit_to_the_wrapped_builders_file_during_a_run(tmp_path, monkeypatch):
+    built = []
+
+    @python_app(executors=["alf_sampler_executor"])
+    def sampler(molecule_object):
+        built.append(round(molecule_object.get_atoms().get_distance(0, 1), 3))
+        return molecule_object
+
+    def stop_when(status):
+        if status["current_model_id"] >= 1:
+            (tmp_path / "dimer.json").write_text(json.dumps({"bond": 1.4}))
+        return 1.4 in built
+
+    config = written_config(tmp_path, CONFIG, recipes={"only": {}})
+    tasks = dict(restart_tasks(tmp_path, []), builder=adaptive_builder_task, sampler=sampler)
+    run = run_alf_driver(tmp_path, monkeypatch, **tasks, builder_config=config, bootstrap_set=2, parallel_samplers=2,
+                         target_queued_QM=2, retraining={"after": 2, "counts": "labels"}, gpus_per_node=0,
+                         poll_interval=0.1, stop_when=stop_when)
+    assert set(built) == {1.2, 1.4} and run.status["lifetime_failed_builder_tasks"] == 0

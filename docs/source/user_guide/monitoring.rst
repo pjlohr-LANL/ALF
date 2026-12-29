@@ -29,9 +29,9 @@ didn't converge, and ``lifetime_failed_sampler_structures`` for trajectories tha
 ``lifetime_failed_ML_tasks`` counts trainings that gave no model, because the task or one of its
 ensemble members failed. ALF prints which, and sampling continues with the older model.
 
-With :ref:`builders-adaptive`, ``builder_arm_probabilities`` holds how likely each arm is to be built
-next. Its ``builder_arm_counts`` entry gives frames selected for QM and trials, discounted at each
-model change according to ``adaptation.memory``. With factors, both fields hold ``{factor: {level: ...}}``.
+With :ref:`builders-adaptive`, ``adaptive_recipe_probabilities`` holds how likely each recipe is to be
+built next. The ``adaptive_recipe_counts`` entry gives frames selected for QM and trials, discounted at each
+model change according to ``adaptive_memory``. With factors, both fields hold ``{factor: {level: ...}}``.
 When a choice yields few labels, check the trajectory summary for rejections and failures. Structures
 that a choice fails to build also count as trials. The coordinator reports the first one for each choice
 unless the whole builder task fails, which counts in ``lifetime_failed_builder_tasks``.

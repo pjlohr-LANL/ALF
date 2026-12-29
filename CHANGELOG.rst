@@ -275,7 +275,8 @@ Improvements
   built-in batched loaders before ALF submits sampling tasks. For local
   novelty, put the wrapped loader's options in ``base_options``.
 - Use ``adaptive_builder_task`` to favor starting structures that yield more
-  frames for QM. Define weighted alternatives or combinations of settings.
+  frames for QM. Define recipes that change settings of a builder's
+  configuration file, with starting shares, or combinations of settings.
   ALF records the choices on each structure and restores counts on restart.
   Choices whose structures fail to build or sample are drawn less often, and
   the structures of the other choices are kept.

@@ -507,35 +507,36 @@ structures that produce frames for QM. For instance, you can adjust how often
 ALF builds small or large cells as an ensemble learns.
 
 In the master configuration, set ``builder_task`` to
-``alframework.builders.adaptive_builder.adaptive_builder_task``. Put the
-wrapped task's import path in ``builder`` in the builder configuration. Move
-its existing settings into ``base``. Define each alternative as a named
-**arm**. Its ``settings`` replace top-level keys of ``base``.
+``alframework.builders.adaptive_builder.adaptive_builder_task`` and
+``builder_config_path`` to the adaptive builder's configuration. That file uses
+the same two keys to name the builder to run and its configuration file, which
+is an ordinary builder configuration. Define each alternative as a named
+**recipe**. Its ``settings`` replace top-level keys of the builder's file.
 
 This example starts with twice as many large cells as small cells on average.
-Cell lengths are in Å. Supply a fragment file in the indicated directory.
+Cell lengths are in Å. The other settings of
+``simple_condensed_phase_builder_task`` stay in ``box_builder.json``.
 
 .. code-block:: json
 
    {
-     "builder": "alframework.builders.builders.simple_condensed_phase_builder_task",
-     "base": {
-       "molecule_library_dir": "fragments/",
-       "solute_molecule_options": [["fragment.xyz"]],
-       "solvent_molecules": {"fragment.xyz": 1.0},
-       "Rrange": [0.6, 0.8]
-     },
-     "arms": {
+     "builder_task": "alframework.builders.builders.simple_condensed_phase_builder_task",
+     "builder_config_path": "box_builder.json",
+     "recipes": {
        "small_cell": {"settings": {"cell_range": [[6, 7], [6, 7], [6, 7]]}},
-       "large_cell": {"weight": 2.0, "settings": {"cell_range": [[9, 10], [9, 10], [9, 10]]}}
+       "large_cell": {"share": 2, "settings": {"cell_range": [[9, 10], [9, 10], [9, 10]]}}
      },
-     "adaptation": {"exploration": 0.2, "memory": 0.5, "seed": 0}
+     "adaptive_fraction": 0.8
    }
 
-ALF draws one arm per molecule ID. The bootstrap uses the configured weights.
-During sampling, the coordinator updates two counts for each arm.
+ALF chooses 80% of the builds adaptively, favoring the recipes whose structures
+send more frames to QM. The other 20% keep the starting shares, so no recipe
+disappears.
 
-* **Trials** count the structures drawn for the arm whose outcome is known.
+ALF draws one recipe per molecule ID. The bootstrap uses the starting shares.
+During sampling, the coordinator updates two counts for each recipe.
+
+* **Trials** count the structures drawn for the recipe whose outcome is known.
   This includes trajectories that finish, that a screen rejects and that
   fail, and structures whose builder or sampler task fails. ALF leaves out
   tasks that Parsl loses with their worker or allocation.
@@ -544,10 +545,11 @@ During sampling, the coordinator updates two counts for each arm.
   measures demand for QM. It cannot tell you how many calculations converge
   or how much the model improves.
 
-An arm that keeps failing is therefore drawn less often, down to its
-exploration share. When the wrapped builder raises an error for one arm, the
-task still returns the structures of the others, and the builder worker's log
-holds the error. ``--test_builder`` lists the IDs that gave no structure.
+A recipe that keeps failing is therefore drawn less often, down to its part of the
+builds that keep the starting shares. When the wrapped builder raises an error for
+one recipe, the task still returns the structures of the others, and the builder
+worker's log holds the error. ``--test_builder`` lists the IDs that gave no
+structure.
 
 Bootstrap outcomes aren't counted. A finite bootstrap treats a structure that
 wasn't built as a failed seed, which ``bootstrap_spares`` can replace.
@@ -556,13 +558,12 @@ For cohort selection, ALF credits trials and selected frames together when
 the cohort closes. A model change while a cohort is open affects earlier
 counts only. The whole cohort contributes at full weight on completion.
 
-For arm *i* with weight *w*\ :sub:`i`, ALF mixes the share suggested by its
-frame yield with its configured share. With exploration fraction ε the
-probability is
+With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
+``share`` values that recipe *i* holds, its probability is
 
 .. math::
 
-   p_i = (1 - \epsilon)\,\frac{w_i r_i}{\sum_j w_j r_j} + \epsilon\,\frac{w_i}{\sum_j w_j},
+   p_i = f\,\frac{s_i r_i}{\sum_j s_j r_j} + (1 - f)\,s_i,
    \qquad r_i = \frac{\text{labels}_i + 1}{\text{trials}_i + 1}.
 
 .. list-table::
@@ -571,47 +572,54 @@ probability is
 
    * - Field
      - Meaning
-   * - ``builder``
-     - Import path of the builder to wrap. It receives the merged settings,
+   * - ``builder_task``
+     - Import path of the builder to run. It receives the merged settings,
        molecule ID or IDs, and any of ``master_directory``, ``current_model_id``,
        ``h5_path``, ``current_h5_id`` and ``earlier_molecule_ids`` it requests.
-   * - ``base``
-     - Shared builder settings. Relative ``*_dir`` and ``*_path`` values here and in
-       the overrides resolve against the master directory.
-   * - ``arms``
-     - Named choices with optional ``settings`` and a positive ``weight`` (default
-       ``1``). Supply either ``arms`` or ``factors``.
+   * - ``builder_config_path``
+     - The builder's configuration file. Its relative ``*_dir`` and ``*_path``
+       values, and those in ``settings``, resolve against the master directory.
+       You can edit the file during a run, as you can the adaptive builder's own.
+       Leave it out if the recipes supply every setting.
+   * - ``recipes``
+     - Named choices with optional ``settings`` and ``share``. Supply either
+       ``recipes`` or ``factors``.
+   * - ``share``
+     - A recipe's starting share of the builds, relative to the others. It must be
+       positive. The default is ``1``.
    * - ``factors``
      - Several choices per structure. See `Factored Choices`_.
    * - ``exclude``
      - With ``factors``, combinations that ALF must skip.
-   * - ``adaptation.exploration``
-     - Fraction of the configured share each arm retains, in (0, 1]. The
-       default is ``0.2``. Set ``1`` for fixed weights.
-   * - ``adaptation.memory``
+   * - ``adaptive_fraction``
+     - Fraction of the builds that ALF chooses adaptively, at least 0 and below 1.
+       The rest keep the starting shares. The default is ``0.8``. Set ``0`` to keep
+       the shares fixed.
+   * - ``adaptive_memory``
      - Fraction of both counts to keep when ALF promotes a new model, in
        [0, 1]. The default is ``0.5``. Set ``0`` to start afresh or ``1`` to retain
        all past observations.
-   * - ``adaptation.seed``
+   * - ``seed``
      - Nonnegative integer, default ``0``. At fixed probabilities, each ID
        draws the same choices regardless of batching. The wrapped builder
        keeps its own seed.
 
-Each structure records ``builder_arm`` and ``builder_arm_probability``. A custom
-sampler must preserve this metadata on its results and candidates. Leave
+Each structure records ``adaptive_recipe`` and ``adaptive_recipe_probability``. A
+custom sampler must preserve this metadata on its results and candidates. Leave
 ``data_by_reference.sampler_frames`` off so that the coordinator receives it.
-The status file saves ``builder_arm_counts`` as ``{arm: [labels, trials]}`` and
-``builder_arm_probabilities`` as ``{arm: probability}`` for restarts. After an
-edit, existing names keep their counts, new names start at zero and removed
-names lose their counts. Use a new name if you change what an arm represents.
+The status file saves ``adaptive_recipe_counts`` as ``{recipe: [labels, trials]}``
+and ``adaptive_recipe_probabilities`` as ``{recipe: probability}`` for restarts.
+After an edit, existing names keep their counts, new names start at zero and
+removed names lose their counts. Use a new name if you change what a recipe
+represents.
 
 Factored Choices
 ~~~~~~~~~~~~~~~~
 
 When many combinations share settings, describe each choice separately.
-For example, replace ``arms`` above with the following two fields to choose
+For example, replace ``recipes`` above with the following two fields to choose
 cell length and initial fragment count. Each **factor** has named levels with
-the same ``settings`` and ``weight`` fields as an arm. Give each setting to
+the same ``settings`` and ``share`` fields as a recipe. Give each setting to
 only one factor.
 
 .. code-block:: json
@@ -645,9 +653,9 @@ it on every allowed combination at startup and after configuration edits.
 In that case, the limit is also 100,000 allowed combinations across all
 factors, including those outside ``exclude``.
 
-With factors, ``builder_arm`` is ``{factor: level}``. The status file holds
+With factors, ``adaptive_recipe`` is ``{factor: level}``. The status file holds
 ``{factor: {level: ...}}`` for both counts and probabilities. Switching between
-``arms`` and ``factors`` resets the counts. Use `Checking Builder Output`_ to
+``recipes`` and ``factors`` resets the counts. Use `Checking Builder Output`_ to
 preview the choices and their recorded probabilities before launching a run.
 
 Surface Builder
@@ -1743,7 +1751,7 @@ You can link from this guide directly to API pages:
 * :doc:`Metal complex builder module <../api_documentation/alframework.builders.metal_complex_builder>`
 * :doc:`Polymer builder module <../api_documentation/alframework.builders.polymer_builder>`
 * :doc:`Adaptive builder module <../api_documentation/alframework.builders.adaptive_builder>`
-* :doc:`Builder arm counts module <../api_documentation/alframework.tools.builder_arms>`
+* :doc:`Adaptive recipe counts module <../api_documentation/alframework.tools.adaptive_recipes>`
 * :doc:`Adsorbate loading and placement module <../api_documentation/alframework.builders.ligand_placement>`
 * :doc:`Vacancy and substitution module <../api_documentation/alframework.builders.point_defects>`
 * :doc:`RDKit condensed-phase module <../api_documentation/alframework.builders.rdkit_condensed_phase_builder>`

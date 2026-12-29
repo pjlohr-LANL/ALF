@@ -9,7 +9,7 @@ A key counts as read when it is a parameter name or a string in ALF's source, in
 task's module or of the Python files beside it, in a module-level collection of strings in one of those modules
 (keys built at import time), or a feature a task declares. A ``*path`` key also counts when its ``*dir`` is read,
 since ALF derives one from the other. The settings a wrapping task passes to the task it runs, such as the adaptive
-builder's ``base`` and arms, are checked like top-level keys. Other nested settings, such as a calculator's ``input``
+builder's file and recipes, are checked like top-level keys. Other nested settings, such as a calculator's ``input``
 block or a network's parameters, aren't checked. The check only warns.
 """
 

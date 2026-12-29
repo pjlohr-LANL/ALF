@@ -108,18 +108,19 @@ def test_a_feature_a_task_declares_counts_as_read():
 
 
 @pytest.mark.parametrize('choices', [
-    {'arms': {'near': {'settings': {'qwzx_level_key': 1.0}}, 'far': {}}},
+    {'recipes': {'near': {'settings': {'qwzx_level_key': 1.0}}, 'far': {}}},
     {'factors': {'bond': {'near': {'settings': {'qwzx_level_key': 1.0}}, 'far': {}}, 'element': {'H': {}}}},
-], ids=['arms', 'factors'])
+], ids=['recipes', 'factors'])
 def test_keys_an_adaptive_builder_passes_to_the_wrapped_builder_are_checked(tmp_path, monkeypatch, choices):
     from alframework.builders.adaptive_builder import adaptive_builder_task
 
     custom_task_module(tmp_path, monkeypatch, 'my_dimers', (
         'def build(moleculeid, builder_config, wobble_amplitude_A=0.1):\n    return moleculeid\n'))
-    config = {'builder': 'my_dimers.build', 'base': {'wobble_amplitude_A': 0.2, 'wobble_amplitud_A': 0.3}, **choices}
+    config = {'builder_task': 'my_dimers.build', 'builder_config_path': 'dimers.json',
+              'builder_config': {'wobble_amplitude_A': 0.2, 'wobble_amplitud_A': 0.3}, **choices}
     line, = unread_key_warnings({'builder': config}, {'builder': adaptive_builder_task})
     assert "'wobble_amplitud_A' (did you mean 'wobble_amplitude_A'?)" in line and "'qwzx_level_key'" in line
-    assert "'wobble_amplitude_A'," not in line and "'arms'" not in line
+    assert "'wobble_amplitude_A'," not in line and "'recipes'" not in line
 
 
 def test_integer_settings_take_python_and_numpy_integers_and_nothing_else():
