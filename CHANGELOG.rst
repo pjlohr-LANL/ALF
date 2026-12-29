@@ -255,6 +255,11 @@ backend for training, sampling and benchmarks.
 Improvements
 ~~~~~~~~~~~~
 
+- Use ``alframework.samplers.batched_reactive.batched_reactive_task`` to
+  optimize the NEB paths of several reactions in one task and label the most
+  uncertain image of each. It takes HIPPYNN, MACE and UMA ensembles. It needs
+  the ``neb`` extra, which installs a tested TorchSim development revision.
+  ``reactive_sampling`` is unchanged.
 - Set ``training_selection`` in the ML configuration to limit each member's
   training set by structure or atom count. HIPPYNN training and HIPPYNN,
   MACE and UMA fine-tuning support random, stratified and custom selection.

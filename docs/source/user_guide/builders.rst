@@ -129,7 +129,7 @@ Use ``simple_cfg_loader_task`` when useful initial structures already exist as
 Use ``load_reactive_task`` for reaction-path workflows. It loads one reactant,
 transition-state, and product triplet, chooses one structure as the current
 configuration, and stores the rest of the reaction context in metadata for the
-reactive sampler.
+reactive samplers.
 
 Use ``rdkit_condensed_phase_builder_task`` only when RDKit is installed and
 SMILES strings are the desired source of molecular fragments. It is optional
