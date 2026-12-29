@@ -17,6 +17,7 @@ from pathlib import Path
 from alframework.ml_interfaces.fine_tuning import (BASIS_FILE, ENERGY_KEY, FORCES_KEY, NTK_DEFAULTS as SHARED_NTK,
                                                    SPLIT_FILE, STRESS_KEY, run_ntk_fit, shard_atoms)
 from alframework.ml_interfaces.torchsim_ensemble import TorchSimBatchedEnsemble
+from alframework.tools.capabilities import declares
 from alframework.tools.config import finite_float, integer
 
 MODEL_NAME = 'mace'
@@ -91,6 +92,7 @@ def require_replay_labels(path):
                          'how to rename them.')
 
 
+@declares('training_selection')
 class MaceFineTuner:
     """Fine-tune a MACE foundation model with MACE's own training. Settings come from ``fine_tune``.
 
@@ -192,6 +194,7 @@ class MaceFineTuner:
         # MACE's recommended options, under any the user sets; recorded in full in the lineage.
         settings['mace_options'] = {**recipe['options'], **options}
         self.settings = settings
+        self._record_ids = settings['ntk'] is not None or settings.get('training_selection') is not None
 
     def validate(self, master_config):
         properties = master_config.get('properties_list') or {}
@@ -245,17 +248,16 @@ class MaceFineTuner:
         """Write every labeled frame in ``shards`` to ``member_dir/train.xyz``, in eV, eV/Å and eV/Å³, with the
         charge and spin multiplicity its shard stores under the names MACE reads."""
         from ase.io import write
-        record = self.settings['ntk'] is not None
         frames = shard_atoms(shards, self.settings['energy_dataset'], self.settings['forces_dataset'],
                              self.settings.get('h5_read_workers'),
                              max_inflight_bytes=self.settings.get('h5_read_max_inflight_bytes'),
-                             include_frame_ids=record, stress_dataset=self.settings['stress_dataset'])
+                             include_frame_ids=self._record_ids, stress_dataset=self.settings['stress_dataset'])
         if not frames:
             raise ValueError('There are no labeled frames to fine-tune on.')
         for atoms in frames:
             atoms.info.update({key: atoms.info[name] for name, key in STATE_KEYS if name in atoms.info})
         from alframework.tools.files import replaced_atomically, write_json_atomic
-        if record:
+        if self._record_ids:
             # Frame IDs go beside the extended XYZ, in the same order, rather than into its comment lines.
             write_json_atomic(Path(member_dir) / FRAMES_FILE, [atoms.info.pop('alf_frame') for atoms in frames])
         path = Path(member_dir) / 'train.xyz'
@@ -289,20 +291,27 @@ class MaceFineTuner:
                 command.append(f'--{key}={value}')
         return command
 
-    def record_split(self, data, member_dir, seed):
-        """Split ``data`` with this copy's seed, write both parts, and record which frames each holds."""
-        from ase.io import read, write
+    def _split_frames(self, data, member_dir, seed):
+        from ase.io import read
 
         from alframework.ml_interfaces.fine_tuning import split_frames
+        frames = read(data, index=':', format='extxyz')
+        selection = self.settings.get('training_selection')
+        if self._record_ids:
+            ids = json.loads((member_dir / FRAMES_FILE).read_text())
+            if len(ids) != len(frames):
+                raise ValueError(f'{member_dir / FRAMES_FILE} lists {len(ids)} frames for {len(frames)} in {data}.')
+            for atoms, frame in zip(frames, ids):
+                atoms.info['alf_frame'] = frame
+        return split_frames(frames, self.settings['valid_fraction'], seed, selection=selection, member_dir=member_dir)
+
+    def record_split(self, data, member_dir, seed):
+        """Split ``data`` with this copy's seed, write both parts, and record which frames each holds."""
+        from ase.io import write
+
         from alframework.tools.files import cached_sha256, write_json_atomic
         member_dir = Path(member_dir)
-        frames = read(data, index=':', format='extxyz')
-        ids = json.loads((member_dir / FRAMES_FILE).read_text())
-        if len(ids) != len(frames):
-            raise ValueError(f'{member_dir / FRAMES_FILE} lists {len(ids)} frames for {len(frames)} in {data}.')
-        for atoms, frame in zip(frames, ids):
-            atoms.info['alf_frame'] = frame
-        train, valid = split_frames(frames, self.settings['valid_fraction'], seed)
+        train, valid = self._split_frames(data, member_dir, seed)
         record = {'version': 1, 'seed': seed, 'ntk': self.settings['ntk'], 'freeze': self.settings['freeze'],
                   'lora': self.settings['lora'], 'replay': self.settings['replay_file'] is not None}
         for name, file, subset in (('train', NTK_TRAIN, train), ('valid', NTK_VALID, valid)):
@@ -317,12 +326,14 @@ class MaceFineTuner:
 
         ALF splits rather than MACE, so ``valid_fraction`` is sized as in every other trainer.
         """
-        from ase.io import read, write
+        from ase.io import write
 
-        from alframework.ml_interfaces.fine_tuning import split_frames
         member_dir = Path(member_dir)
-        train, valid = split_frames(read(data, index=':', format='extxyz'), self.settings['valid_fraction'], seed)
+        train, valid = self._split_frames(data, member_dir, seed)
         for file, subset in ((TRAIN_SPLIT, train), (VALID_SPLIT, valid)):
+            if self.settings.get('training_selection') is not None:
+                for atoms in subset:
+                    atoms.info.pop('alf_frame')
             write(str(member_dir / file), subset, format='extxyz')
         return str(member_dir / TRAIN_SPLIT), str(member_dir / VALID_SPLIT)
 

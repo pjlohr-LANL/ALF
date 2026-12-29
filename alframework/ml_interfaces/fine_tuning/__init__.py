@@ -1,9 +1,10 @@
 """Fine-tune copies of an existing model in ALF's loop, so ALF selects the samples that adapt it.
 
-Each round trains ``n_models`` copies of the original checkpoint on every stored label, each with
-its own seed and validation split. Their disagreement drives sampling and selection exactly as a
-trained ensemble's does, and ``__main__.py`` doesn't change: the bootstrap labels the first
-round, and each later store starts another round from the original checkpoint.
+Each round trains ``n_models`` copies of the original checkpoint, each with its own seed and validation
+split. By default each copy uses its whole training split. An adapter that declares
+``training_selection`` can limit that split using the ML configuration.
+The copies' disagreement drives sampling and acquisition. The bootstrap labels the first round,
+and each later store starts another round from the original checkpoint.
 
 A model family plugs in through an adapter class, named by ``fine_tune.adapter``. It is
 constructed with the validated settings and provides:
@@ -33,6 +34,7 @@ import time
 from pathlib import Path
 
 from alframework.tools import ensemble_training
+from alframework.tools.capabilities import supports
 from alframework.tools.config import finite_float, integer, load_module_from_string
 from alframework.tools.gpu import HIDDEN_MASKS, mask_entries
 from alframework.tools.files import cached_sha256, resolve_path, write_json_atomic
@@ -77,7 +79,8 @@ def fine_tune_settings(ML_config, master_directory=None):
     settings['foundation_model'] = str(resolve_path(settings['foundation_model'], master_directory))
     # Other local files an adapter reads, such as a replay set, are resolved the same way, except the names an
     # adapter declares in MODEL_FILES, which name files inside the foundation model's directory.
-    model_files = getattr(load_module_from_string(settings['adapter']), 'MODEL_FILES', ())
+    adapter = load_module_from_string(settings['adapter'])
+    model_files = getattr(adapter, 'MODEL_FILES', ())
     for key, value in list(settings.items()):
         if key.endswith('_file') and key not in model_files and isinstance(value, str) and value:
             settings[key] = str(resolve_path(value, master_directory))
@@ -92,6 +95,15 @@ def fine_tune_settings(ML_config, master_directory=None):
     from alframework.tools.h5_parallel import read_budget_setting, read_workers_setting
     settings['h5_read_workers'] = read_workers_setting((ML_config or {}).get('h5_read_workers'))
     settings['h5_read_max_inflight_bytes'] = read_budget_setting((ML_config or {}).get('h5_read_max_inflight_bytes'))
+    if 'training_selection' in block:
+        raise ValueError('Move fine_tune.training_selection to training_selection beside fine_tune in the ML config.')
+    if 'training_selection' in ML_config:
+        from alframework.ml_interfaces.training_selection import validate_training_selection
+
+        if not supports(adapter, 'training_selection'):
+            raise ValueError(f"fine_tune.adapter {settings['adapter']!r} does not support training_selection. "
+                             "Remove training_selection or choose an adapter that applies it.")
+        settings['training_selection'] = validate_training_selection(ML_config)
     return settings
 
 
@@ -218,14 +230,22 @@ def _training_shards(settings, h5_dir, h5_path, current_h5_id):
                                              required=ev_units(energy, force, stress))
 
 
-def split_frames(frames, fraction, seed):
+def split_frames(frames, fraction, seed, *, selection=None, member_dir=None):
     """Training and validation frames, split with a copy's seed by :func:`alframework.tools.splits.random_split`, with
-    every element in training."""
+    every element in training. With ``selection``, read frames with ``include_frame_ids=True`` and supply the
+    copy's ``member_dir`` for the selection manifest. Validation frames are held out before selection."""
     from alframework.tools.splits import keep_elements_in_training, random_split
     if len(frames) < 2:
         raise ValueError(f'Fine-tuning with a recorded split needs at least 2 labeled structures, not {len(frames)}.')
     parts = random_split(len(frames), test_size=0, valid_size=fraction, seed=seed)
     train, valid, _ = keep_elements_in_training(parts, [atoms.numbers for atoms in frames])
+    if selection is not None:
+        from alframework.ml_interfaces.training_selection import GEOMETRY_METHODS, select_rows
+
+        structures = (frames[i] for i in train) if selection.get('method') in GEOMETRY_METHODS else None
+        rows = select_rows(selection, [frames[i].info['alf_frame'] for i in train],
+                           [frames[i].numbers for i in train], member_dir, split_seed=seed, structures=structures)
+        train = train[rows]
     return [frames[i] for i in train], [frames[i] for i in valid]
 
 
@@ -405,7 +425,8 @@ def fine_tune_ensemble(ML_config, h5_dir, model_path, current_training_id, gpus_
     return completed, int(current_training_id)
 
 
-@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes'), validate_config=validate_fine_tune_config)
+@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
+          validate_config=validate_fine_tune_config)
 def fine_tune_ensemble_task(ML_config, h5_dir, model_path, current_training_id, gpus_per_node=None,
                             h5_path=None, current_h5_id=None, master_directory=None):
     """Fine-tune ``fine_tune.n_models`` copies of the foundation model on one node.
@@ -439,7 +460,7 @@ def _fine_tune_member_layout(ML_config):
     return (ML_config.get('fine_tune') or {}).get('device', 'cuda'), 1, 1
 
 
-@alf_join_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes'),
+@alf_join_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
                validate_config=validate_fine_tune_config, member_layout=_fine_tune_member_layout)
 def fine_tune_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id, gpus_per_node=None,
                                       master_directory=None, member_retries=1, h5_path=None, current_h5_id=None):

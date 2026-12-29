@@ -750,6 +750,25 @@ def test_ground_state_training_refuses_a_train_eval_fraction_that_selects_no_fra
     ml.check_train_eval_fraction(10, 0.1)
 
 
+@pytest.mark.parametrize("excited", [False, True])
+def test_training_selection_refuses_a_limit_too_small_for_hippynn_evaluation(excited):
+    def validate(**options):
+        config = _config(training_selection={"method": "random", "max_structures": 4}, **options)
+        if excited:
+            ml.validate_excited_state_training_config(config, _properties())
+        else:
+            ml.validate_ground_state_training_config(config)
+
+    with pytest.raises(ValueError, match=r"training_selection.max_structures.*4.*fraction_train_eval.*0.1"):
+        validate()
+    validate(controller_options={"fraction_train_eval": 0.25})
+    validate(gpus_per_member=2)
+    if excited:
+        validate(fraction_train_eval=0.25)
+        with pytest.raises(ValueError, match="training_selection.max_structures"):
+            validate(fraction_train_eval=0.25, controller_options={"fraction_train_eval": 0.1})
+
+
 def test_members_load_concurrently_without_changing_directory(tmp_path, monkeypatch):
     barrier = threading.Barrier(2)
     directory = Path.cwd()
@@ -964,6 +983,63 @@ def test_larger_molecules_match_upstream_hippynn_reader(tmp_path, readers):
     assert set(actual.arr_dict) == set(expected.arr_dict)
     for key, value in expected.arr_dict.items():
         np.testing.assert_array_equal(actual.arr_dict[key].numpy(), value.numpy())
+
+
+@pytest.mark.parametrize("method", ["random", "fps", "environments"])
+def test_training_selection_replays_only_selected_and_held_out_rows(tmp_path, readers, monkeypatch, method):
+    from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection
+    from alframework.ml_interfaces.training_selection import validate_training_selection
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "data.h5"
+    schema = write_dataset(path, sizes=(3, 6, 4), custom=True)
+    with h5py.File(path, "a") as handle:
+        for group in handle.values():
+            group.move("cell", "lattice")
+            group["pbc"] = [[True] * 3, [False] * 3]
+    db = readers[0](str(tmp_path), inputs=["xyz", "Z", "lattice"], targets=["energy", "grad"], quiet=True,
+                    seed=1, record_frame_groups=True, cell_key="lattice", **schema)
+    original = db.arr_dict["indices"].numpy().copy()
+    db.make_explicit_split("failed_cut_grad", db.arr_dict["indices"][[0]])
+    db.apply_split_indices({"test": [2], "valid": [3]})
+    seen = []
+
+    def periodicity(atoms, *, species, settings):
+        seen.append(atoms)
+        value = [float(atoms.pbc.all())]
+        return value if method == "fps" else [value] * len(atoms)
+
+    config = {"training_selection": {"method": method, "max_structures": 2}}
+    if method != "random":
+        monkeypatch.setattr(sys.modules[__name__], "periodicity", periodicity, raising=False)
+        config["training_selection"]["features"] = {"method": f"{__name__}.periodicity"}
+    if method == "environments":
+        config["training_selection"]["tolerance"] = 0.5
+    apply_training_selection(db, validate_training_selection(config), original, "Z", 1)
+    selected = db.splits["train"]["indices"].tolist()
+    assert len(selected) == 2 and set(selected) <= {1, 4, 5}
+    if method != "random":
+        # Row 4 is the only periodic training frame.
+        assert selected == [1, 4] if method == "fps" else 4 in selected
+        assert [len(atoms) for atoms in seen] == [3, 4, 4]
+        for atoms, first, periodic in zip(seen, [9, 200, 212], [False, True, False], strict=True):
+            np.testing.assert_array_equal(atoms.positions, first + np.arange(3 * len(atoms)).reshape(-1, 3))
+            np.testing.assert_array_equal(atoms.cell, 10 * np.eye(3))
+            np.testing.assert_array_equal(atoms.pbc, periodic)
+    selection = json.loads((tmp_path / "training_selection.json").read_text())
+    groups = selection["files"][0]["groups"]
+    assert [(group["path"], row) for group in groups for row in group["rows"]] == [
+        (f"/group-{i // 2}", i % 2) for i in selected
+    ]
+    replay = pickle.loads(pickle.dumps(db.restarter)).attempt_restart()
+    for name, expected in {"train": selected, "valid": [3], "test": [2]}.items():
+        assert replay.splits[name]["indices"].tolist() == expected
+        np.testing.assert_array_equal(replay.splits[name]["grad"], db.splits[name]["grad"])
+    with h5py.File(path, "a") as handle:
+        handle["group-0"]["energy"][1] += 1.0
+    with pytest.raises(RuntimeError) as error:
+        db.restarter.attempt_restart()
+    assert "data.h5" in str(error.value.__cause__)
 
 
 def test_alfs_hippynn_reader_refuses_a_stress_on_a_frame_that_isnt_periodic(tmp_path, readers):
@@ -2246,6 +2322,9 @@ def test_separate_test_set_matches_the_training_arrays_and_leaves_them_alone(tmp
     before = {key: value.clone() for key, value in arrays.items()}
     database.make_random_split("valid", 0.25)
 
+    missing = dict(db_info, targets=["reference_energy"])
+    with pytest.raises(ValueError, match="reference_energy"):
+        ml.use_separate_test_set(database, str(tmp_path / "test"), missing, schema, "species", "reference_energy")
     ml.use_separate_test_set(database, str(tmp_path / "test"), db_info, schema, "species", "energy")
 
     test, train = database.splits["test"], database.splits["train"]
@@ -2280,6 +2359,31 @@ def test_ntk_training_geometry_reads_only_the_probes_needed_for_the_fit(monkeypa
         assert frame.info["hessian"] is True
     else:
         np.testing.assert_array_equal(frame.info["hessian_probes"], [[[0, 1, 2], [6, 7, 8]], [[3, 4, 5], [9, 10, 11]]])
+
+
+@pytest.mark.real_model
+@pytest.mark.hippynn_only
+@pytest.mark.slow
+def test_selection_reloads_a_ground_state_member_with_validation_and_no_test_split(tmp_path):
+    pytest.importorskip("hippynn")
+    from tests.helpers.hippynn import TINY_NETWORK, write_water_shard
+
+    write_water_shard(tmp_path / "data")
+    member = tmp_path / "model-01"
+    ml.train_HIPNN_model(str(member), str(tmp_path / "data"), energy_key="energy", coordinates_key="coordinates",
+                         species_key="species", force_key="forces", network_params=dict(TINY_NETWORK),
+                         device_string="cpu", valid_size=0.25, test_size=0, model_id=1,
+                         controller_options=dict(batch_size=4, eval_batch_size=4, max_epochs=1,
+                                                 termination_patience=10, fraction_train_eval=1.0),
+                         plot_every=1000, training_selection={"method": "random", "max_structures": 6})
+    restored = _reload_checkpoint(SimpleNamespace(member=member))["database"]
+    assert set(restored.splits) == {"train", "valid"}
+    selection = json.loads((member / "training_selection.json").read_text())
+    assert selection["split_seed"] == ml.model_member_seed({}, 1)
+    assert selection["eligible_count"] == 12 and selection["selected_count"] == 6
+    assert restored.splits["train"]["indices"].tolist() == selection["files"][0]["groups"][0]["rows"]
+    expected = np.random.default_rng(selection["split_seed"]).permutation(16)[:4]
+    assert restored.splits["valid"]["indices"].tolist() == sorted(expected)
 
 
 @pytest.mark.real_model
@@ -2347,13 +2451,26 @@ def test_ground_state_ntk_uses_exact_training_rows_and_scores_at_checks(tmp_path
                          controller_options=dict(batch_size=4, eval_batch_size=4, max_epochs=1,
                                                  termination_patience=10, fraction_train_eval=1.0),
                          plot_every=1000, h5_test_dir=None if heldout is None else str(heldout),
-                         record_ntk_training_split=True)
+                         record_ntk_training_split=True,
+                         training_selection={"method": "fps", "max_structures": 12,
+                                             "features": {"method": "radial"}} if periodic else None)
 
     manifest_path = member / ntk_basis.MANIFEST_FILE
     manifest_text = manifest_path.read_text()
     manifest = json.loads(manifest_text)
     [source] = manifest["files"]
     assert source["path"] == str(shard)
+    if periodic:
+        selection = json.loads((member / "training_selection.json").read_text())
+        assert selection["split_seed"] == ml.model_member_seed({}, 0)
+        assert selection["selected_count"] == 12 and selection["eligible_count"] == 22
+        assert selection["files"] == [source]
+        restored = _reload_checkpoint(SimpleNamespace(member=member))["database"]
+        for name in ("train", "valid", "test"):
+            for key in ("indices", "coordinates", "energy", "forces"):
+                np.testing.assert_array_equal(restored.splits[name][key], observed[name][key])
+    else:
+        assert not (member / "training_selection.json").exists()
     assert 0 not in next(group["rows"] for group in source["groups"] if group["path"] == "/water")
     with pytest.raises(ValueError, match="ntk_basis prepare"):
         ntk_basis.load_hippynn_ground_state_ntk_estimator(member.parent)
@@ -2662,7 +2779,8 @@ def test_excited_state_ntk_refits_on_split_or_fit_changes(two_state_ensemble, tm
 
 
 @pytest.mark.slow
-def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, tmp_path):
+@pytest.mark.parametrize("select", [False, True])
+def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, tmp_path, select):
     # Only the split matters here: one epoch, no plots. This seed alone would hold out the only frame with fluorine.
     data = tmp_path / "data"
     shutil.copytree(two_state_ensemble.data, data)
@@ -2677,11 +2795,21 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
                   valid_size=0.2, test_size=0.2, max_epochs=1, exports={"pdf": False, "png": False, "csv": False})
     config.update(mixed_molecules=True, random_seed=0,
                   network_params=dict(config["network_params"], possible_species=[0, 1, 8, 9]))
+    if select:
+        config["training_selection"] = {"method": "fps", "max_structures": 5, "features": {"method": "radial"}}
     member = tmp_path / "model-00"
     ml.train_single_excited_state_model(model_id=0, model_dir=str(member), h5_train_dir=str(data),
                                         properties_list=_properties(with_gap=True), ML_config=config)
     manifest = json.loads((member / "training_input_manifest.json").read_text())
     assert manifest["split_method"]["method"] == "gap_stratified"
+    if select:
+        selection = json.loads((member / "training_selection.json").read_text())
+        assert selection["split_seed"] == 0
+        assert selection["selected_count"] == len(manifest["splits"]["train"]) == 5
+        assert selection["eligible_count"] > selection["selected_count"]
+        assert len(manifest["filtered_indices"]) == 1
+        assert sorted(manifest["retained_indices"] + manifest["unselected_indices"]
+                      + manifest["filtered_indices"]) == list(range(13))
     assert sorted(sum(manifest["splits"].values(), [])) == manifest["retained_indices"]
     assert all(len(manifest["splits"][name]) >= 1 for name in ("train", "valid", "test"))
     assert [frame["group"] for frame in manifest["frames"]].index("rare") in manifest["splits"]["train"]

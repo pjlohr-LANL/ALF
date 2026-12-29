@@ -170,7 +170,8 @@ How much work the loop keeps in flight, when it retrains, and when it stops.
        but weren't stored yet are stored in one last shard, which no model trained
        on. If the last training fails, ALF exits with code 1 and names the newest
        model it has. If that training failed, or the run was stopped during it,
-       starting the run again repeats it on every stored label. Sampler and QM
+       starting the run again repeats it from the stored labels, applying any
+       :ref:`training_selection <training-selection>`. Sampler and QM
        work still running isn't stored. Labels are counted when a batch is stored,
        so a run overshoots by up to one batch, plus that last shard. A batch holds
        the labels of at least one round (``retraining``), and more still when
@@ -495,7 +496,7 @@ To continue a run that stopped, run the same command again. No files need
 editing.
 
 * **Finished labels are kept.** ALF publishes a new shard in ``h5_dir`` only between
-  trainings, so that every ensemble member trains on the same data. Until then,
+  trainings, so that every ensemble member reads the same shards. Until then,
   finished labels are held in ``held_labels_dir`` or private HDF5 parts, depending
   on the storage mode. A restart includes those labels in the next shard.
   ALF collects finished labels at each poll (``poll_interval``). When it's

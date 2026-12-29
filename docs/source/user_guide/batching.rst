@@ -87,9 +87,10 @@ the configuration files, and an edit to it waits for a restart.
 Sizing Training
 ~~~~~~~~~~~~~~~
 
-Every ensemble member trains on all of a round's labels, so the work per GPU of an epoch
-is the labels per GPU of a member. ``labels_per_member_gpu`` holds it fixed as a run grows,
-which is weak scaling for training:
+ALF sizes each member from the round's label count. ``labels_per_member_gpu`` holds
+the number of new labels per GPU fixed as the round size grows. This is weak scaling
+for training. :ref:`Training selection <training-selection>` can reduce the work per
+epoch without reducing the number of GPUs requested.
 
 .. code-block:: json
 

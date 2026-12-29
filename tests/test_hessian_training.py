@@ -283,6 +283,7 @@ def test_hessian_loss_is_added_to_a_model_with_charges(trained_charge_ensemble):
 @needs_hessian_nodes
 @pytest.mark.parametrize("form", ["projected", "full"])
 def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
+    import json
     from alframework.ml_interfaces.fine_tuning.hippynn import HippynnFineTuner
     from alframework.ml_interfaces.hippynn import interface as ml
 
@@ -298,9 +299,25 @@ def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
     ml.train_HIPNN_model(str(member), str(tmp_path / "data"), energy_key="energy", coordinates_key="coordinates",
                          species_key="species", force_key="forces", network_params=dict(TINY_NETWORK),
                          hvp_mae_loss_weight=0.25, hvp_rmse_loss_weight=0.,
+                         training_selection={"method": "random", "max_structures": 6},
+                         record_ntk_training_split=True,
                          device_string="cpu", valid_size=0.25, test_size=0.25, plot_every=1000,
                          controller_options=dict(batch_size=4, eval_batch_size=4, max_epochs=2,
                                                  termination_patience=10, fraction_train_eval=1.0), **keys)
+    restored = compat.load_checkpoint(str(member / "experiment_structure.pt"), str(member / "best_checkpoint.pt"),
+                                      map_location="cpu", restart_db=True)["database"]
+    manifest = json.loads((member / "ntk_training_split.json").read_text())
+    selection = json.loads((member / "training_selection.json").read_text())
+    assert manifest["files"] == selection["files"]
+    assert manifest["training_structure_count"] == len(restored.splits["train"]["indices"]) == 6
+    assert len(restored.splits["test"]["indices"]) == 4
+    for name in ("train", "valid", "test"):
+        split = restored.splits[name]
+        if form == "projected":
+            assert split["hvp_1"].shape == split["hvp_probes_1"].shape == split["coordinates"].shape
+        else:
+            size = 3 * split["species"].shape[1]
+            assert split["hessian"].shape == (len(split["indices"]), size, size)
     modules = compat.checkpoints().load_saved_tensors(str(member / "experiment_structure.pt"),
                                                       str(member / "best_model.pt"),
                                                       map_location="cpu")[0]["training_modules"]
@@ -416,3 +433,38 @@ def test_hippynn_fine_tuning_allows_hessian_basis_rows_only_with_hessian_labels(
     block.update(hvp_key="hvp", hvp_probe_key="hvp_probes", hvp_mae_loss_weight=0., hvp_rmse_loss_weight=0.)
     with pytest.raises(ValueError, match="hvp_mae_loss_weight.*hvp_rmse_loss_weight.*positive"):
         HippynnFineTuner(fine_tuning.fine_tune_settings({"fine_tune": block}))
+
+
+@pytest.mark.slow
+@needs_hessian_nodes
+@pytest.mark.parametrize("projected", [True, False])
+def test_selected_fine_tuning_rows_replay_their_hessian_labels_and_external_holdout(tmp_path, trained_ensemble,
+                                                                                   monkeypatch, projected):
+    import pickle
+    import hippynn.experiment
+    from alframework.ml_interfaces import fine_tuning
+    from alframework.ml_interfaces.fine_tuning.hippynn import fine_tune_hippynn_member
+
+    labels, holdout = tmp_path / "data", tmp_path / "holdout"
+    properties = PROJECTED if projected else FULL
+    write_shards(labels, properties)
+    write_shards(holdout, properties, count=6, seed=9)
+    keys = dict(hvp_key="hvp", hvp_probe_key="hvp_probes") if projected else dict(hessian_key="hessian")
+    config = {"fine_tune": dict(adapter="alframework.ml_interfaces.fine_tuning.hippynn.HippynnFineTuner",
+                                foundation_model=str(trained_ensemble), device="cpu", E0s="foundation",
+                                h5_test_dir=str(holdout), **keys)}
+    config["training_selection"] = {"method": "random", "max_structures": 10}
+    tuner = fine_tuning.load_adapter(fine_tuning.fine_tune_settings(config))
+    member = tmp_path / "copy"
+    captured = []
+    monkeypatch.setattr(hippynn.experiment, "setup_and_train", lambda database, **_: captured.append(database))
+    fine_tune_hippynn_member(dict(source=str(tuner.source(0)), data=tuner.prepare_data(
+        [str(labels / "data-0000.h5")], member), member_dir=str(member), seed=0, device="cpu", settings=tuner.settings))
+    [database] = captured
+    replay = pickle.loads(pickle.dumps(database.restarter)).attempt_restart()
+    for split, count in (("train", 10), ("valid", 2), ("test", 6)):
+        original, restored = database.splits[split], replay.splits[split]
+        assert len(original["indices"]) == count
+        columns = ("hvp_0", "hvp_1", "hvp_probes_0", "hvp_probes_1") if projected else ("hessian",)
+        for key in ("indices", "coordinates", *columns):
+            torch.testing.assert_close(restored[key], original[key])

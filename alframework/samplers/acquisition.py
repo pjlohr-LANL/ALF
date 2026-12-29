@@ -487,7 +487,8 @@ def fps_select(candidates, k):
     """
     if not candidates:
         return []
-    from alframework.builders.rdkit_molecules_builder import farthest_point_order, pair_descriptor
+    from alframework.tools.farthest_point import farthest_point_order
+    from alframework.tools.structure_features import pair_descriptor
     ordered = sorted(candidates, key=lambda candidate: (str(candidate["trajectory_id"]), int(candidate["step"])))
     if any(np.any(candidate["pbc"]) for candidate in ordered):
         raise ValueError("FPS cohort selection supports nonperiodic molecules only.")

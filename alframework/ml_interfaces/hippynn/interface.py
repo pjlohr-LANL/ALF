@@ -21,7 +21,6 @@ checkpoint reloads. Legacy checkpoint support lives in :mod:`alframework.ml_inte
 from __future__ import annotations
 
 import contextlib
-from functools import partial
 import multiprocessing
 import re
 import numpy as np
@@ -36,6 +35,7 @@ from typing import Any, NamedTuple
 from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS, canonical_orders
 from alframework.tools import ensemble_training
 from alframework.ml_interfaces.hippynn import compat
+from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection, validate_selection
 from alframework.tools.excited_state_schema import derive_state_property_table, derive_gap_property_table
 from alframework.tools.files import cached_sha256, write_json_atomic
 from alframework.tools.data_shards import PAIR_INDEX_DATASET, STRUCTURE_STATE_DATASETS
@@ -78,7 +78,7 @@ def __getattr__(name):
                      quiet=False, driver='core', coordinates_key='coordinates', atom_keys=(),
                      excited_state_properties=None, retained_indices=None, read_workers=None,
                      max_inflight_bytes=None, split_indices=None, record_frame_groups=False,
-                     mixed_molecules=False, stress_key=None, cell_key='cell', **kwargs):
+                     mixed_molecules=False, stress_key=None, cell_key='cell', selection_replay=None, **kwargs):
             self.directory = directory
             self.inputs, self.targets = inputs, targets
             self.species_key = species_key
@@ -94,6 +94,7 @@ def __getattr__(name):
             self.max_inflight_bytes = max_inflight_bytes
             self.alf_frame_manifest = []
             self.alf_frame_groups = [] if record_frame_groups else None
+            self._explicit_boundaries = {}
             self.atom_keys = tuple(dict.fromkeys(('coordinates', 'forces', 'charges', coordinates_key,
                                                  *(key for key in atom_keys if key is not None))))
             if not files:
@@ -101,6 +102,12 @@ def __getattr__(name):
                 if not files:
                     raise FileNotFoundError(f"No ALF HDF5 shards were found in {str(directory)!r}.")
             self.files = files
+            if selection_replay is not None:
+                from alframework.tools.label_hdf5 import shard_fingerprint
+                for path, expected in selection_replay['fingerprints'].items():
+                    if shard_fingerprint(path) != expected:
+                        raise ValueError(f'{path} changed since training selection. Restore the original shard '
+                                         'and its parts before reloading this checkpoint.')
             arr_dict = self.load_arrays(allow_unfound=allow_unfound, quiet=quiet)
             Database.__init__(self, arr_dict, inputs, targets, *args, **kwargs, quiet=quiet,
                               allow_unfound=allow_unfound)
@@ -115,6 +122,20 @@ def __getattr__(name):
             if excited_state_properties is not None:
                 self.restarter.kwargs.update(excited_state_properties=excited_state_properties,
                                             retained_indices=retained_indices, mixed_molecules=mixed_molecules)
+            if selection_replay is not None:
+                self.restarter.kwargs.update(selection_replay=selection_replay, retained_indices=retained_indices,
+                                            cell_key=cell_key)
+                if excited_state_properties is None:
+                    self.inputs, self.targets = selection_replay['inputs'], selection_replay['targets']
+                    targets = (selection_replay['energy_key'], selection_replay['quadrupole_key'],
+                               selection_replay.get('hessian_training'), selection_replay.get('probe_count'))
+                    _prepare_ground_targets(self, *targets)
+                    if selection_replay['test_restarter'] is not None:
+                        external = selection_replay['test_restarter'].attempt_restart()
+                        external.inputs, external.targets = self.inputs, self.targets
+                        _prepare_ground_targets(external, *targets)
+                        external.split_the_rest('test')
+                        self.splits['test'] = external.splits['test']
             if split_indices is not None:
                 # An explicit (for example gap-stratified) split, replayed exactly on a checkpoint restart.
                 self.apply_split_indices(split_indices)
@@ -122,12 +143,20 @@ def __getattr__(name):
         def apply_split_indices(self, split_indices):
             import torch
             for name in ('test', 'valid'):
-                self.make_explicit_split(name, torch.as_tensor(np.asarray(split_indices[name], dtype=int)))
+                if name in split_indices:
+                    self.make_explicit_split(name, torch.as_tensor(np.asarray(split_indices[name], dtype=int)))
             self.split_the_rest('train')
             self.restarter.kwargs.pop('test_size', None)
             self.restarter.kwargs.pop('valid_size', None)
-            self.restarter.kwargs.update(split_indices={name: [int(i) for i in split_indices[name]]
-                                                        for name in ('test', 'valid')})
+            self.restarter.kwargs.update(split_indices={name: [int(i) for i in indices]
+                                                        for name, indices in split_indices.items()})
+
+        def _record_boundary(self, file, group):
+            # An explicit pbc can override a box. Neither pbc nor an isolated molecule's box is a model input.
+            if 'pbc' in group:
+                address = (str(Path(file).resolve()), group['path'])
+                self._explicit_boundaries[address] = {key: group[key] for key in ('pbc', self.cell_key or 'cell')
+                                                      if key in group}
 
         def _extract_groups(self, file, species_key, permit_only):
             from collections import Counter
@@ -137,7 +166,7 @@ def __getattr__(name):
             keys = set(permit_only) | {species_key} if permit_only and species_key is not None else None
             if keys is not None and self.cell_key is None:
                 keys |= {'pbc', 'cell'}
-            elif keys is not None and self.stress_key is not None:
+            elif keys is not None and (self.stress_key is not None or self.alf_frame_groups is not None):
                 keys |= {'pbc', self.cell_key}
             group_keys = {self.coordinates_key, species_key} - {None}
             n_atoms_max, batches, counter = 0, [], Counter()
@@ -169,6 +198,7 @@ def __getattr__(name):
                     counter[key] += value.shape[0]
                     batch[key] = value
                 if self.alf_frame_groups is not None:
+                    self._record_boundary(file, group)
                     self.alf_frame_groups.append((str(Path(file).resolve()), group['path'],
                                                   len(batch[self.coordinates_key])))
                 batches.append(batch)
@@ -193,6 +223,7 @@ def __getattr__(name):
                 workers = 1
             for batch in read_shard(file, keys, workers, group_keys={self.coordinates_key, species_key},
                                     sort_groups=True, max_inflight_bytes=self.max_inflight_bytes):
+                self._record_boundary(file, batch)
                 name = batch.pop('path').lstrip('/') or '/'
                 context = f'{file}:{name}'
                 if self.coordinates_key not in batch or species_key not in batch:
@@ -292,11 +323,12 @@ def __getattr__(name):
             axes = atom_axes(files, self.species_key, self.coordinates_key, self.atom_keys)
             arrays = assemble_label_arrays(batches, axes, self.species_key, self.coordinates_key)
             arrays = self._filter_arrays(arrays, allow_unfound=allow_unfound, quiet=quiet)
-            if self.excited_state_properties is not None and self.retained_indices is not None:
+            if self.retained_indices is not None:
                 indices = np.asarray(self.retained_indices, dtype=int)
                 arrays = {key: value[indices] for key, value in arrays.items()}
-                arrays['indices'] = indices
-                self.alf_frame_manifest = [self.alf_frame_manifest[i] for i in indices]
+                arrays.setdefault('indices', indices)
+                if self.excited_state_properties is not None:
+                    self.alf_frame_manifest = [self.alf_frame_manifest[i] for i in indices]
             return arrays
 
         def _filter_arrays(self, arrays, allow_unfound=False, quiet=False):
@@ -504,6 +536,8 @@ def train_HIPNN_model(model_dir,
                       shards = None,
                       record_ntk_training_split = False,
                       *,
+                      training_selection=None,
+                      model_id=0,
                       stress_key=None,
                       stress_mae_loss_weight = 1e2,
                       stress_rmse_loss_weight = 1e2,
@@ -539,6 +573,8 @@ def train_HIPNN_model(model_dir,
         stress_key (str): Stress key inside the HDF5 dataset, a periodic cell's stress in eV/Å³ in ASE's Voigt order
             and sign, ``(1/V) dE/dε``. Needs ``cell_key``. Leave as None to train without stress.
         record_ntk_training_split (bool): Save the exact training rows for explicit NTK basis preparation.
+        training_selection (dict): Optional subset policy applied to the training split before fitting.
+        model_id (int): Ensemble member index used to seed the split when selection is enabled.
         hipnn_order (str): ``'scalar'`` (HIP-NN), ``'vector'`` or ``'quadradic'`` (HIP-NN-TS), or ``'hiphop'``
             (HIP-HOP-NN, which also reads ``l_max``, ``n_max`` and ``group_norm`` from ``network_params``).
         first_is_interacting (bool): Keep the interacting layers' energy readouts at their initial scale. Either way,
@@ -609,6 +645,10 @@ def train_HIPNN_model(model_dir,
                          'so set cell_key to the cell dataset ("cell").')
     if type(record_ntk_training_split) is not bool:
         raise ValueError('record_ntk_training_split must be a boolean.')
+    if training_selection is not None:
+        training_selection = validate_selection(dict(training_selection=training_selection,
+                                                     controller_options=controller_options,
+                                                     gpus_per_member=gpus_per_member))
     from alframework.tools.h5_parallel import read_budget_setting, read_workers_setting
     from alframework.ml_interfaces.hippynn.lightning import option_setting
     read_workers_setting(h5_read_workers)
@@ -917,14 +957,18 @@ def train_HIPNN_model(model_dir,
                                    max_inflight_bytes=h5_read_max_inflight_bytes, stress_key=stress_key,
                                    cell_key=cell_key)
             prepared = _PreparationTimer()
-            split_seed = int(np.random.randint(1e9))
-            database = ALFPyAniDirectoryDB(directory=h5_train_dir,files=shards,allow_unfound=True,quiet=False,seed=split_seed,inputs=None,targets=None,
-                                           record_frame_groups=record_ntk_training_split, **database_schema)
+            # Compare selectors on identical holdouts for each member, independent of the selection seed.
+            split_seed = (model_member_seed({}, model_id) if training_selection is not None
+                          else int(np.random.randint(1e9)))
+            track_frames = record_ntk_training_split or training_selection is not None
+            database = ALFPyAniDirectoryDB(directory=h5_train_dir, files=shards, allow_unfound=True, quiet=False,
+                                           seed=split_seed, inputs=None, targets=None,
+                                           record_frame_groups=track_frames, **database_schema)
             prepared('reading the HDF5 data')
             
             #Ensure that species array is int64 for indexing
             arrays = database.arr_dict
-            if record_ntk_training_split:
+            if track_frames:
                 original_indices = arrays['indices'].cpu().numpy().copy()
 
             arrays[species_key] = arrays[species_key].to(torch.int64)   # or .long()
@@ -940,39 +984,9 @@ def train_HIPNN_model(model_dir,
                 database.arr_dict[curK] = database.arr_dict[curK][min_dists_flag]
             prepared('screening close atoms')
                 
-            n_atoms = (
-              arrays[species_key]          # tensor
-              .to(torch.bool)              # cast to bool
-              .to(torch.int32)             # or .int() / .to(torch.int64) as you prefer
-              .sum(dim=1)                  # sum along atom axis
-             )
-
-            if not( energy_key+"peratom" in list(arrays.keys())):
-                arrays[energy_key+"peratom"] =  arrays[energy_key] / n_atoms
-
-            for k, v in arrays.items():
-                if v.dtype == torch.float64:
-                    arrays[k] = v.to(torch.float32)
-            hessian_labels.prepare_arrays(arrays, hessian_training, probe_count)
-
-            database.inputs = db_info["inputs"]
-            database.targets = db_info["targets"]
-
-            if not(quadrupole_key == None) and electrostatics_flag:
-                arrays[quadrupole_key] = packed_quadrupoles(arrays[quadrupole_key], quadrupole_key)
-            if stress_key is not None:
-                full_stress_targets(arrays, stress_key, cell_key)
-    
-            for key in list(arrays):
-                if not(key in db_info['inputs']) and not(key in db_info['targets']) and not(key=='indices'):
-                    del arrays[key]
-
-            # Ensure that the "indices" array is unique and consecutive
-            #num_samples = arrays[species_key].shape[0]
-            #database.arr_dict["indices"] = torch.arange(num_samples, dtype=torch.int64)
-
-
-            # Remove High energies and forces. 
+            database.inputs, database.targets = db_info["inputs"], db_info["targets"]
+            _prepare_ground_targets(database, energy_key, quadrupole_key if electrostatics_flag else None,
+                                    hessian_training, probe_count)
             if force_key != None:
                 database.remove_high_property(force_key, True, species_key=species_key, cut=remove_high_forces_cut, std_factor=remove_high_forces_std)
             remove_energy_outliers(database, energy_key, species_key, cut=remove_high_energy_cut,
@@ -988,10 +1002,14 @@ def train_HIPNN_model(model_dir,
             if not(h5_test_dir == None):
                 use_separate_test_set(database, h5_test_dir, db_info, database_schema, species_key, energy_key,
                                       quadrupole_key if electrostatics_flag else None, stress_key, cell_key,
-                                      prepare=partial(hessian_labels.prepare_arrays, training=hessian_training,
-                                                      count=probe_count) if hessian_training else None)
+                                      hessian_training=hessian_training, probe_count=probe_count)
             else:
                 database.split_the_rest("train")
+            if training_selection is not None:
+                apply_training_selection(database, training_selection, original_indices, species_key, split_seed,
+                                         energy_key=energy_key, h5_test_dir=h5_test_dir,
+                                         hessian_training=hessian_training, probe_count=probe_count,
+                                         quadrupole_key=quadrupole_key if electrostatics_flag else None)
             if ensemble_training.validated_gpus_per_member(gpus_per_member) == 1:
                 # HIPPYNN's own training loop scores a fraction of the training split each epoch.
                 check_train_eval_fraction(len(database.splits['train']['indices']),
@@ -1000,6 +1018,8 @@ def train_HIPNN_model(model_dir,
             prepared('splitting')
             #Ensure that float arrays are float32
             for data_split in ["train","valid","test"]:
+                if data_split not in database.splits:
+                    continue
                 database.splits[data_split][energy_key] = (database.splits[data_split][energy_key]).to(torch.float32)
                 database.splits[data_split][energy_key + "peratom"] = database.splits[data_split][energy_key + "peratom"].to(torch.float32)
                 database.splits[data_split][coordinates_key] = database.splits[data_split][coordinates_key].to(torch.float32)
@@ -1148,7 +1168,8 @@ def make_held_out_splits(database, *, valid_size, test_size, seed):
 
 
 def use_separate_test_set(database, h5_test_dir, db_info, database_schema, species_key, energy_key,
-                          quadrupole_key=None, stress_key=None, cell_key=None, prepare=None):
+                          quadrupole_key=None, stress_key=None, cell_key=None, *, hessian_training=None,
+                          probe_count=None):
     """Train on all of ``database`` after its validation split, and test on the shards in ``h5_test_dir``.
 
     The test arrays get the same form as the cleaned training arrays: int64 species, per-atom
@@ -1160,34 +1181,48 @@ def use_separate_test_set(database, h5_test_dir, db_info, database_schema, speci
     if database.directory is not None:
         check_external_test_set(database.directory, h5_test_dir)
     check_external_test_set(database.files, h5_test_dir)
-    import torch
     from alframework.ml_interfaces.hippynn.interface import ALFPyAniDirectoryDB
+    schema = dict(database_schema, species_key=species_key, stress_key=stress_key)
+    if cell_key is not None:
+        schema['cell_key'] = cell_key
     # Projected labels become individual input and target columns during preparation.
-    columns = dict(inputs=None, targets=None) if prepare is not None else db_info
+    columns = dict(inputs=None, targets=None) if hessian_training else db_info
     database_test = ALFPyAniDirectoryDB(directory=h5_test_dir, allow_unfound=True, quiet=False,
-                                        seed=np.random.randint(1e9), **columns, **database_schema)
-    arrays = database_test.arr_dict
+                                        seed=np.random.randint(1e9), **columns, **schema)
+    database_test.inputs, database_test.targets = db_info['inputs'], db_info['targets']
+    _prepare_ground_targets(database_test, energy_key, quadrupole_key, hessian_training, probe_count)
+    database_test.split_the_rest("test")
+    database.split_the_rest("train")
+    database.splits['test'] = database_test.splits['test']
+    database.alf_test_restarter = database_test.restarter
+    return database_test
+
+
+def _prepare_ground_targets(database, energy_key, quadrupole_key, hessian_training=None, probe_count=None):
+    """Give ground-state training, external test and checkpoint rows the same targets and dtypes."""
+    import torch
+    arrays, species_key = database.arr_dict, database.species_key
     arrays[species_key] = torch.as_tensor(arrays[species_key]).to(torch.int64)
-    if energy_key + 'peratom' not in arrays:
+    if energy_key in arrays and energy_key + 'peratom' not in arrays:
         n_atoms = arrays[species_key].to(torch.bool).to(torch.int32).sum(dim=1)
         arrays[energy_key + 'peratom'] = torch.as_tensor(arrays[energy_key]) / n_atoms
     for key, value in list(arrays.items()):
         value = torch.as_tensor(value)
         arrays[key] = value.to(torch.float32) if value.dtype == torch.float64 else value
-    if quadrupole_key is not None:
+    if quadrupole_key is not None and quadrupole_key in arrays:
         arrays[quadrupole_key] = packed_quadrupoles(arrays[quadrupole_key], quadrupole_key)
-    if prepare is not None:
-        prepare(arrays)
-        database_test.inputs, database_test.targets = db_info['inputs'], db_info['targets']
-    if stress_key is not None:
-        full_stress_targets(arrays, stress_key, cell_key)
-    for key in list(arrays):
-        if key not in db_info['inputs'] and key not in db_info['targets'] and key != 'indices':
-            del arrays[key]
-    database_test.split_the_rest("test")
-    database.split_the_rest("train")
-    database.splits['test'] = database_test.splits['test']
-    return database_test
+    if hessian_training is not None:
+        from alframework.ml_interfaces.hippynn.hessian import prepare_arrays
+        prepare_arrays(arrays, hessian_training, probe_count)
+    if database.stress_key is not None:
+        full_stress_targets(arrays, database.stress_key, database.cell_key)
+    required = set(database.inputs) | set(database.targets)
+    missing = required - arrays.keys()
+    if missing:
+        raise ValueError(f'The HIPPYNN model needs {sorted(missing)}, which the label shards lack. '
+                         'Check the training and test dataset names.')
+    for key in arrays.keys() - required - {'indices'}:
+        del arrays[key]
 
 
 def packed_quadrupoles(quadrupoles, quadrupole_key):
@@ -1246,6 +1281,8 @@ def _ground_state_member_params(ML_config, h5_dir, model_path, current_training_
         general_configuration['h5_test_dir'] = h5_test_dir
     params_list = [general_configuration.copy() for i in range(n_models)]
     for i,cur_dict in enumerate(params_list):
+        if 'training_selection' in ML_config:
+            cur_dict['model_id'] = i
         cur_dict['model_dir'] = ensemble_training.member_directory(model_path.format(current_training_id), i)
         cur_dict['h5_train_dir'] = h5_dir
         cur_dict['from_multiprocessing_nGPU'] = gpus_per_node
@@ -1312,6 +1349,7 @@ def validate_ground_state_training_config(ML_config, master_config=None):
     starts, rather than in every member after the data is read."""
     from alframework.tools.splits import check_split_fractions
     from alframework.ml_interfaces.hippynn.hessian import validate_targets
+    validate_selection(ML_config)
     test_size = 0 if ML_config.get('h5_test_dir') is not None else ML_config.get('test_size', .1)
     check_split_fractions(ML_config.get('valid_size', .1), test_size)
     from alframework.tools.label_hdf5 import require_ev_labels
@@ -1340,7 +1378,7 @@ def validate_ground_state_training_config(ML_config, master_config=None):
     validate_targets(ML_config, master_config, test_dir)
 
 
-@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes'),
+@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
           validate_config=validate_ground_state_training_config)
 def train_HIPPYNN_ensemble_task(ML_config,h5_dir,model_path,current_training_id,gpus_per_node,remove_existing=False,h5_test_dir=None,
                                 h5_path=None,current_h5_id=None):
@@ -2052,6 +2090,7 @@ def validate_excited_state_training_config(
 
     config = dict(ML_config or {})
     from alframework.ml_interfaces.hippynn.lightning import option_setting
+    validate_selection(config, config.get('fraction_train_eval', .1))
     for option in ("shared_training_data", "stream_final_evaluation"):
         option_setting(config.get(option), option)
     state_table = validate_excited_state_training_properties(properties_list)
@@ -2946,6 +2985,10 @@ def train_single_excited_state_model(
             # Explicit indices, so a checkpoint restart replays this split exactly.
             database.apply_split_indices({'test': arrays['indices'][test_positions],
                                           'valid': arrays['indices'][valid_positions]})
+            if 'training_selection' in config:
+                original_indices = np.arange(data_summary['n_structures_before_filtering'])
+                selected = apply_training_selection(database, config['training_selection'], original_indices,
+                                                    species_key, seed)
             split_indices = {name: split_part['indices'].tolist() for name, split_part in database.splits.items()}
             if ensemble_training.validated_gpus_per_member(config.get('gpus_per_member', 1)) == 1:
                 # HIPPYNN's own training loop scores a fraction of the training split each epoch.
@@ -2955,6 +2998,9 @@ def train_single_excited_state_model(
             manifest = dict(files=data_summary['files'], frames=data_summary['frames'],
                             retained_indices=retained, splits=split_indices, split_method=split,
                             filtered_indices=sorted(set(range(data_summary['n_structures_before_filtering'])) - set(retained)))
+            if 'training_selection' in config:
+                manifest['retained_indices'] = selected
+                manifest['unselected_indices'] = sorted(set(retained) - set(selected))
             if mixed_molecules:
                 manifest['mixed_molecules'] = True
                 manifest['elemental_energies_eV'] = _initialize_shared_elemental_energies(
@@ -3273,7 +3319,7 @@ def validate_excited_state_task_options(
         )
 
 
-@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes'),
+@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
           validate_config=validate_excited_state_startup_config)
 def train_excited_state_HIPPYNN_ensemble_task(
     ML_config,
@@ -3377,7 +3423,7 @@ def _member_layout(ML_config):
 
 
 @alf_join_task('ML', declares=('shared_training_data', 'stream_final_evaluation', 'h5_read_workers',
-                                 'h5_read_max_inflight_bytes'), member_layout=_member_layout,
+                                 'h5_read_max_inflight_bytes', 'training_selection'), member_layout=_member_layout,
                validate_config=validate_ground_state_training_config)
 def train_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id, gpus_per_node,
                                           member_retries=1, h5_path=None, current_h5_id=None):
@@ -3400,7 +3446,7 @@ def train_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current
 
 
 @alf_join_task('ML', declares=('shared_training_data', 'stream_final_evaluation', 'h5_read_workers',
-                                 'h5_read_max_inflight_bytes'), member_layout=_member_layout,
+                                 'h5_read_max_inflight_bytes', 'training_selection'), member_layout=_member_layout,
                 validate_config=validate_excited_state_startup_config)
 def train_excited_state_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id,
                                                         gpus_per_node, properties_list, remove_existing=False,
