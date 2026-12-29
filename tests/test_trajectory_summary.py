@@ -18,6 +18,7 @@ from alframework.tools.molecules import MoleculesObject
 from alframework.tools.plotting import analysis_plot
 from alframework.tools.sampler_coordinator import SamplerCoordinator
 from alframework.tools.config import build_input_dict, load_config_file
+from alframework.tools.species import SpeciesRecord
 from alframework.tools.trajectory_summary import COLUMNS, TrajectorySummary, read_trajectory_summary, trajectory_row
 from tests.helpers.driver import MODEL_PATTERN, fixed_label, run_alf_driver
 from tests.helpers.molecules import WATER
@@ -188,11 +189,14 @@ def test_summary_plots_and_species_record_through_the_real_coordinator_without_m
                           amp_dens=None, per_dens=None, end_dens=None, device="cpu",
                           ase_calculator="tests.helpers.fakes.load_spring_ensemble",
                           driver={"strategy": "batched"}, batching={"batch_size": 2, "max_wait_seconds": 0.05})
+    # Stopping the coordinator must save what its spaced-out writes haven't, so only the last write runs here.
+    write = SpeciesRecord.write
+    monkeypatch.setattr(SpeciesRecord, "write", lambda self, final=False: write(self, final) if final else None)
     run_alf_driver(
         tmp_path, monkeypatch, builder=builder, sampler=batched_mlmd.mlmd_trajectories_task, qm=qm, ml=ml,
         sampler_config=sampler_config, bootstrap_set=2, parallel_samplers=4, target_queued_QM=4, save_h5_threshold=3,
         maximum_completed_QM=8, gpus_per_node=0, trajectory_summary_path="progress/summary.jsonl", plot_dir="status_plots/",
-        species_tracking={"directory": "species"},
+        species_tracking={"directory": "species"}, killed=False,
     )
     path = tmp_path / "progress/summary.jsonl"
     columns = read_trajectory_summary(path)

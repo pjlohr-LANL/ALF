@@ -11,6 +11,7 @@ import contextlib
 import glob
 import hashlib
 import json
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -25,6 +26,11 @@ from alframework.tools.trajectory_summary import MODEL_IN_ID
 BOND_SCALES = (1.25, 1.35)
 #: Larger connected groups, such as polymers, surfaces and crystals, aren't named. The cost grows with the square.
 MAX_ATOMS = 1000
+#: At most this many new species are recorded, which bounds the coordinator's memory and the size of the files.
+MAX_NEW_SPECIES = 100_000
+#: ``species.json`` is written whole. The next write waits this many times as long as the last one took, so that a long
+#: record takes about 1% of the coordinator's time.
+WRITE_SPACING = 100
 #: Metadata a tracked structure takes through sampling: its species and its periodic directions.
 START = 'species_tracking'
 
@@ -97,14 +103,18 @@ def molecules(atoms, bond_scales=BOND_SCALES, unbonded_elements=()):
     named[group[first[~clear]]] = False
     named[np.bincount(group, minlength=count) > MAX_ATOMS] = False
 
-    # Follow the bonds from one atom of each molecule, adding up the cells they cross.
+    # Follow the bonds from one atom of each molecule, adding up the cells they cross. An extra node joined to those
+    # atoms lets one search visit every molecule, so the time stays proportional to the number of atoms.
     cells = np.zeros((len(atoms), 3), dtype=np.int64)
     if shift.any():
+        extra, starts = len(atoms), np.unique(group, return_index=True)[1]
+        rooted = coo_array((np.ones(len(first) + count), (np.concatenate([first, np.full(count, extra)]),
+                                                          np.concatenate([second, starts]))),
+                           shape=(extra + 1, extra + 1)).tocsr()
+        order, previous = breadth_first_order(rooted, extra)
         crossed = dict(zip(zip(first.tolist(), second.tolist()), shift))
-        for root in np.unique(group, return_index=True)[1]:
-            order, previous = breadth_first_order(graph, root, directed=False)
-            for atom in order[1:]:
-                cells[atom] = cells[previous[atom]] + crossed[previous[atom], atom]
+        for atom, before in zip(order[1 + count:].tolist(), previous[order[1 + count:]].tolist()):
+            cells[atom] = cells[before] + crossed[before, atom]
         # A group that comes back to an atom in another cell never ends.
         named[group[first[(cells[first] + shift != cells[second]).any(axis=1)]]] = False
     positions = atoms.positions + cells @ np.asarray(atoms.cell)
@@ -162,7 +172,8 @@ class SpeciesRecord:
     """The species a run has seen, in ``species.json``, with an example of each new one in ``new_species.xyz``.
 
     A restarted run continues the record. Nothing is written before the first frame arrives, so ``--check_config`` can
-    build one. A failure while recording prints one warning and never stops the run.
+    build one. A failure while recording prints one warning and never stops the run. :meth:`write` spaces out the
+    writes of a long record, so the coordinator calls it on every pass, and once more when it exits.
     """
 
     def __init__(self, settings, master_directory=None):
@@ -171,11 +182,14 @@ class SpeciesRecord:
         self.examples = self.path.with_name('new_species.xyz')
         self.frames = self.unnamed = 0
         self.species = {}
-        self._warned = False
+        self._examples_to_write = []
+        self._changed = self._warned = self._full = False
+        self._next_write = 0.0
         if self.path.exists():
             self._load()
         for pattern in settings['known']:
             self._read_known(str(resolve_path(pattern, master_directory)))
+        self._new_species = sum(entry['source'] == 'sampled' for entry in self.species.values())
 
     def _load(self):
         try:
@@ -235,19 +249,36 @@ class SpeciesRecord:
     def record(self, results):
         """Record the species in one frame of each sampler result."""
         with self._only_warn():
-            new, frames = [], self.frames
+            new = []
             for molecule in results:
                 atoms = _frame(molecule)
                 if atoms is not None:
                     new += self._record_frame(molecule, atoms)
+                    self._changed = True
+            self._examples_to_write += new
             if new:
-                self._write_examples(new)
                 names = ', '.join(example.info['species'] for example in new[:5]) + (', ...' if len(new) > 5 else '')
                 print(f'Species tracking: {len(new)} new species ({names}). Examples are in {self.examples}.',
                       flush=True)
-            if self.frames > frames:
-                write_json_atomic(self.path, {**self.bonding, 'frames': self.frames,
-                                              'frames_with_unnamed': self.unnamed, 'species': self.species})
+        self.write()
+
+    def write(self, final=False):
+        """Write what changed since the last write, if enough time has passed or this is the final write."""
+        from ase.io import write
+
+        if not self._changed or (time.monotonic() < self._next_write and not final):
+            return
+        with self._only_warn():
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self._examples_to_write:
+                write(self.examples, self._examples_to_write, format='extxyz', append=True)
+                self._examples_to_write = []
+            started = time.monotonic()
+            common_first = dict(sorted(self.species.items(), key=lambda item: -item[1]['frames']))
+            write_json_atomic(self.path, {**self.bonding, 'frames': self.frames, 'frames_with_unnamed': self.unnamed,
+                                          'species': common_first})
+            finished = time.monotonic()
+            self._changed, self._next_write = False, finished + WRITE_SPACING * (finished - started)
 
     def _record_frame(self, molecule, atoms):
         """Count the species in one frame and return an example of each new one."""
@@ -257,6 +288,10 @@ class SpeciesRecord:
         moleculeid, new = molecule.get_moleculeid(), []
         for name, example in {name: example for name, example in found if name is not None}.items():
             if name not in self.species:
+                if self._new_species >= MAX_NEW_SPECIES:
+                    self._stop_adding()
+                    continue
+                self._new_species += 1
                 model = MODEL_IN_ID.match(moleculeid)
                 self._entry(name, 'sampled').update(
                     first_molecule_id=moleculeid, first_model=int(model.group(1)) if model else None,
@@ -267,11 +302,11 @@ class SpeciesRecord:
             self.species[name]['last_molecule_id'] = moleculeid
         return new
 
-    def _write_examples(self, examples):
-        from ase.io import write
-
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        write(self.examples, examples, format='extxyz', append=True)
+    def _stop_adding(self):
+        if not self._full:
+            print(f'Species tracking: {self.path} has {self._new_species:,} new species, the most it keeps. Their '
+                  'counts still grow, but further new species are left out.', flush=True)
+            self._full = True
 
 
 def _frame(molecule):

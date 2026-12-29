@@ -393,6 +393,7 @@ if testing:
     exit()
 
 save_at_exit(parsl.dfk(), save_finished_work)
+save_at_exit(parsl.dfk(), lambda: sampling.write_species(final=True))
 
 ########################
 # Step 5: Bootstraping #
@@ -649,6 +650,7 @@ while True:
             # Labeling holds what it needs; releasing these lets each structure go once its QM task finishes,
             # instead of the whole harvest staying in memory for the rest of the run.
             sampler_results = structure = None
+        sampling.write_species()
     with loop_timer.phase('qm_submit'):
         if admitting:
             # Likewise partial QM batches that hold builders back while no builder or sampler runs.
@@ -749,6 +751,7 @@ while True:
 # Release the allocations; a run without a label budget never reaches this.
 parsl.dfk().cleanup()
 sampling.cleanup_frames()
+sampling.write_species(final=True)
 if newest_training_has_no_model(status):
     print("The last training, {:04d}, failed, so the newest model is {:04d}, which has not trained on the newest "
           "labels. Fix the cause and run the same command again to repeat the training.".format(

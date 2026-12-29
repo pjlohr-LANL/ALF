@@ -407,6 +407,11 @@ class SamplerCoordinator(BatchedSubmitter):
         self._without_label += self.pool.take_unselected()
         return frames
 
+    def write_species(self, final=False):
+        """Save the species record, if one is kept and a write is due. ``final`` saves whatever is left."""
+        if self._species is not None:
+            self._species.write(final)
+
     def take_without_label(self, failed_structures=0):
         """Sampled structures whose sampling ended without a frame to label since the last call, for retraining
         that counts sampled structures (:mod:`alframework.tools.retraining`).

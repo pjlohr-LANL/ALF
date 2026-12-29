@@ -123,6 +123,7 @@ def test_the_species_record_keeps_an_example_of_each_new_species(tmp_path, capsy
                     ether: {'source': 'sampled', 'frames': 2, 'first_molecule_id': 'mol-0002-0000000000',
                             'first_model': 2, 'started_from': sorted([ethanol, water]),
                             'last_molecule_id': 'mol-0002-0000000001'}}}
+    assert list(saved(tmp_path)['species']) == [water, ether, ethanol], 'the most common species come first'
     example, = read(tmp_path / 'new_species.xyz', ':')
     assert example.info == {'species': ether, 'molecule_id': 'mol-0002-0000000000'}
     assert example.get_all_distances() == pytest.approx(ETHER.get_all_distances(), abs=1e-6)
@@ -175,6 +176,32 @@ def test_a_restarted_run_continues_its_species_record(tmp_path):
     (tmp_path / 'species.json').write_text('{"frames": 3')
     with pytest.raises(ValueError, match='species_tracking cannot read .*species.json'):
         record(tmp_path)
+
+
+def test_species_writes_are_spaced_out_and_the_last_one_saves_everything(tmp_path, monkeypatch):
+    monkeypatch.setattr(species, 'WRITE_SPACING', 1e9)
+    tracking = record(tmp_path)
+    tracking.record([structure(ETHER)])
+    tracking.record([structure(apart(ETHER, WATER))])
+    tracking.write()
+    assert saved(tmp_path)['frames'] == 1 and len(read(tmp_path / 'new_species.xyz', ':')) == 1
+    tracking.write(final=True)
+    assert saved(tmp_path)['frames'] == 2
+    examples = read(tmp_path / 'new_species.xyz', ':')
+    assert [example.info['species'] for example in examples] == names(ETHER) + names(WATER)
+
+
+def test_the_species_record_stops_adding_new_species_at_its_limit(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(species, 'MAX_NEW_SPECIES', 1)
+    record(tmp_path).record([structure(ETHER)])
+    tracking = record(tmp_path)  # the limit counts the species a restarted run already has
+    tracking.start(structure(ETHANOL))
+    for _ in range(2):
+        tracking.record([structure(apart(ETHER, WATER, ETHANOL))])
+    tracking.write(final=True)
+    assert {name: (entry['source'], entry['frames']) for name, entry in saved(tmp_path)['species'].items()} == {
+        names(ETHER)[0]: ('sampled', 3), names(ETHANOL)[0]: ('builder', 2)}
+    assert capsys.readouterr().out.count('1 new species, the most it keeps') == 1
 
 
 @pytest.mark.parametrize('block, message', [

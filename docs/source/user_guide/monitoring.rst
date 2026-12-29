@@ -94,12 +94,28 @@ samplers return, so it doesn't change which structures are sampled or labeled.
 ALF writes two files:
 
 - ``new_species.xyz`` has one example of each new species, whole even if it crossed a periodic boundary.
-- ``species.json`` lists every species. ``source`` is ``known``, ``builder`` or ``sampled``, and ``frames`` counts
+- ``species.json`` lists every species, the most common first. ``source`` is ``known``, ``builder`` or ``sampled``, and ``frames`` counts
   the frames it was in. A sampled species also has the trajectory and model that first formed it, and the species that
   trajectory started from. ``frames_with_unnamed`` counts frames with a group that has no name.
 
+Hot or decomposing systems form many fragments that appear once and vanish. To look only at new species seen in at least
+10 frames:
+
+.. code-block:: python
+
+   import json
+   from ase.io import read, write
+
+   species = json.load(open("species/species.json"))["species"]
+   examples = read("species/new_species.xyz", ":")
+   write("common.xyz", [atoms for atoms in examples if species[atoms.info["species"]]["frames"] >= 10])
+
 A restarted run continues the record, and refuses different ``bond_scales`` or ``unbonded_elements``. To accept a new
 species as known, add its example to a ``known`` file and restart.
+
+ALF keeps up to 100,000 new species. It then prints a message and leaves out further ones, while the counts of the
+others still grow. Each write takes longer as the list grows, so ALF spaces them out. It also writes when the
+coordinator stops, except after a crash of the node or ``SIGKILL``, which can lose the latest counts.
 
 A new species is a lead to check, not a confirmed product. The model that formed it may be wrong, and the frame can
 catch a reaction halfway. A species seen in many frames is a better lead than one seen once. Also note:
