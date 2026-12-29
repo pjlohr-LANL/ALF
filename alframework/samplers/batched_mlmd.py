@@ -866,8 +866,6 @@ _WORKER_LOADER_REQUIRED = {
     'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk': ('properties_list',),
     **dict.fromkeys(_WORKER_NTK_LOADERS, ()),
 }
-#: Probe settings specific to ensemble disagreement.
-_ENSEMBLE_PROBE_OPTIONS = ('hessian_probe_method', 'hessian_probe_seed')
 
 
 def supports_ensemble_curvature(path):
@@ -909,7 +907,7 @@ def _validate_loader_options(path, options):
         for key in _WORKER_LOADER_REQUIRED[path]:
             if key not in options:
                 raise ValueError(f"{path} requires {key} in batched_calculator_options.")
-        for key in ('compile_networks', 'warn_low_distances', 'ntk_batch_size', *_ENSEMBLE_PROBE_OPTIONS):
+        for key in ('compile_networks', 'warn_low_distances', 'ntk_batch_size', 'hessian_probe_seed'):
             if key in options:
                 hint = "Remove the option or choose a loader that supports it."
                 if path == _LOCAL_NOVELTY and key in ('compile_networks', 'warn_low_distances'):
@@ -938,7 +936,7 @@ def _validate_loader_options(path, options):
 def _batched_calculator_options(config):
     """Check that the worker will pass scoring options to a loader. The loader owns their values."""
     options = config.get('batched_calculator_options')
-    for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes', *_ENSEMBLE_PROBE_OPTIONS):
+    for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes', 'hessian_probe_seed'):
         if key in config:
             raise ValueError(f"This sampler does not read top-level {key}={config[key]!r}. "
                              f"Set batched_calculator_options.{key} instead.")

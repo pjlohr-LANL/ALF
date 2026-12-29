@@ -296,7 +296,19 @@ def _check_neurochem_acquisition(config, settings):
 
 def _validate_mlmd_config(config, master_config):
     """Check the calculator settings before loading a model on a worker."""
+    from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_CURVATURE_SIGNALS
+    from alframework.samplers.acquisition import custom_terms
+    from alframework.samplers.batched_mlmd import _external_loader
+
     weight, _ = sampler_udd(config)
+    loader = config.get('ase_calculator')
+    for name, term in custom_terms(config).items():
+        # Each ASE member reports its own scores, so ALF's loaders can't compare the members' curvature here.
+        signal = term['uncertainty']
+        if signal in ENSEMBLE_CURVATURE_SIGNALS and not _external_loader(loader):
+            raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but ase_calculator={loader!r} cannot "
+                             "supply it. Use mlmd_trajectories_task with a batched_calculator that supports ensemble "
+                             "curvature.")
     if (config.get('use_potential_specific_code') or '').lower() == 'neurochem':
         if weight:
             raise ValueError(f"NeuroChem bypasses the UDD calculator. Set MLMD_calculator_options.udd_bias_weight "

@@ -19,10 +19,11 @@ is sufficient. Scoring needs no Hessian labels, QM calls or NTK basis.
 The QM configuration still determines which labels a selected frame receives.
 
 For the multi-trajectory sampler (``mlmd_trajectories_task``), use the
-batched ground-state HIPPYNN loader with at least two members. The following
-sampler fragment makes curvature the only eligibility and ranking term.
-It works with a packed engine such as TorchSim. The ASE ensemble loader
-does not supply these scores.
+batched ground-state HIPPYNN loader with at least two members and a packed
+engine such as TorchSim. ALF's ASE ensemble loaders, and so the
+single-structure sampler, do not supply these scores. The following sampler
+fragment selects a frame when either the force spread or the curvature score
+passes its cutoff:
 
 .. code-block:: json
 
@@ -30,17 +31,27 @@ does not supply these scores.
      "driver": {"engine": "torchsim"},
      "batched_calculator": "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
      "batched_calculator_options": {"hessian_probes": 8},
+     "Fscut": 0.1,
      "acquisition": {
        "strategy": "largest",
-       "terms": {"curvature": {"uncertainty": "ensemble_hvp_rms", "cutoff": 0.05}},
-       "eligibility": ["curvature"]
+       "terms": {"curvature": {"uncertainty": "ensemble_hvp_rms", "cutoff": 10.0}},
+       "eligibility": ["force_max", "curvature"]
      }
    }
 
-The cutoff of 0.05 eV/Å² is illustrative. Compare scores with errors on
-held-out frames before choosing a cutoff. Members can agree and still be
-wrong. To combine curvature and force spread, include both terms in
-``eligibility`` and set the corresponding force cutoff (see :doc:`acquisition`).
+Keep a force term beside curvature. The curvature scores average over every
+atom, so in a large structure one badly described bond barely changes them.
+``force_max`` reads the largest spread of any force component and can still
+find that frame. The two also answer different questions. The force spread is
+the more direct guide to force errors. Curvature adds frames whose vibrations
+or restoring forces are uncertain.
+
+Both cutoffs are illustrative: ``force_max`` passes above three times
+``Fscut`` (see :doc:`acquisition`), here 0.3 eV/Å, and curvature above
+10 eV/Å². Don't reuse a force cutoff for curvature. Stretching a covalent bond
+has a force constant of tens of eV/Å², so the members can differ by several
+eV/Å² where their forces nearly agree. Compare scores with errors on held-out
+frames before choosing a cutoff. Members can agree and still be wrong.
 
 What The Scores Measure
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -67,33 +78,31 @@ no update rows for ``adaptive_ntk`` and do not change the forces used for MD.
 Choosing Directions
 ~~~~~~~~~~~~~~~~~~~
 
-Set ``batched_calculator_options.hessian_probes`` to a positive count to
-enable both scores. They use the same products. To leave scoring off,
-omit the count or set it to zero and leave the method and seed at their
-defaults. With scoring enabled, set ``hessian_probe_method`` in the same
-options block to choose how ALF generates directions.
+``batched_calculator_options.hessian_probes`` is the number of directions.
+The default of zero disables scoring. With a positive count, both scores
+come from the same products. ALF draws random directions that are mutually
+perpendicular and have length √(3N). They give a less noisy estimate than the
+same number of independent directions. With at least 3N probes, ALF uses all
+3N scaled Cartesian axes once. This gives the exact spread up to numerical
+precision.
 
-- ``"orthogonal"`` (default) uses mutually perpendicular directions of length
-  √(3N). Below 3N probes, a QR factorization on the CPU avoids sampling
-  similar directions repeatedly. With at least 3N probes, ALF uses all 3N
-  scaled Cartesian axes once. The spread is then exact up to numerical
-  precision and independent of the seed.
-- ``"gaussian"`` draws independent directions with standard normal components.
-  It skips the QR factorization and uses the requested count even above 3N.
-
-``hessian_probe_seed`` defaults to zero and accepts integers from 0 through 2⁶³ − 1.
-Frames of the same size reuse the same directions for a given count, method
-and seed, including after a batch split. With a partial set of directions,
-check whether the selected frames change across seeds. Increase the count
-if rankings are sensitive to seed, atom ordering or orientation.
+``hessian_probe_seed``, in the same options block, defaults to zero and
+accepts integers from 0 through 2⁶³ − 1. Frames of the same size reuse the
+same directions for a given count and seed, including after a batch split.
+With a partial set of directions, check whether the selected frames change
+across seeds. Increase the count if rankings are sensitive to seed, atom
+ordering or orientation.
 
 The sampler's directions are independent of the :ref:`Hessian label settings
 <hessian-probe-settings>`. If you also request projected QM labels, set
 ``hessian_probes.count`` in the QM file for the number of products to
-store. The training and scoring counts can differ. Choosing orthogonal
-probes for scoring leaves the stored directions unchanged.
+store. The training and scoring counts can differ.
 
-Each additional direction costs a product per member at each check.
+Each additional direction costs a product per member at each check, so one
+check can take as long as many MD steps. ``Ncheck`` sets the number of steps
+between checks. Raise it, or lower the probe count, if scoring dominates the
+sampling time.
+
 ALF processes one member at a time in blocks of up to 16 directions
 without storing full Hessians. It uses plain PyTorch kernels for the
 second derivatives. Leave ``compile_networks`` off. The selected forces

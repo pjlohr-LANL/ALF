@@ -1143,10 +1143,8 @@ LOADS = []
     ({"compile_networks": "false"}, "compile_networks"), ({"compile_networks": None}, "compile_networks"),
     ({"warn_low_distances": 0}, "warn_low_distances"), ({"warn_low_distances": "true"}, "warn_low_distances"),
     ({"hessian_probes": True}, "hessian_probes"), ({"hessian_probes": -1}, "hessian_probes"),
-    ({"hessian_probe_method": "unknown"}, "hessian_probe_method"),
     ({"hessian_probe_seed": 1.5}, "hessian_probe_seed"), ({"hessian_probe_seed": -1}, "hessian_probe_seed"),
     ({"hessian_probe_seed": 3}, "hessian_probes.*hessian_probe_seed=3"),
-    ({"hessian_probe_method": "gaussian"}, "hessian_probes.*hessian_probe_method='gaussian'"),
     ({"hessian_probes": 2, "compile_networks": True}, "compile_networks"),
 ])
 def test_hippynn_options_are_checked_before_loading_a_model(options, key):
@@ -1171,7 +1169,7 @@ def test_ensemble_curvature_terms_require_enabled_probes_on_a_supported_loader(s
                                "eligibility": ["bend"]})
     with pytest.raises(ValueError, match=rf"acquisition.terms.bend.*{signal}.*hessian_probes"):
         validate_task_config(task, config, {})
-    options = dict(hessian_probes=3, hessian_probe_method="orthogonal", hessian_probe_seed=2)
+    options = dict(hessian_probes=3, hessian_probe_seed=2)
     validate_task_config(task, dict(config, batched_calculator_options=options), {})
 
     # A positive probe count is shared with the NTK loaders, but the source of the variance differs.
@@ -1185,6 +1183,23 @@ def test_ensemble_curvature_terms_require_enabled_probes_on_a_supported_loader(s
     # A custom evaluator can supply the signals using its own settings.
     validate_task_config(task, dict(config, batched_calculator="worker_only.custom_loader"), {})
     validate_task_config(task, dict(acquisition=config["acquisition"], ase_calculator="custom.ensemble"), {})
+
+
+@pytest.mark.parametrize("signal", ["ensemble_hessian", "ensemble_hvp_rms"])
+def test_single_structure_samplers_refuse_curvature_terms_alf_calculators_cannot_report(signal):
+    from alframework.samplers.mlmd_sampling import simple_mlmd_sampling_task
+    from alframework.samplers.udd_sampling import simple_udd_sampling_task
+    from alframework.tools.capabilities import validate_task_config
+
+    config = dict(ase_calculator="alframework.ml_interfaces.hippynn.HIPNN_ASE_load_ensemble",
+                  MLMD_calculator_options={"udd_bias_weight": -0.45},
+                  acquisition={"strategy": "largest", "terms": {"bend": {"uncertainty": signal, "cutoff": 0.5}},
+                               "eligibility": ["bend"]})
+    for task in (simple_mlmd_sampling_task, simple_udd_sampling_task):
+        with pytest.raises(ValueError, match=rf"acquisition.terms.bend.*{signal}.*mlmd_trajectories_task"):
+            validate_task_config(task, config, {})
+        # A custom calculator can report its own score under this name.
+        validate_task_config(task, dict(config, ase_calculator="worker_only.custom_calculator"), {})
 
 
 @pytest.mark.parametrize("change, problem", [
@@ -1259,7 +1274,7 @@ def test_batched_options_cannot_be_silently_ignored_at_startup_or_on_workers(con
     ("hippynn.ntk.load_hippynn_excited_state_ntk", {}, "properties_list"),
     ("ntk.mace.load_mace_ntk", {"ntk_batch_size": 2}, r"batched_calculator_options\.ntk_batch_size=2.*Remove"),
     ("ntk.mace.load_mace_ntk", {"warn_low_distances": False}, "warn_low_distances"),
-    ("ntk.mace.load_mace_ntk", {"hessian_probe_method": "orthogonal"}, "hessian_probe_method"),
+    ("ntk.mace.load_mace_ntk", {"hessian_probe_seed": 3}, "hessian_probe_seed"),
     ("ntk.uma.load_uma_ntk", {"compile_networks": True}, "compile_networks"),
     ("ntk.uma.load_uma_ntk", {"device": "cuda"}, "device"),
 ])

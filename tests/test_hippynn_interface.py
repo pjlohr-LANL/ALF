@@ -158,16 +158,15 @@ def test_ensemble_curvature_needs_two_hippynn_members_and_conservative_forces(tr
 
 
 @pytest.mark.slow
-def test_hippynn_ensemble_curvature_reuses_gaussian_directions_after_a_batch_split(trained_ensemble):
+def test_hippynn_ensemble_curvature_reuses_its_directions_after_a_batch_split(trained_ensemble):
     import torch
     from alframework.testing import check_evaluator
 
     systems = [WATER[:2], WATER.copy()]
     baseline = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu")
     ordinary = check_evaluator(baseline, systems)
-    # At 3N probes for the smaller frame, only Gaussian scores still depend on the seed.
-    options = dict(device="cpu", hessian_probes=6, hessian_probe_method="gaussian")
-    ensemble = ml.load_hippynn_batched_ensemble(trained_ensemble, hessian_probe_seed=17, **options)
+    ensemble = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu", hessian_probes=3,
+                                                hessian_probe_seed=17)
     with torch.no_grad():
         rows = check_evaluator(ensemble, systems)
         assert len(rows) == len(ordinary) == len(systems)
@@ -176,7 +175,7 @@ def test_hippynn_ensemble_curvature_reuses_gaussian_directions_after_a_batch_spl
             assert row["ensemble_hessian"] > 0
             [alone] = check_evaluator(ensemble, [atoms])
             assert row["ensemble_hessian"] == pytest.approx(alone["ensemble_hessian"], rel=1e-5)
-    other = ml.load_hippynn_batched_ensemble(trained_ensemble, **options)
+    other = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu", hessian_probes=3)
     [changed] = check_evaluator(other, systems[:1])
     assert rows[0]["ensemble_hessian"] != pytest.approx(changed["ensemble_hessian"])
     # A nonfinite distance can remove the only pair and hide a bad frame behind zero disagreement.
@@ -191,7 +190,7 @@ def test_hippynn_ensemble_curvature_reuses_gaussian_directions_after_a_batch_spl
 @pytest.mark.science
 @pytest.mark.parametrize("periodic", [False, True])
 def test_hippynn_ensemble_curvature_matches_displaced_member_forces(request, periodic):
-    """With 3N probes the default directions recover the RMS spread of every Hessian element."""
+    """A complete set of directions recovers the RMS spread of every Hessian element."""
     from alframework.testing import check_evaluator
 
     directory = request.getfixturevalue("trained_periodic_ensemble" if periodic else "trained_ensemble")
