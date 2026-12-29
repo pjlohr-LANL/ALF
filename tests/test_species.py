@@ -150,7 +150,8 @@ def test_the_species_record_keeps_an_example_of_each_new_species(tmp_path, capsy
                             'last_molecule_id': 'mol-0002-0000000001'}}}
     assert list(saved(tmp_path)['species']) == [water, ether, ethanol], 'the most common species come first'
     example, = read(tmp_path / 'new_species.xyz', ':')
-    assert example.info == {'species': ether, 'molecule_id': 'mol-0002-0000000000'}
+    assert example.info == {'species': ether, 'molecule_id': 'mol-0002-0000000000', 'periodic': False,
+                            'boxed': False}
     assert example.get_all_distances() == pytest.approx(ETHER.get_all_distances(), abs=1e-6)
     assert capsys.readouterr().out.count(f'1 new species ({ether})') == 1
 
@@ -264,7 +265,8 @@ def test_the_short_list_has_the_new_species_in_a_large_enough_share_of_the_frame
     assert {name: entry['frames'] for name, entry in saved(tmp_path)['species'].items()} == {
         names(ETHANOL)[0]: 6, water: 3, ether: 2}
     example, = read(tmp_path / 'common_species.xyz', ':')
-    assert example.info == {'species': water, 'molecule_id': 'mol-0002-0000000007', 'frames': 3}
+    assert example.info == {'species': water, 'molecule_id': 'mol-0002-0000000007', 'periodic': False,
+                            'boxed': False, 'frames': 3}
     assert example.get_all_distances() == pytest.approx(WATER.get_all_distances(), abs=1e-6)
 
     # A restart keeps the list, and can use another fraction.

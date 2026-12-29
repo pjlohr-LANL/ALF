@@ -220,6 +220,7 @@ def hold_finished_labels(*, drain=False, drain_seconds=None):
         if receipts:
             results = [result for result in results if not isinstance(result, LabelReceipt)]
         screen_labels(results, properties)
+        sampling.species_labeled(results)
         loop_timer.count(results_held=len(results) + sum(len(receipt) for receipt in receipts))
         lost = labeling.take_failed_structures(failed)
         status['lifetime_failed_QM_tasks'] = status['lifetime_failed_QM_tasks'] + failed
@@ -695,6 +696,10 @@ while True:
             # instead of the whole harvest staying in memory for the rest of the run.
             sampler_results = structure = None
         sampling.write_species()
+        if admitting:
+            for structure in sampling.species_to_label([{"sampler_config": sampler_config}, *all_configs, status]):
+                labeling.submit(structure, [{"QM_config": QM_config}, *all_configs, status])
+            structure = None
     with loop_timer.phase('qm_submit'):
         if admitting:
             # Likewise partial QM batches that hold builders back while no builder or sampler runs.

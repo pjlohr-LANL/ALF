@@ -554,6 +554,11 @@ Run Diagnostics And Tests
   By default, ``common_species.xyz`` lists new species seen in at least 1%
   of recorded frames. Adjust ``species_tracking.common_fraction`` to change
   that threshold. Tracking leaves sampling and label selection unchanged.
+- Add ``confirm`` to ``species_tracking`` to check recurring new species with
+  QM during the run. ALF relaxes each one with the current model, compares its
+  bonds and runs one QM calculation at the relaxed geometry.
+  ``confirmed_species.xyz`` collects those with small QM forces. The labels
+  join the training data, and ALF retries the rest with later models.
 - When retraining produces no model, ALF lists the incomplete members or
   reports the task error and increments ``lifetime_failed_ML_tasks``.
   Sampling continues with the previous model while the run is still

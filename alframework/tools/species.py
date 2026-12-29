@@ -152,7 +152,7 @@ def species_settings(master_config):
     if not isinstance(block, dict):
         raise ValueError(f'species_tracking must be a dictionary with a directory; received {block!r}.')
     settings = {'directory': None, 'known': [], 'common_fraction': COMMON_FRACTION, 'bond_scales': list(BOND_SCALES),
-                'unbonded_elements': []}
+                'unbonded_elements': [], 'confirm': None}
     unknown = set(block) - set(settings)
     if unknown:
         raise ValueError(f'Unknown species_tracking settings {sorted(unknown)}; available: {sorted(settings)}.')
@@ -230,6 +230,11 @@ class SpeciesRecord:
             except Exception as exc:
                 raise ValueError(f'species_tracking cannot read {self.common_path} ({type(exc).__name__}: {exc}). Move '
                                  'it away so ALF can rebuild it from new_species.xyz.') from exc
+
+    def common(self):
+        """``(name, example)`` of each species on the short list, most common first."""
+        names = sorted(filter(self._is_common, self._common), key=lambda name: -self.species[name]['frames'])
+        return [(name, self._common[name]) for name in names]
 
     def _is_common(self, name):
         entry = self.species.get(name)
@@ -381,7 +386,8 @@ class SpeciesRecord:
                 new.append(example)
             self.species[name]['frames'] += 1
             self.species[name]['last_molecule_id'] = moleculeid
-            example.info.update(species=name, molecule_id=moleculeid)
+            example.info.update(species=name, molecule_id=moleculeid, periodic=bool(atoms.pbc.any()),
+                                boxed=bool(atoms.cell.rank))
             if name not in self._common and self._is_common(name):
                 self._common[name] = example
         return new

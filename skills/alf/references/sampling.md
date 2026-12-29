@@ -58,4 +58,7 @@ at the sampler metadata it writes, and compare the recorded uncertainties with t
 
 In reactive sampling, set `species_tracking` in the master configuration to record molecules that form and are in none
 of the input structures ([New Species](https://lanl.github.io/ALF/dev/user_guide/monitoring.html#new-species)). Look at
-`common_species.xyz` first. Each species is a lead to check, since the model that formed it may be wrong.
+`common_species.xyz` first. Each species is a lead to check, since the model that formed it may be wrong. Add
+`"confirm": {}` to `species_tracking` to have ALF relax the common ones and check them with QM during the run
+([Checking New Species With QM](https://lanl.github.io/ALF/dev/user_guide/monitoring.html#checking-new-species-with-qm)).
+List triplets, radicals and ions under `confirm.states`, and check that the QM settings suit an isolated molecule.

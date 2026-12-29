@@ -242,7 +242,8 @@ What the run writes about itself; see :doc:`monitoring`.
        See :ref:`samplers-progress-plots`.
    * - ``species_tracking``
      - Optional. Set ``directory`` to save a count of frames containing each species
-       and examples of new molecules. See :ref:`monitoring-new-species`.
+       and examples of new molecules. See :ref:`monitoring-new-species`. Add ``confirm`` to
+       check recurring new species with QM. See :ref:`monitoring-species-checks`.
    * - ``coordinator_memory_sample``, ``coordinator_memory_path``
      - Optional. Seconds between samples of the coordinator's memory and that of its child
        processes, such as Parsl's interchanges; off when unset or ``0``. A separate process

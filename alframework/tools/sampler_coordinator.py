@@ -40,6 +40,7 @@ from alframework.ml_interfaces.ensemble_inference import ADJACENT_GAPS
 from alframework.tools.gap_seeking import gap_seeking_settings
 from alframework.tools.sampling_windows import validated_windows, window_number, windowed_config
 from alframework.tools.species import SpeciesRecord, species_settings
+from alframework.tools.species_checks import SpeciesChecks
 from alframework.tools.trajectory_summary import TrajectorySummary
 from alframework.tools.velocities import velocity_initialization_settings
 
@@ -270,6 +271,10 @@ class SamplerCoordinator(BatchedSubmitter):
             raise ValueError('species_tracking reads the sampled structures, which data_by_reference sampler_frames '
                              'keeps away from the coordinator. Remove one of them.')
         self._species = None if tracking is None else SpeciesRecord(tracking, master_config.get('master_directory'))
+        self._checks = None
+        if tracking is not None and tracking['confirm'] is not None:
+            self._checks = SpeciesChecks(tracking['confirm'], self._species, sampler_task, sampler_config,
+                                         master_config)
         self._windows = validated_windows(sampler_config)
         check_sampler_udd(sampler_task, sampler_config)
         self._window = None
@@ -428,6 +433,18 @@ class SamplerCoordinator(BatchedSubmitter):
         """Save the species record, if one is kept and a write is due. ``final`` saves whatever is left."""
         if self._species is not None:
             self._species.write(final)
+
+    def species_to_label(self, input_dicts):
+        """Relaxed new species to check with QM, as ``species_tracking.confirm`` asks. The first call with a new model
+        starts its relaxations."""
+        if self._checks is None:
+            return []
+        return self._checks.advance(_lookup("current_model_id", input_dicts), input_dicts)
+
+    def species_labeled(self, results):
+        """Finish the species checks whose QM calculations are among the labeler's ``results``."""
+        if self._checks is not None:
+            self._checks.labeled(results)
 
     def take_without_label(self, failed_structures=0):
         """Sampled structures whose sampling ended without a frame to label since the last call, for retraining
