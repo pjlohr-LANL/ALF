@@ -51,6 +51,88 @@ kinetic temperatures and the last thermostat target as
 warming up; the target is not a measurement of the actual kinetic temperature.
 See :ref:`samplers-initial-velocities` for optional thermal starts.
 
+.. _monitoring-new-species:
+
+New Species
+~~~~~~~~~~~
+
+In reactive sampling, molecules can turn into products or intermediates that none of your input structures contain.
+``species_tracking`` in the master config records them:
+
+.. code-block:: json
+
+   {
+     "species_tracking": {
+       "directory": "species",
+       "known": ["fragment_library/r.xyz", "fragment_library/p.xyz"]
+     }
+   }
+
+The coordinator takes one frame of each trajectory, splits it into molecules by the distances between atoms, and
+names each one by its formula and connectivity, such as ``C2H6O-0b63df0d01``. Species in the builder's structures
+and in the ``known`` files are known. For a structure with a ``reactant`` and a ``product``, such as the reactive
+builder's, those two are read instead of the transition state. Every other species is new. Tracking only reads what
+samplers return, so it doesn't change which structures are sampled or labeled.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Setting
+     - Meaning
+   * - ``directory``
+     - Required. Where the files below are written.
+   * - ``known``
+     - Files of known structures, in any format ASE reads. Names can contain wildcards. Default: none.
+   * - ``common_fraction``
+     - New species in at least this fraction of the recorded frames go to ``common_species.xyz``. Above 0 and up to 1.
+       Default ``0.01``, which is 1% of the frames.
+   * - ``bond_scales``
+     - Two multiples of the summed covalent radii of a pair of atoms. Pairs up to the first are bonded, and pairs from
+       the second on are not. Default ``[1.25, 1.35]``.
+   * - ``unbonded_elements``
+     - Elements that never bond, such as ``["Li"]`` for an electrolyte. Without it, a dissolved metal ion counts as
+       bonded to its nearest solvent molecules, and each arrangement is a species. Default: none.
+
+ALF writes three files:
+
+- ``common_species.xyz`` is the short list to look at first. It has one example of each new species in at least
+  ``common_fraction`` of the frames, the most common first, with its number of frames. There is no file while no species
+  qualifies.
+- ``new_species.xyz`` has one example of each new species. Examples are whole, even if the molecule crossed a periodic
+  boundary.
+- ``species.json`` lists every species, the most common first. ``source`` is ``known``, ``builder`` or ``sampled``, and
+  ``frames`` counts the frames it was in. A sampled species also has the trajectory and model that first formed it, and
+  the species that trajectory started from. ``frames_with_unnamed`` counts frames with a group that has no name.
+
+Hot or decomposing systems form many fragments that appear once and vanish, so ``new_species.xyz`` keeps growing. Start
+with ``common_species.xyz``. The share counts every frame of the run, so the list stays short in a long run. Early on,
+one frame is enough to be on it, and it settles after a few hundred. A species that only later models form joins it
+slowly, or not at all if it stays rare. ``species.json`` still counts it.
+
+A restarted run continues the record, and refuses different ``bond_scales`` or ``unbonded_elements``. You can change
+``common_fraction``. To accept a new species as known, add its example to a ``known`` file and restart. A species that
+the builder makes later on also stops being new.
+
+ALF keeps up to 100,000 new species. It then prints a message and leaves out further ones, while the counts of the
+others still grow. Each write takes longer as the list grows, so ALF spaces them out. It also writes when the
+coordinator stops, except after a crash of the node or ``SIGKILL``, which can lose the latest counts.
+
+A new species is a lead to check, not a confirmed product. The model that formed it may be wrong, and the frame can
+catch a reaction halfway. A species seen in many frames is a better lead than one seen once. Also note:
+
+- Conformers, stereoisomers, charge states and spin states of a molecule share one name.
+- A group has no name if a distance between its atoms falls between the two ``bond_scales``, if it has more than 1,000
+  atoms, or if it is bonded to its own periodic images. This leaves out crystals, slabs and whatever is adsorbed
+  on them.
+- The frame is the one returned for labeling, or else the last one of a completed trajectory. A species that formed and
+  reacted again in between is missed. NEB samplers return images from along the reaction path, which are often
+  between two species.
+- With ``returned_metadata`` ``"compact"``, last frames stay with the sampler, so only frames returned for labeling are
+  read. Tracking can't be combined with ``sampler_frames`` in ``data_by_reference``.
+- The coordinator does this work for each structure it submits and each trajectory it receives. The time grows in
+  proportion to the number of atoms, so check the :ref:`coordinator loop <monitoring-coordinator-loop>` in large runs.
+
 .. _samplers-progress-plots:
 
 Progress Plots

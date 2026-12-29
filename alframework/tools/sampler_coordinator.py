@@ -39,6 +39,7 @@ from alframework.tools.cohorts import CohortPool
 from alframework.ml_interfaces.ensemble_inference import ADJACENT_GAPS
 from alframework.tools.gap_seeking import gap_seeking_settings
 from alframework.tools.sampling_windows import validated_windows, window_number, windowed_config
+from alframework.tools.species import SpeciesRecord, species_settings
 from alframework.tools.trajectory_summary import TrajectorySummary
 from alframework.tools.velocities import velocity_initialization_settings
 
@@ -215,7 +216,7 @@ class SamplerCoordinator(BatchedSubmitter):
         sampler_task_path (str): Its import string.
         sampler_config (dict): Sampler configuration.
         master_config (dict): Used to check that ``full_only`` batches can fill, and for
-            ``trajectory_summary_path``, which is read once, here.
+            ``trajectory_summary_path`` and ``species_tracking``, which are read once, here.
     """
 
     def __init__(self, sampler_task, sampler_task_path, sampler_config, master_config=None, *, start_spool=True):
@@ -251,6 +252,11 @@ class SamplerCoordinator(BatchedSubmitter):
         self._without_label = 0  # see take_without_label
         summary_path = (master_config or {}).get("trajectory_summary_path")
         self._summary = None if summary_path is None else TrajectorySummary(summary_path)
+        tracking = species_settings(master_config)
+        if tracking is not None and spool is not None:
+            raise ValueError('species_tracking reads the sampled structures, which data_by_reference sampler_frames '
+                             'keeps away from the coordinator. Remove one of them.')
+        self._species = None if tracking is None else SpeciesRecord(tracking, master_config.get('master_directory'))
         self._windows = validated_windows(sampler_config)
         check_sampler_udd(sampler_task, sampler_config)
         self._window = None
@@ -322,6 +328,8 @@ class SamplerCoordinator(BatchedSubmitter):
         if self._states is not None:
             resolve_selected_state(molecule_object, self._states, self._admission_ordinal)
             self._admission_ordinal += 1
+        if self._species is not None:
+            self._species.start(molecule_object)
         if self.pool is not None:
             model_id = _lookup("current_model_id", input_dicts)
             molecule_object.update_metadata({"sampling_model_id": self.pool.admit(molecule_object, model_id)})
@@ -386,6 +394,8 @@ class SamplerCoordinator(BatchedSubmitter):
             return frames
         if self._summary is not None:
             self._summary.append(sampler_results, failed)
+        if self._species is not None:
+            self._species.record(sampler_results)
         if self.pool is None:
             frames = [structure for structure in sampler_results if structure.get_atoms() is not None]
             self._without_label += len(sampler_results) - len(frames)
@@ -396,6 +406,11 @@ class SamplerCoordinator(BatchedSubmitter):
         frames = self.pool.ready()
         self._without_label += self.pool.take_unselected()
         return frames
+
+    def write_species(self, final=False):
+        """Save the species record, if one is kept and a write is due. ``final`` saves whatever is left."""
+        if self._species is not None:
+            self._species.write(final)
 
     def take_without_label(self, failed_structures=0):
         """Sampled structures whose sampling ended without a frame to label since the last call, for retraining

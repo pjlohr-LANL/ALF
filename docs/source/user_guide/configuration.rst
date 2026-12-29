@@ -61,8 +61,9 @@ These are read once at startup, so changing them requires a restart:
 
 * In the master config: the Parsl configuration, the task and ``plotting_utility`` import
   strings, ``status_path``, ``h5_path``, ``model_path``, ``held_labels_dir``,
-  ``maximum_stored_labels``, ``run_report``, ``trajectory_summary_path``, the
-  ``coordinator_*`` settings, ``sizing``, ``scaling``, and the :ref:`large-run settings <configuration-large-runs>`.
+  ``maximum_stored_labels``, ``run_report``, ``trajectory_summary_path``,
+  ``species_tracking``, the ``coordinator_*`` settings, ``sizing``, ``scaling``, and the
+  :ref:`large-run settings <configuration-large-runs>`.
 * ``batching`` in the sampler and QM configs.
 * In the sampler config: ``driver``, ``acquisition``, ``model_mode``, ``state_selection``,
   ``gap_uncertainty``, ``gap_seeking``, and ``sampling_windows``.
@@ -239,6 +240,9 @@ What the run writes about itself; see :doc:`monitoring`.
    * - ``trajectory_summary_path``
      - Optional file where ALF appends one row per trajectory, for progress plots.
        See :ref:`samplers-progress-plots`.
+   * - ``species_tracking``
+     - Optional record of the molecules that form during sampling and are in none of your input structures.
+       See :ref:`monitoring-new-species`.
    * - ``coordinator_memory_sample``, ``coordinator_memory_path``
      - Optional. Seconds between samples of the coordinator's memory and that of its child
        processes, such as Parsl's interchanges; off when unset or ``0``. A separate process

@@ -260,6 +260,10 @@ Improvements
   uncertain image of each. It takes HIPPYNN, MACE and UMA ensembles. It needs
   the ``neb`` extra, which installs a tested TorchSim development revision.
   ``reactive_sampling`` is unchanged.
+- Set ``species_tracking`` in the master configuration to record molecules
+  that form during sampling and are in none of the input structures. ALF
+  writes an example of each to a file, and those in at least 1% of the
+  frames to a short list. Sampling and labels don't change.
 - Set ``training_selection`` in the ML configuration to limit each member's
   training set by structure or atom count. HIPPYNN training and HIPPYNN,
   MACE and UMA fine-tuning support random, stratified and custom selection.
