@@ -1502,14 +1502,14 @@ def test_excited_curvature_matches_displaced_state_and_gap_gradients(two_state_e
     other = atoms.copy()
     other.positions[1] += [0.07, 0.03, 0.04]
     frames = [atoms, other]
-    selected = SelectedStateEvaluator(model, 1)
-    # Inspect the packed observation path, since predict() alone has no acquisition scores.
-    packed = SimpleNamespace(n_models=selected.n_models, evaluate=selected.evaluate,
-                             observe_uncertainty_batch=selected.observe_uncertainty_batch)
+    selected = SelectedStateEvaluator(model, 1, gap_pair=(0, 1))
     with torch.no_grad():
-        rows = check_evaluator(packed, frames)
+        rows = check_evaluator(selected, frames)
     assert len(rows) == len(frames)
     expected = baseline.predict_states(frames)
+    states = expected["state_energies"].astype(float)
+    np.testing.assert_allclose([row["E0_mean"] for row in rows], states[:, 0].mean(axis=0))
+    np.testing.assert_allclose([row["gap_std"] for row in rows], (states[:, 1] - states[:, 0]).std(axis=0))
     energies, forces = selected.last_states
     np.testing.assert_allclose(energies.numpy(), expected["state_energies"])
     np.testing.assert_allclose(forces.numpy(), np.concatenate(expected["state_forces"], axis=2))

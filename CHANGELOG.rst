@@ -652,6 +652,11 @@ Sampling And Uncertainty
 - The ensemble curvature helper requires a positive probe count and handles
   constant and linear energy terms with trainable parameters. A sampler
   probe count of zero still disables scoring.
+- A custom uncertainty score can share a prefix with an ensemble curvature
+  signal without requiring a second model. ALF still checks the member
+  count for its own state and gap scores.
+- ``check_evaluator`` returns packed observer scores alongside the signals
+  from ``predict``, including state energies and gap spreads.
 - Frame metadata reports each of ``Ecrit``, ``Fcrit`` and ``Fmcrit`` when
   its signal and cutoff are available. Omitting ``Escut`` used to clear both
   force flags, and omitting ``Fscut`` cleared the energy flag. Eligibility

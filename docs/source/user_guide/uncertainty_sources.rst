@@ -575,17 +575,15 @@ trained model unchanged.
      - ``hessian_fit_probes`` in the Python ``NTKEstimator`` constructor
      - 4 random directions per full matrix when fitting Hessian rows.
        Projected labels use the stored directions.
-   * - Scoring a frame with an ensemble
+   * - Scoring a frame with a HIPPYNN ensemble
      - ``hessian_probes`` in ``batched_calculator_options``
      - 0. A positive count enables :ref:`ensemble curvature <ensemble-curvature>`
-       with orthogonal probes by default. Choose ``"gaussian"`` with ``hessian_probe_method``.
+       with orthogonal probes by default. Set ``hessian_probe_method`` to
+       ``"gaussian"`` for independent draws. For excited states, also set
+       ``hessian_targets``.
    * - Scoring a frame with the NTK
      - ``hessian_probes`` in ``batched_calculator_options``
      - 0. Set a positive integer to report both NTK curvature scores.
-   * - Scoring a frame with a HIPPYNN ensemble
-     - ``hessian_probes`` in ``batched_calculator_options``
-     - 0. Set a positive integer for :ref:`ensemble curvature <ensemble-curvature>`.
-       For excited states, also set ``hessian_targets``.
    * - Updating after a pick
      - ``pick_hessian_probes`` in ``batched_calculator_options``
      - 8 projections per adaptive pick for a basis with Hessian rows.

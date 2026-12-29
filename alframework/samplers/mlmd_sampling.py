@@ -317,7 +317,7 @@ def validate_ase_curvature(config):
     external = isinstance(loader, str) and not loader.startswith('alframework.ml_interfaces.')
     for name, term in custom_terms(config).items():
         signal = term['uncertainty']
-        if is_curvature_signal(signal) and not external:
+        if not external and is_curvature_signal(signal, include_unknown_targets=True):
             raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but ase_calculator={loader!r} cannot "
                              "supply it. Use mlmd_trajectories_task with a batched_calculator that supports ensemble "
                              "curvature.")

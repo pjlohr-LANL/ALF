@@ -1246,7 +1246,8 @@ def test_excited_state_curvature_checks_the_requested_scores_before_sampling():
 
     for signal in ("ensemble_hessian_E1", "ensemble_hvp_rms_dE12", "ensemble_hessian_half_squared_dE12"):
         validate_task_config(task, named(signal), {})
-    for signal in ("ensemble_hessian", "ensemble_hvp_rms_E0", "ensemble_hvp_rms_half_squared_dE01"):
+    for signal in ("ensemble_hessian", "ensemble_hvp_rms_E0", "ensemble_hvp_rms_half_squared_dE01",
+                   "ensemble_hessian_invalid", "ensemble_hvp_rms_dE1_2"):
         with pytest.raises(ValueError, match=rf"acquisition.terms.bend.*{signal}.*hessian_targets"):
             validate_task_config(task, named(signal), {})
     term = named("ensemble_hessian_E1")

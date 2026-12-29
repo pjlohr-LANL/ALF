@@ -974,7 +974,7 @@ def _validate_batched_calculator(config, master_config):
     ntk = loader in (*_WORKER_NTK_LOADERS, 'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk')
     for name, term in custom_terms(config).items():
         signal = term['uncertainty']
-        if is_curvature_signal(signal):
+        if is_curvature_signal(signal, include_unknown_targets=True):
             if not ensemble:
                 raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but batched_calculator={loader!r} "
                                  "cannot supply it. Use a batched loader that supports ensemble curvature.")

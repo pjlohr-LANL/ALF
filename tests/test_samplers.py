@@ -471,6 +471,8 @@ def test_udd_task_requires_a_bias_weight(h2_atoms):
      "hessian_probe_method='gaussian'.*mlmd_trajectories_task"),
     (simple_udd_sampling_task, {"udd_bias_weight": -0.5, "MLMD_calculator_options": {"hessian_probe_seed": 5}},
      r"MLMD_calculator_options\.hessian_probe_seed=5.*mlmd_trajectories_task"),
+    (simple_mlmd_sampling_task, {"batched_calculator_options": {"hessian_targets": ["E1"]}},
+     r"batched_calculator_options\.hessian_targets=.*E1.*mlmd_trajectories_task"),
     (simple_udd_sampling_task, {"use_potential_specific_code": "neurochem", "udd_bias_weight": -0.5},
      "NeuroChem"),
     (simple_mlmd_sampling_task, {"use_potential_specific_code": "neurochem",

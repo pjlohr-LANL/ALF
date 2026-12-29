@@ -172,6 +172,25 @@ def test_gap_curvature_cancels_shared_curvature_and_keeps_the_gradient_term_at_z
 
 
 @pytest.mark.science
+def test_a_linear_gap_has_zero_curvature_but_its_half_square_retains_the_slope():
+    torch = pytest.importorskip("torch")
+    x = torch.zeros((1, 3), dtype=torch.float64, requires_grad=True)
+    targets = curvature.curvature_targets(["E0", "E1", "dE01", "half_squared_dE01"], 2)
+
+    def energies():
+        for value in (1., 3.):
+            offset = x.new_tensor(2., requires_grad=True)
+            slope = x.new_tensor(value, requires_grad=True)
+            yield {0: offset, 1: offset + slope * x[0, 0]}
+
+    row, = curvature.ensemble_curvature(energies, x, [1], 3, 0, targets=targets)
+    for target in ("E0", "E1", "dE01"):
+        assert row["uncertainty"][f"ensemble_hessian_{target}"] == 0
+    # The only nonzero Hessian entry is slope², with population spread (9 - 1) / 2.
+    assert row["uncertainty"]["ensemble_hessian_half_squared_dE01"] == pytest.approx(4 / 3)
+
+
+@pytest.mark.science
 def test_curvature_of_the_half_squared_gap_is_invariant_to_a_state_exchange():
     torch = pytest.importorskip("torch")
     x = torch.ones((2, 3), dtype=torch.float64, requires_grad=True)

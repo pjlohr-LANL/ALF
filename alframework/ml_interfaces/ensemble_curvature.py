@@ -31,9 +31,28 @@ def curvature_signals(targets=None):
     return tuple(f"{key}_{name}" for name in targets for key in ENSEMBLE_CURVATURE_SIGNALS)
 
 
-def is_curvature_signal(name):
-    """Recognize the two score families, including requests for an unavailable target."""
-    return any(name == key or name.startswith(key + "_") for key in ENSEMBLE_CURVATURE_SIGNALS)
+def _target_states(name):
+    """Parse a canonical state, gap or half-squared gap independently of the loaded model."""
+    if name.startswith("E") and name[1:].isdecimal():
+        state = int(name[1:])
+        return (state,) if name == f"E{state}" else None
+    pair = parse_gap_key(name.removeprefix(_HALF_SQUARED))
+    return pair if pair is not None and pair[0] < pair[1] else None
+
+
+def is_curvature_signal(name, *, include_unknown_targets=False):
+    """Only ALF score names require an ensemble. Built-in loaders also diagnose misspelled targets."""
+    for key in ENSEMBLE_CURVATURE_SIGNALS:
+        if name == key:
+            return True
+        if name.startswith(key + "_"):
+            if include_unknown_targets:
+                return True
+            try:
+                return _target_states(name.removeprefix(key + "_")) is not None
+            except ValueError:
+                return False
+    return False
 
 
 def curvature_targets(names, n_states):
@@ -42,24 +61,20 @@ def curvature_targets(names, n_states):
     if not isinstance(names, (list, tuple)) or not names:
         raise ValueError(f"{setting} must be a nonempty list when hessian_probes is positive, received {names!r}. "
                          "Choose state energies, gaps or half-squared gaps.")
-    states = {f"E{i}": (i,) for i in range(n_states)}
     targets = {}
     for name in names:
         if not isinstance(name, str):
             raise ValueError(f"{setting} entries must be strings such as 'E1', received {name!r}.")
         if name in targets:
             raise ValueError(f"{setting} repeats {name!r}. Request each target once.")
-        if name in states:
-            targets[name] = states[name]
-            continue
         try:
-            pair = parse_gap_key(name.removeprefix(_HALF_SQUARED))
+            states = _target_states(name)
         except ValueError as exc:
             raise ValueError(f"Invalid {setting} entry {name!r}. {exc}") from exc
-        if pair is None or not 0 <= pair[0] < pair[1] < n_states:
+        if states is None or states[-1] >= n_states:
             raise ValueError(f"Invalid {setting} entry {name!r}. Use a state from E0 to E{n_states - 1} or "
                              "an increasing pair of those states as in 'dE01' or 'half_squared_dE01'.")
-        targets[name] = pair
+        targets[name] = states
     return targets
 
 
