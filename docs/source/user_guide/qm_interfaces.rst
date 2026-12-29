@@ -217,8 +217,9 @@ ALF settings, never calculator options, and ALF sets ``atoms``, ``directory`` an
 Calculators that run in ALF's process, such as EMT, need no ``QM_run_command``.
 
 For :ref:`Hessian labels <qm-hessian-labels>`, choose the derivative with ``hessian.method``.
-Top-level ``hessian`` and ``hessian_probes`` belong to ALF. A calculator's own options with those
-names go inside ``input``.
+When ``properties_list`` requests Hessian labels, ALF reads the top-level ``hessian`` and
+``hessian_probes`` settings. Put any calculator options with those names inside ``input``.
+For runs without Hessian labels, both names remain available as flat calculator options.
 
 ALF checks the configuration when the coordinator starts. For each label it then creates a fresh
 calculator in a fresh scratch directory (moving one left by an earlier attempt to ``.previous-N``),
@@ -1245,6 +1246,12 @@ nonnegative integer seed (default 0). The projected form used by
 `Projected Hessian Learning <https://arxiv.org/abs/2603.04523>`_ stores 6k numbers per atom. The full form
 stores 9N² numbers per frame. Omit ``hessian_probes`` for the full form.
 
+Supply real, finite derivatives and nonzero probe directions. A product may be zero.
+For each native Hessian, the largest difference between opposite entries must be at most
+10⁻⁸ eV/Å² plus 10⁻⁴ times the largest absolute entry. ALF averages the two triangles
+after this check. For finite differences, columns can have different truncation errors,
+so ALF symmetrizes the completed matrix before checking the stored label.
+
 When a run uses Hessians, every frame needs a Hessian label. To add Hessians to existing energy and force labels,
 relabel those frames in a separate label directory. HIPPYNN training pads each full Hessian to the largest frame, so
 it holds frames × (3N\ :sub:`max`)² numbers in memory. Use the projected form for datasets with many frames or a few
@@ -1312,6 +1319,12 @@ Native Derivatives
   and backend that support the derivative. For periodic runs, set the ``periodic`` block or request
   ``finite_difference`` explicitly. A periodic block or a stress request rules out native PySCF derivatives
   during method selection.
+
+  A single nonperiodic atom can only translate. After a successful calculation, ALF supplies
+  an exact zero matrix or zero products for that atom. On restart, ALF checks older native
+  PySCF datasets for nonzero one-atom derivatives. Relabel affected structures in a separate
+  directory. When using ``PySCFCalculator.calculate`` directly, each call clears the previous
+  results, including derivatives computed for a different geometry or set of directions.
 - ``ase_calculator_task`` accepts a generic calculator that advertises the ASE property ``hessian`` or
   provides ``get_hessian(atoms)``. Direct products require ``get_hessian_vector_products(atoms, directions)``.
   Both the dimensionless directions and the products have shape ``[probes, atoms, 3]``. Return real

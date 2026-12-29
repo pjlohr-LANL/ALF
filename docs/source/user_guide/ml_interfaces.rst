@@ -557,9 +557,11 @@ Important HIPPYNN configuration fields include:
        probes, or along ``hessian_random_probes`` random directions per frame (default 1) for a full Hessian.
        Both are Gaussian vectors with unit variance per component, so the loss weights mean the same for either form
        and any number of atoms. A full Hessian gets new directions at each evaluation, which adds noise to the
-       validation loss that selects the checkpoint. More directions reduce it and cost one more derivative each.
+       validation loss that selects the checkpoint. More directions reduce that noise. For either label form,
+       each direction adds a derivative calculation and increases memory use during training.
        ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` (default 0.1 each) weight the products' errors.
-       ALF averages each metric over the directions and excludes padded atoms. A direction with
+       ALF excludes padded atoms, computes the MAE and RMSE separately for each direction, then takes
+       the mean of each metric over all directions. A direction with
        zero error contributes zero gradient. Both weights must be nonnegative and at least one
        must be positive. A zero weight excludes the term from training while keeping the metric
        in the validation report. Set ``force_key``
@@ -568,7 +570,9 @@ Important HIPPYNN configuration fields include:
        The products have units of eV/Å² and the probes are dimensionless. Use the same probe
        count across training shards and any external test set. ALF appends ``_0``, ``_1`` and so on
        to the two dataset names when it splits the directions into training columns. Reserve
-       these names for the products and probes.
+       these names for the products and probes. ALF checks the stored shapes and numeric types at
+       startup and validates the values in training precision when reading the data. Use real,
+       finite labels and a nonzero direction for every probe.
 
 ``HIPNN_ASE_load_ensemble(model_dir, device="cuda:0")`` loads each
 ``model-*`` subdirectory under the current model directory and returns a list

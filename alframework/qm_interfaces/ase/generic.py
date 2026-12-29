@@ -153,8 +153,7 @@ def _profile_options(config, calculator_class, command):
 
 def _calculator_options(config):
     """The calculator's constructor options: ``input``, or every key that isn't an ALF setting."""
-    # A calculator may have its own options with these names inside input.
-    flat = set(config) - ALF_SETTINGS - {'hessian', 'hessian_probes'}
+    flat = set(config) - ALF_SETTINGS
     if 'input' not in config:
         options = {key: config[key] for key in flat}
     elif not isinstance(config['input'], dict):
@@ -266,21 +265,22 @@ def _configuration(QM_config, properties=None):
         raise TypeError('QM_config must be a dictionary.')
     config = deepcopy(QM_config)
     calculator_class = _calculator_class(config)
+    method = None
+    if hessian_labels.hessian_form(properties):
+        if 'hessian' not in config:
+            raise ValueError(f'For ASE Hessian labels, set QM_config.hessian.method to one of '
+                             f'{hessian_labels.METHODS}, or use finite_difference_hessian_task.')
+        method = hessian_labels.native_method(config, properties, ase_hessian_methods)
+        check_properties_list(properties)
+        properties = hessian_labels.without_hessian(properties)
+        # Only Hessian labeling takes ownership of these otherwise valid calculator inputs.
+        del config['hessian']
+        config.pop(hessian_labels.SETTING, None)
     options = _calculator_options(config)
     command = _run_command(config)
     moments = configured_moments(config, options)
     _remove_scratch(config)
-    method = None
     if properties is not None:
-        if 'hessian' in config:
-            method = hessian_labels.native_method(config, properties, ase_hessian_methods)
-            check_properties_list(properties)
-            properties = hessian_labels.without_hessian(properties)
-        elif hessian_labels.hessian_form(properties):
-            raise ValueError(f'For ASE Hessian labels, set QM_config.hessian.method to one of '
-                             f'{hessian_labels.METHODS}, or use finite_difference_hessian_task.')
-        else:
-            hessian_labels.probe_settings(config, properties)
         _check_properties(properties, calculator_class)
     # A class ALF has a backend for gets ALF's checks; any other class may provide its own.
     backend = _backend(calculator_class)
@@ -314,14 +314,14 @@ def ase_label_source(labeler, calculator, options, moments=None):
     return source
 
 
-def method_record(config):
+def method_record(config, properties=None):
     """The calculator and the settings that set what its labels mean, as JSON: the configured ``ASE_calculator``,
     its options without those that only set how it runs (a backend's ``method_options``, such as Q-Chem's ``np``),
     ``initial_magnetic_moments`` and ``kpoint_spacing_A_inv``. ``QM_run_command``, ``profile`` and ALF's own
     settings name machines and files, so they're left out."""
     import json
 
-    calculator_class, options, _, moments, _ = _configuration(config)
+    calculator_class, options, _, moments, _ = _configuration(config, properties)
     backend = _backend(calculator_class)
     method = backend.method_options(deepcopy(options)) if hasattr(backend, 'method_options') else options
     record = {'calculator': config['ASE_calculator'].strip(), 'input': method}
@@ -346,11 +346,15 @@ def normalize_stored_method(method):
     return result
 
 
-def ase_label_settings(QM_config):
+def ase_label_settings(QM_config, master_config=None):
     """What sets an ``ase_calculator_task`` label's meaning, for :mod:`alframework.tools.label_settings`: its
     :func:`method_record`, as ``ase_method``. It comes from the configuration itself, so it counts as explicit."""
-    settings, _ = hessian_labels.label_settings(QM_config)
-    record = {'ase_method': method_record(QM_config), **settings}
+    properties = (master_config or {}).get('properties_list')
+    if hessian_labels.hessian_form(properties):
+        settings, _ = hessian_labels.label_settings(QM_config)
+        record = {'ase_method': method_record(QM_config, properties), **settings}
+    else:
+        record = {'ase_method': method_record(QM_config)}
     return record, set(record)
 
 
@@ -477,8 +481,7 @@ def _native_labels(calc, atoms, molecule_id, method, properties, config, setting
         matrix = calc.results['hessian']
     else:
         matrix = calc.get_hessian(atoms)
-    return hessian_labels.labels_from_hessian(matrix, properties, config, molecule_id, n_atoms=len(atoms),
-                                             check_symmetry=True)
+    return hessian_labels.labels_from_hessian(matrix, properties, config, molecule_id, n_atoms=len(atoms))
 
 
 def _checked_results(results, atoms, molecule_object, properties_list):
@@ -588,8 +591,8 @@ def label_one(molecule_object, QM_config, QM_scratch_dir, properties_list, *, di
     return finish_label(molecule_object, results, {**metadata, **state, LABEL_SOURCE: source}, QM_config, directory)
 
 
-@alf_task('QM', validate_config=validate_ase_config, label_settings=ase_label_settings,
-          hessian_methods=ase_hessian_methods)
+@alf_task('QM', declares=('hessian', 'hessian_probes'), validate_config=validate_ase_config,
+          label_settings=ase_label_settings, hessian_methods=ase_hessian_methods)
 def ase_calculator_task(molecule_object, QM_config, QM_scratch_dir, properties_list):
     """Label one molecule through upstream ASE and ALF's shared validation."""
     return label_one(molecule_object, QM_config, QM_scratch_dir, properties_list)

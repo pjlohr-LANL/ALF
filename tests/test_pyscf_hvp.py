@@ -15,8 +15,9 @@ from alframework.testing import check_labeler_task
 from alframework.tools.molecules import MoleculesObject
 from tests.helpers.ase_qm import FakeSCF, distinct_gradient, with_fake_scf
 
-PROJECTED = {"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0],
-             "hvp": ["hvp", "atomic", 1.0], "hvp_probes": ["hvp_probes", "atomic", 1.0]}
+GROUND = {"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0]}
+FULL = {**GROUND, "hessian": ["matrix", "atomic_matrix", 1.0]}
+PROJECTED = {**GROUND, "hvp": ["hvp", "atomic", 1.0], "hvp_probes": ["hvp_probes", "atomic", 1.0]}
 PROBES = {"count": 4, "seed": 3}
 
 
@@ -90,6 +91,46 @@ def test_pyscf_does_not_return_products_missing_a_solver_correction(monkeypatch,
     assert "counterpoise" in molecule.get_metadata()["qm_error"]
 
 
+@pytest.mark.science
+@pytest.mark.parametrize("method, properties", [("native", FULL), ("native", PROJECTED), ("native_hvp", PROJECTED)])
+def test_pyscf_gives_an_isolated_atom_zero_curvature_in_every_direction(monkeypatch, method, properties):
+    # Every displacement is a rigid translation. A density-fitted response can violate this identity.
+    scf = FakeSCF(gradient=np.zeros((1, 3)), Hessian=lambda: pytest.fail("Asked for an atomic response."))
+    with_fake_scf(monkeypatch, scf)
+    config = {"density_fit": True, "hessian": {"method": method}}
+    if "hvp" in properties:
+        config["hessian_probes"] = PROBES
+    atom = MoleculesObject(Atoms("He", positions=[[0.3, -2.1, 1.4]]), "mol-0000-0000000000")
+    [result] = check_labeler_task(pyscf.pyscf_task, [atom], QM_config=config, properties_list=properties)
+    assert result.check_convergence(), result.get_metadata()
+    values = result.get_results()
+    assert values["E0"] == -54.0
+    if "hvp" in properties:
+        directions = probes(PROBES, 1, result.get_moleculeid())
+        np.testing.assert_array_equal(values["hvp_probes"], directions.transpose(1, 0, 2))
+        np.testing.assert_array_equal(values["hvp"], np.zeros((1, PROBES["count"], 3)))
+    else:
+        np.testing.assert_array_equal(values["hessian"], np.zeros((1, 3, 1, 3)))
+    assert result.get_metadata()["label_source"]["isolated_atom_hessian"] == "zero"
+
+
+def test_pyscf_recomputes_a_cached_hessian_after_products_at_another_geometry(monkeypatch):
+    from alframework.qm_interfaces.pyscf.calculator import PySCFCalculator
+
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    hessian = SimpleNamespace(kernel=lambda: np.ones((2, 2, 3, 3)), gen_hop=lambda: (lambda v: v, np.ones(6)))
+    with_fake_scf(monkeypatch, FakeSCF(gradient=distinct_gradient(2), Hessian=lambda: hessian))
+    calc = PySCFCalculator()
+    calc.calculate(atoms, ["forces", "hessian"])
+    assert calc.results["hessian"][0, 0, 0, 0] == 108.0
+    atoms.positions[1, 0] = 1.0
+    hessian.kernel = lambda: np.zeros((2, 2, 3, 3))
+    calc.calculate(atoms, hvp_directions=np.ones((1, 2, 3)))
+    assert calc.get_property("forces", atoms, allow_calculation=False) is None
+    np.testing.assert_array_equal(calc.get_property("hessian", atoms), np.zeros((2, 3, 2, 3)))
+    assert "hvp" not in calc.results
+
+
 def test_a_failed_pyscf_request_cannot_reuse_products_from_other_directions(monkeypatch):
     from alframework.qm_interfaces.pyscf.calculator import PySCFCalculator
     from alframework.qm_interfaces.pyscf.gpu4pyscf import GPU4PySCFDependencyError
@@ -103,7 +144,34 @@ def test_a_failed_pyscf_request_cannot_reuse_products_from_other_directions(monk
     del hessian.gen_hop
     with pytest.raises(GPU4PySCFDependencyError, match="gen_hop"):
         calc.calculate(atoms, hvp_directions=-np.ones((1, 2, 3)))
-    assert "hvp" not in calc.results
+    assert not calc.results and not calc.metadata
+
+
+@pytest.mark.parametrize("properties, key", [(FULL, "matrix"), (PROJECTED, "hvp")])
+def test_pyscf_checks_legacy_isolated_atom_curvature_before_appending(tmp_path, properties, key):
+    import json
+    import h5py
+    from alframework.tools import label_settings
+
+    master = {"properties_list": properties, "h5_path": str(tmp_path / "data-{:04d}.h5")}
+    config = {"hessian_probes": PROBES} if "hvp" in properties else {}
+    old, _ = label_settings.task_settings(master, pyscf.pyscf_task, config)
+    del old["isolated_atom_hessian"]
+    record = label_settings.record_path(master)
+    record.write_text(json.dumps(old))
+    shard = tmp_path / "data-0000.h5"
+    with h5py.File(shard, "w") as h:
+        for name, n in (("atom", 1), ("molecule", 2)):
+            shape = (1, n, 3, n, 3) if "hessian" in properties else (1, n, PROBES["count"], 3)
+            h.create_group(name)[key] = np.ones(shape)
+    with pytest.raises(ValueError, match="isolated atom.*[Rr]elabel"):
+        pyscf.validate_pyscf_config(config, master)
+    assert json.loads(record.read_text()) == old
+    with h5py.File(shard, "r+") as h:
+        h["atom"][key][:] = 0.0
+    pyscf.validate_pyscf_config(config, master)
+    label_settings.record_task(master, pyscf.pyscf_task, config)
+    assert json.loads(record.read_text())["isolated_atom_hessian"] == "zero"
 
 
 @pytest.mark.real_qm(backend="pyscf")

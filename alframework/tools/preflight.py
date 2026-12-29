@@ -7,7 +7,7 @@ from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 
-from alframework.qm_interfaces.hessian_labels import resolve_task as resolve_hessian_task
+from alframework.qm_interfaces.hessian_labels import hessian_form, probe_settings, resolve_task as resolve_hessian_task
 from alframework.samplers.acquisition import SINGLE_MEMBER, uses_spread
 from alframework.tools import config, config_keys, label_settings, memory
 from alframework.tools.batching import StartupSettings
@@ -205,17 +205,39 @@ def _check_training_selection(ml, master, ml_config):
         require(ml, master['ML_task'], 'training_selection')
 
 
+def _sampler_master(master, ml_config):
+    """Tell the sampler's validation hook which rows fine-tuning will fit before a basis exists."""
+    fine_tune = ml_config.get('fine_tune')
+    ntk = fine_tune.get('ntk') if isinstance(fine_tune, dict) else None
+    if isinstance(ntk, dict):
+        from alframework.ml_interfaces.fine_tuning import NTK_DEFAULT_ROWS
+        return dict(master, ntk_rows=ntk.get('rows', NTK_DEFAULT_ROWS))
+    return master
+
+
+def _training_master(master, qm_config):
+    """Give the trainer the projected label schema even before a bootstrap has written any shards.
+
+    Only the validation hook sees this copy. The QM configuration owns the probe settings.
+    """
+    properties = master.get('properties_list')
+    if hessian_form(properties) == 'projected':
+        return dict(master, hessian_probes=probe_settings(qm_config, properties))
+    return master
+
+
 def check_reloaded_stages(configs, builder, sampler, qm, ml, status):
     """Refuse reloaded ``configs`` that a stage's task would refuse at startup, or that no longer give it an argument
     it requires. A task's own check can read files, so call this only after an edit."""
     _check_training_selection(ml, configs.master, configs.ML)
-    for task, stage_config, given in (
-        (builder, configs.builder, ('moleculeid', 'moleculeids', 'builder_config')),
-        (sampler, configs.sampler, ('molecule_object', 'molecule_objects', 'sampler_config')),
-        (qm, configs.QM, ('molecule_object', 'molecule_objects', 'QM_config')),
-        (ml, configs.ML, ('ML_config',)),
+    for task, stage_config, master, given in (
+        (builder, configs.builder, configs.master, ('moleculeid', 'moleculeids', 'builder_config')),
+        (sampler, configs.sampler, _sampler_master(configs.master, configs.ML),
+         ('molecule_object', 'molecule_objects', 'sampler_config')),
+        (qm, configs.QM, configs.master, ('molecule_object', 'molecule_objects', 'QM_config')),
+        (ml, configs.ML, _training_master(configs.master, configs.QM), ('ML_config',)),
     ):
-        validate_task_config(task, stage_config, configs.master)
+        validate_task_config(task, stage_config, master)
         config.build_input_dict(task.func, [dict.fromkeys(given), *configs.as_list(), status], raise_on_fail=True)
 
 
@@ -263,7 +285,7 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
         wrapper.executors = qm.executors
         qm = wrapper
     validate_task_config(builder, builder_config, master)
-    validate_task_config(sampler, sampler_config, master)
+    validate_task_config(sampler, sampler_config, _sampler_master(master, ml_config))
     readers = [builder, sampler, qm, ml]
     if isinstance(qm_config.get('inner_task'), str):
         # A wrapping labeler, such as finite_difference_hessian_task, passes the rest to the labeler it names.
@@ -324,7 +346,7 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
             require(ml, master['ML_task'], key)
             check(ml_config[key])
     _check_training_selection(ml, master, ml_config)
-    validate_task_config(ml, ml_config, master)
+    validate_task_config(ml, ml_config, _training_master(master, qm_config))
     if sampling.multi_trajectory:
         check_trained_models(sampler_config, ml_config)
 

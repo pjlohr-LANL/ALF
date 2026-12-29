@@ -57,6 +57,37 @@ class ProductCalculator(HessianCalculator):
         return products
 
 
+class FlatOptionsCalculator(MatrixCalculator):
+    """Calculator whose own options share names with ALF's derivative settings."""
+
+    def __init__(self, *, directory, hessian, hessian_probes):
+        super().__init__(directory=directory)
+        assert hessian == 'initial' and hessian_probes == 7
+
+
+def test_ase_keeps_flat_calculator_options_when_the_run_labels_only_energy_and_forces(tmp_path):
+    from alframework.qm_interfaces.hessian_labels import resolve_task
+    from alframework.tools.label_settings import task_settings
+
+    path = 'alframework.qm_interfaces.ase.generic.ase_calculator_task'
+    options = dict(hessian='initial', hessian_probes=7)
+    config = dict(ASE_calculator=f'{__name__}.FlatOptionsCalculator', **options)
+    assert resolve_task(path, config, PROPERTIES) == path
+    task = generic.ase_calculator_task
+    master = {'properties_list': PROPERTIES}
+    saved, _ = task_settings(master, task, config)
+    assert saved['ase_method']['input'] == options
+    assert 'hessian_method' not in saved and 'hessian_probes' not in saved
+    nested = dict(ASE_calculator=config['ASE_calculator'], input=options)
+    assert task_settings(master, task, nested)[0] == saved
+    with_derivatives = dict(nested, hessian={'method': 'auto'})
+    for settings, properties in ((config, PROPERTIES), (with_derivatives, FULL)):
+        label = generic.label_one(unlabeled_h2(), settings, str(tmp_path), properties)
+        assert label.check_convergence(), label.get_metadata()
+        assert ('hessian' in label.get_results()) == (properties == FULL)
+        assert label.metadata['label_source']['input'] == options
+
+
 def config(calculator, properties, method='auto'):
     settings = {'ASE_calculator': f'{__name__}.{calculator.__name__}', 'input': {}, 'hessian': {'method': method}}
     if 'hvp' in properties:

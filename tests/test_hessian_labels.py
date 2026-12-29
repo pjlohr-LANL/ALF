@@ -64,6 +64,35 @@ def test_validate_label_checks_hessian_shapes():
         validate_label(labeled({"hvp": np.zeros((3, 2, 3)), "hvp_probes": np.zeros((3, 3, 3))}), PROJECTED)
 
 
+@pytest.mark.parametrize("key", ["hessian", "hvp", "hvp_probes"])
+def test_a_custom_labeler_cannot_store_complex_hessian_labels(tmp_path, key):
+    properties = FULL if key == "hessian" else PROJECTED
+    labels = hessian_labels.labels_from_hessian(symmetric(3), properties, {"hessian_probes": PROBES}, "mol")
+    labels[key] = labels[key] + 1j
+    path = tmp_path / "data.h5"
+    with pytest.raises(ValueError, match=f"{key}.*real"):
+        store_current_data(str(path), [labeled(labels)], properties)
+    assert not path.exists()
+
+
+def test_a_zero_product_is_valid_but_a_zero_probe_is_not():
+    products = np.zeros((3, 2, 3))
+    directions = np.ones_like(products)
+    validate_label(labeled({"hvp": products, "hvp_probes": directions}), PROJECTED)
+    directions[:, 1] = 0
+    with pytest.raises(ValueError, match="hvp_probes.*nonzero"):
+        validate_label(labeled({"hvp": products, "hvp_probes": directions}), PROJECTED)
+
+
+def test_native_hessian_symmetry_is_checked_before_projection_and_at_storage():
+    matrix = symmetric(3)
+    matrix[0, 1, 1, 2] += 1.
+    with pytest.raises(ValueError, match="symmetric"):
+        hessian_labels.labels_from_hessian(matrix, PROJECTED, {"hessian_probes": PROBES}, "mol")
+    with pytest.raises(ValueError, match="symmetric"):
+        validate_label(labeled({"hessian": matrix}), FULL)
+
+
 @pytest.mark.science
 def test_store_current_data_reorders_both_atom_axes_of_a_full_hessian(tmp_path):
     hessian = symmetric(3)
@@ -117,7 +146,7 @@ def test_hessian_shape_is_checked_before_reshaping(bad):
 def test_teacher_requires_one_valid_hessian_per_structure():
     from types import SimpleNamespace
     from alframework.qm_interfaces.teacher_interface import _add_hessians
-    for returned in ([], [np.eye(6)], [np.eye(9), np.eye(9)]):
+    for returned in ([], [np.eye(6)], [np.eye(9), np.eye(9)], [np.triu(np.ones((9, 9)))]):
         molecule = labeled({})
         teacher = SimpleNamespace(hessians=lambda atoms: returned, supports_charge_spin=False)
         _add_hessians(teacher, [molecule], FULL, {})
@@ -354,6 +383,24 @@ def test_finite_differences_of_a_quadratic_give_its_hessian_exactly(inner):
     assert molecule.get_metadata()["label_source"]["form"] == "full"
     if inner == "batch_task":
         assert quadratic_labeler.batch_task.sizes == [1 + 6 * 3]
+
+
+@pytest.mark.science
+def test_finite_differences_average_distinct_column_errors_before_checking_symmetry(monkeypatch):
+    # For E = x y³ at the origin, displacing y gives Hxy = step² while displacing x gives Hyx = 0.
+    def label(molecule_object, QM_config, properties_list):
+        x, y, _ = molecule_object.get_atoms().positions[0]
+        molecule_object.store_results({"energy": x * y**3, "forces": np.array([[-y**3, -3 * x * y**2, 0.]])})
+        molecule_object.set_converged_flag(True)
+        return molecule_object
+
+    monkeypatch.setattr(quadratic_labeler, "single_task", label)
+    config = fd_config("single_task")
+    molecule = label_with_finite_differences(MoleculesObject(Atoms("H"), "mol-test"), config, FULL)
+    assert molecule.check_convergence(), molecule.get_metadata()
+    expected = np.zeros((3, 3))
+    expected[0, 1] = expected[1, 0] = config["finite_difference"]["step"]**2 / 2
+    np.testing.assert_allclose(molecule.get_results()["hessian"].reshape(3, 3), expected)
 
 
 @pytest.mark.science

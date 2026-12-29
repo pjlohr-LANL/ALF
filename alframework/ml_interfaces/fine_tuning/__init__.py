@@ -46,6 +46,8 @@ ENERGY_KEY, FORCES_KEY, STRESS_KEY = 'REF_energy', 'REF_forces', 'REF_stress'
 LINEAGE = 'fine_tune_lineage.json'
 # The rows each training frame adds to a fine-tuned copy's NTK basis, and so each adaptive pick adds too.
 NTK_ROWS = ('energy', 'forces', 'hessian')
+#: Rows fitted when ``fine_tune.ntk`` omits ``rows``.
+NTK_DEFAULT_ROWS = ('energy', 'forces')
 #: A fine-tuned copy's record of its training split and NTK settings, and its fitted NTK basis.
 SPLIT_FILE, BASIS_FILE = 'training_split.json', 'ntk_basis.npz'
 #: ``fine_tune.ntk`` defaults every family shares: scales in eV and eV/Å, sketch size, seed and ridge factor.
@@ -117,7 +119,7 @@ def ntk_settings(ntk, defaults, *, hessian=False):
     allowed = set(defaults) | {'rows', 'hessian_scale'}
     if not isinstance(ntk, dict) or set(ntk) - allowed:
         raise ValueError(f'fine_tune.ntk takes settings from {sorted(allowed)}.')
-    rows = ntk.get('rows', ['energy', 'forces'])
+    rows = ntk.get('rows', NTK_DEFAULT_ROWS)
     if not isinstance(rows, (list, tuple)) or not all(isinstance(kind, str) for kind in rows) \
             or len(set(rows)) != len(rows):
         raise ValueError('fine_tune.ntk.rows must be a list of distinct row kinds.')

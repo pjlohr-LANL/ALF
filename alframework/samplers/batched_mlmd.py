@@ -51,6 +51,7 @@ from alframework.ml_interfaces.ensemble_inference import atomic_uncertainty_batc
 from alframework.samplers.acquisition import (acquisition_settings, assess_frame, custom_terms, frame_id,
                                               require_members, resolve_force_atom_indices,
                                               selected_force_diagnostics, top_k, worker_retention_limit)
+from alframework.samplers.adaptive_ntk import HESSIAN_SCORES
 # Keep the old paths importable, including for previously pickled calculators.
 from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _PredictedMember,
                                              _StateMeanCalculator, has_fixed_atoms)
@@ -684,7 +685,6 @@ def sample_trajectories(molecule_objects, models, sampler_config, engine_class=N
         if score == 'forces' and kinds is not None and 'forces' not in kinds:
             raise ValueError('acquisition.selection.ntk_score "forces" needs a basis fitted on forces; set '
                              'fine_tune.ntk.rows to ["energy", "forces"].')
-        from alframework.samplers.adaptive_ntk import HESSIAN_SCORES
         if score in HESSIAN_SCORES and kinds is not None and 'hessian' not in kinds:
             raise ValueError(f'acquisition.selection.ntk_score {score!r} needs Hessian rows. '
                              'Set batched_calculator_options.hessian_probes to a positive count.')
@@ -941,11 +941,37 @@ def _validate_batched_calculator(config, master_config):
     _validate_loader_options(loader, options)
     # A prepared basis can carry update rows without a scalar score. Custom loaders define their own signals.
     if loader in (*_WORKER_NTK_LOADERS, 'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk'):
-        count = (options or {}).get('hessian_probes', 0)
+        options = options or {}
+        count = options.get('hessian_probes', 0)
         for name, term in custom_terms(config).items():
             if term['uncertainty'] in ('ntk_hessian', 'ntk_hvp_rms') and not count:
                 raise ValueError(f"acquisition.terms.{name} requests {term['uncertainty']!r}, but "
                                  f"batched_calculator_options.hessian_probes is {count!r}. Set a positive count.")
+        selection = (config.get('acquisition') or {}).get('selection') or {}
+        score = selection.get('ntk_score')
+        if selection.get('selector') == 'adaptive_ntk':
+            _check_adaptive_rows(loader, options, score, master_config or {})
+
+
+def _check_adaptive_rows(loader, options, score, master):
+    """Ranking without score probes must reuse Hessian update rows. Workers verify separately fitted bases."""
+    from alframework.qm_interfaces.hessian_labels import hessian_form
+
+    rows = None
+    if loader not in _WORKER_NTK_LOADERS and isinstance(master.get('ntk_rows'), (list, tuple)):
+        from alframework.ml_interfaces.hippynn.ntk_basis import BASIS_FILE
+        if options.get('basis_file', BASIS_FILE) == BASIS_FILE:
+            rows = master['ntk_rows']
+    if rows and 'hessian' in rows and options.get('pick_hessian_probes') == 0:
+        raise ValueError("batched_calculator_options.pick_hessian_probes is 0. Set a positive count "
+                         "to update the Hessian rows in fine_tune.ntk.rows.")
+    if score not in HESSIAN_SCORES or options.get('hessian_probes', 0):
+        return
+    if (loader in _WORKER_NTK_LOADERS or not hessian_form(master.get('properties_list'))
+            or options.get('pick_hessian_probes') == 0 or (rows is not None and 'hessian' not in rows)):
+        detail = f" fine_tune.ntk.rows is {list(rows)!r}." if rows is not None else ""
+        raise ValueError(f"acquisition.selection.ntk_score {score!r} needs curvature rows.{detail} "
+                         "Set batched_calculator_options.hessian_probes to a positive count instead of 0.")
 
 
 def _check_ntk_labels(models, sampler_config, properties_list, hessian_probes):

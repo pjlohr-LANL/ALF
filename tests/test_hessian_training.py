@@ -12,19 +12,11 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("hippynn")
 
 from alframework.ml_interfaces.hippynn import compat, hessian  # noqa: E402
-from tests.helpers.hippynn import TINY_NETWORK  # noqa: E402
+from tests.helpers.hippynn import TINY_NETWORK, has_hessian_nodes  # noqa: E402
 
 GROUND = {"energy": ["energy", "system", 1.0], "forces": ["forces", "atomic", 1.0]}
 FULL = {**GROUND, "hessian": ["hessian", "atomic_matrix", 1.0]}
 PROJECTED = {**GROUND, "hvp": ["hvp", "atomic", 1.0], "hvp_probes": ["hvp_probes", "atomic", 1.0]}
-
-
-def has_hessian_nodes():
-    try:
-        compat.hessian_nodes()
-    except ImportError:
-        return False
-    return True
 
 
 needs_hessian_nodes = pytest.mark.skipif(not has_hessian_nodes(), reason="needs HIPPYNN with HVPNode")
@@ -69,6 +61,49 @@ def test_prepare_arrays_splits_probes_and_flattens_hessians():
     assert full["hessian"].shape == (2, 9, 9)
 
 
+@pytest.mark.parametrize("key", ["hessian", "hvp", "hvp_probes"])
+def test_hessian_shards_cannot_mix_complex_labels_into_training_or_test_data(tmp_path, key):
+    import h5py
+    settings = (dict(form="full", hessian_key="hessian", hvp_key=None, hvp_probe_key=None) if key == "hessian"
+                else dict(form="projected", hessian_key=None, hvp_key="hvp", hvp_probe_key="hvp_probes"))
+    directory = tmp_path / "holdout"
+    write_shards(directory, FULL if key == "hessian" else PROJECTED, count=2)
+    with h5py.File(directory / "data-0000.h5", "a") as handle:
+        group = next(iter(handle.values()))
+        values = group[key][:] + 1j
+        del group[key]
+        group[key] = values
+    with pytest.raises(ValueError, match=f"data-0000.h5.*{key}.*real"):
+        hessian.check_shards(settings, [], directory)
+
+
+@pytest.mark.parametrize("key,value", [("hessian", 1e50), ("hvp", np.nan), ("hvp_probes", np.inf)])
+def test_hessian_labels_must_stay_finite_in_the_training_dtype(key, value):
+    from types import SimpleNamespace
+    from alframework.ml_interfaces.hippynn.interface import _prepare_ground_targets
+
+    arrays = {"species": torch.ones(2, 2), "hessian": torch.zeros(2, 2, 3, 2, 3, dtype=torch.float64),
+              "hvp": torch.ones(2, 2, 2, 3, dtype=torch.float64), "hvp_probes": torch.ones(2, 2, 2, 3)}
+    arrays[key][-1].flatten()[-1] = value
+    settings = (dict(form="full", hessian_key="hessian") if key == "hessian"
+                else dict(form="projected", hvp_key="hvp", hvp_probe_key="hvp_probes"))
+    database = SimpleNamespace(arr_dict=arrays, species_key="species", stress_key=None, inputs=[], targets=[])
+    with pytest.raises(ValueError, match=f"{key}.*finite"):
+        _prepare_ground_targets(database, "energy", None, settings, 2)
+
+
+def test_hessian_checks_apply_to_each_frame_and_probe_separately():
+    matrices = torch.stack((1e10 * torch.eye(6), torch.eye(6)))
+    matrices[1, 0, 1] = 0.1
+    with pytest.raises(ValueError, match="H.*symmetric"):
+        hessian.prepare_arrays({"H": matrices.reshape(2, 2, 3, 2, 3)}, dict(form="full", hessian_key="H"), None)
+    directions = torch.ones(2, 3, 2, 3)
+    directions[1, :, 1] = 0
+    settings = dict(form="projected", hvp_key="Hv", hvp_probe_key="directions")
+    with pytest.raises(ValueError, match="directions.*nonzero"):
+        hessian.prepare_arrays({"Hv": torch.zeros_like(directions), "directions": directions}, settings, 2)
+
+
 @pytest.mark.parametrize("name", ["hvp_0", "hvp_probes_1"])
 def test_projected_columns_cannot_overwrite_force_labels(name):
     training = dict(form="projected", hvp_key="hvp", hvp_probe_key="hvp_probes")
@@ -97,6 +132,13 @@ def test_projected_targets_follow_declared_roles_and_units(tmp_path, monkeypatch
             validate_ground_state_training_config(settings, dict(master, label_units={name: "eV"}))
 
     write_shards(tmp_path / "data", PROJECTED)
+    pending = dict(master, hessian_probes={"count": 3})
+    with pytest.raises(ValueError, match=r"hessian_probes.count.*3.*2"):
+        hessian.validate_targets(settings, pending, tmp_path / "data")
+    assert hessian.validate_targets(settings, pending)[1] == 3
+    with pytest.raises(ValueError, match="hvp_2"):
+        hessian.validate_targets(settings, dict(pending, properties_list=dict(
+            PROJECTED, forces=["hvp_2", "atomic", 1.0])))
     swapped = dict(settings, hvp_key="hvp_probes", hvp_probe_key="hvp")
     with pytest.raises(ValueError, match="properties_list"):
         hessian.validate_targets(swapped, {}, tmp_path / "data")
@@ -125,13 +167,13 @@ def quadratic_frames(count, seed=0):
     return frames
 
 
-def write_shards(directory, properties, count=16, seed=0):
+def write_shards(directory, properties, count=16, seed=0, probes=2):
     directory.mkdir()
     molecules = []
     for index, (atoms, energy, forces, K) in enumerate(quadratic_frames(count, seed)):
         molecule = MoleculesObject(atoms, f"mol-{seed:04d}-{index:010d}")
         molecule.store_results({"energy": energy, "forces": forces, **hessian_labels.labels_from_hessian(
-            K, properties, {"hessian_probes": {"count": 2, "seed": 1}}, molecule.get_moleculeid())})
+            K, properties, {"hessian_probes": {"count": probes, "seed": 1}}, molecule.get_moleculeid())})
         molecule.set_converged_flag(True)
         molecules.append(molecule)
     store_current_data(str(directory / "data-0000.h5"), molecules, properties)
@@ -287,12 +329,14 @@ def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
     from alframework.ml_interfaces.fine_tuning.hippynn import HippynnFineTuner
     from alframework.ml_interfaces.hippynn import interface as ml
 
+    # A long chain of loss additions used to hit the recursion limit while copying the validation graph.
+    probes = 16
     properties = PROJECTED if form == "projected" else FULL
-    write_shards(tmp_path / "data", properties)
+    write_shards(tmp_path / "data", properties, probes=probes)
     keys = (dict(hvp_key="hvp", hvp_probe_key="hvp_probes") if form == "projected" else
-            dict(hessian_key="hessian", hessian_random_probes=2))
+            dict(hessian_key="hessian", hessian_random_probes=probes))
     if form == "projected":
-        write_shards(tmp_path / "test", properties, count=4, seed=8)
+        write_shards(tmp_path / "test", properties, count=4, seed=8, probes=probes)
         keys["h5_test_dir"] = str(tmp_path / "test")
     member = tmp_path / "model-00"
     member.mkdir()
@@ -314,7 +358,8 @@ def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
     for name in ("train", "valid", "test"):
         split = restored.splits[name]
         if form == "projected":
-            assert split["hvp_1"].shape == split["hvp_probes_1"].shape == split["coordinates"].shape
+            for i in range(probes):
+                assert split[f"hvp_{i}"].shape == split[f"hvp_probes_{i}"].shape == split["coordinates"].shape
         else:
             size = 3 * split["species"].shape[1]
             assert split["hessian"].shape == (len(split["indices"]), size, size)
@@ -322,9 +367,9 @@ def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
                                                       str(member / "best_model.pt"),
                                                       map_location="cpu")[0]["training_modules"]
     training = hessian.hessian_training(dict(keys, force_key="forces"))
-    hessian.check_checkpoint(modules, training, 2)
+    hessian.check_checkpoint(modules, training, probes)
     with pytest.raises(ValueError, match=r"fine_tune\.hvp_mae_loss_weight.*0\.5.*0\.25"):
-        hessian.with_hessian_losses(modules, dict(training, hvp_mae_loss_weight=0.5), 2, "forces")
+        hessian.with_hessian_losses(modules, dict(training, hvp_mae_loss_weight=0.5), probes, "forces")
     # Unspecified weights inherit the source loss, including nondefault and disabled terms.
     options = dict(keys, foundation_model=str(member), E0s="foundation")
     master = dict(properties_list=properties, h5_dir=str(tmp_path / "data"))
@@ -343,7 +388,7 @@ def test_scratch_training_adds_the_hessian_loss(tmp_path, form):
         [record] = [node for node in get_subgraph(modules.loss.nodes_to_compute) if hasattr(node, "_alf_hvp_weights")]
         del record._alf_hvp_weights
         with pytest.raises(ValueError, match="Cannot verify.*without a Hessian loss"):
-            hessian.check_checkpoint(modules, training, 2)
+            hessian.check_checkpoint(modules, training, probes)
     log = (member / "training_log.txt").read_text()
     assert "HVPMAE" in log and "HVPRMSE" in log
 
@@ -400,6 +445,12 @@ def test_fine_tuning_adds_the_hessian_loss_to_a_checkpoint_without_one(tmp_path)
     torch.testing.assert_close(metrics["Loss-Error"], baseline + 0.8)
     training = hessian.hessian_training(tuner.settings)
     hessian.check_checkpoint(modules, training, 2)
+    # No shards yet. The first QM batch must already agree with the checkpoint.
+    continued = HippynnFineTuner(fine_tuning.fine_tune_settings(
+        {"fine_tune": dict(block, foundation_model=str(member))}))
+    continued.validate(dict(properties_list=PROJECTED, hessian_probes={"count": 2}))
+    with pytest.raises(ValueError, match="2 probes.*3"):
+        continued.validate(dict(properties_list=PROJECTED, hessian_probes={"count": 3}))
     with pytest.raises(ValueError, match="probe count"):
         hessian.with_hessian_losses(modules, training, 3, "forces")
     with pytest.raises(ValueError, match="Hessian loss"):

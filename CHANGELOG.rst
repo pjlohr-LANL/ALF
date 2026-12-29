@@ -9,6 +9,10 @@ Unreleased
 Breaking Changes
 ~~~~~~~~~~~~~~~~
 
+- **Check isolated atoms in experimental PySCF Hessian datasets.** Native
+  molecular Hessians and their products are zero for a single atom. Some
+  methods previously returned nonzero curvature. If an older label directory
+  contains such frames, relabel them in a separate directory before training.
 - **Check GPU4PySCF inputs that carry an ASE charge or spin.** For each of
   ``charge`` and ``mult``, ``gpu4pyscf_excited_state_task`` now reads ALF
   metadata first, then ``atoms.info``, then the QM configuration. Earlier
@@ -285,6 +289,9 @@ Improvements
   Hessian-vector product. The optional ``hessian.method`` setting selects
   native derivatives or finite differences from a force labeler. CPU PySCF
   and compatible generic ASE calculators can compute products directly.
+  ALF checks probe counts against the checkpoint before labeling and validates
+  derivatives before training. Training with many probes no longer requires
+  increasing Python's recursion limit.
 - For ground-state HIPPYNN sampling with TorchSim or ALCHEMI, set
   ``ntk_batch_size`` in ``batched_calculator_options`` to score several
   structures together at acquisition checks. The default of 1 preserves

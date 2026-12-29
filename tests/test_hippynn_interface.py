@@ -2480,6 +2480,13 @@ def test_ground_state_ntk_uses_exact_training_rows_and_scores_at_checks(tmp_path
     if force_key is None:
         with pytest.raises(ValueError, match="trained on forces"):
             ntk_basis.prepare_hippynn_ground_state_ntk(member.parent, energy_scale=0.2, force_scale=0.4)
+        from alframework.ml_interfaces.fine_tuning import validate_fine_tune_config
+        from tests.helpers.hippynn import has_hessian_nodes
+        if has_hessian_nodes():
+            block = dict(adapter="alframework.ml_interfaces.fine_tuning.hippynn.HippynnFineTuner",
+                         foundation_model=str(member), device="cpu", E0s="foundation", hessian_key="hessian")
+            with pytest.raises(ValueError, match="Hessian fine-tuning.*forces"):
+                validate_fine_tune_config({"fine_tune": block})
     prepared = ntk_basis.prepare_hippynn_ground_state_ntk(member.parent, shards=[relocated], **fit)
     assert prepared.energy_only == (force_key is None)
 

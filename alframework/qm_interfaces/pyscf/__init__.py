@@ -38,6 +38,8 @@ from alframework.tools.tasks import alf_task
 
 STRESS_KEY = "stress"
 QM_CONFIG_EXTRAS = ("batching", "energy_offset_eV", "hessian_probes", "hessian")
+#: A native derivative policy, recorded only for runs that request PySCF Hessians.
+ISOLATED_ATOM_HESSIAN = {"isolated_atom_hessian": "zero"}
 
 
 def validate_pyscf_properties(properties_list, *, nroots):
@@ -109,7 +111,8 @@ def validate_pyscf_config(QM_config, master_config=None):
     if properties is not None:
         validate_pyscf_properties(properties, nroots=options["nroots"])
         probe_settings(QM_config, properties)
-        native_method(QM_config, properties, pyscf_hessian_methods)
+        if native_method(QM_config, properties, pyscf_hessian_methods) and master_config.get("h5_path"):
+            _check_legacy_atom_hessians(master_config)
         df = options["periodic"]["df"]
         if STRESS_KEY in properties and options["backend"] == "cpu" and df != "fftdf":
             raise ValueError(f"properties_list asks for stress, which PySCF gives on the CPU only with periodic.df "
@@ -118,10 +121,35 @@ def validate_pyscf_config(QM_config, master_config=None):
     return options
 
 
-def pyscf_label_settings(QM_config):
-    """The method settings and energy offset that set what a ``pyscf_task`` label means, for
-    :mod:`alframework.tools.label_settings`: a restart or a reload can't change them within one run. Their defaults have never changed, so they count as
-    given explicitly."""
+def _check_legacy_atom_hessians(master_config):
+    """Before appending to a run without a recorded isolated-atom policy, check just its one-atom labels."""
+    import json
+    import h5py
+    from alframework.tools.h5_parallel import _structure_groups
+    from alframework.tools.label_hdf5 import discover_label_shards
+    from alframework.tools.label_settings import record_path
+
+    path = record_path(master_config)
+    if not path.is_file() or "isolated_atom_hessian" in json.loads(path.read_text()):
+        return  # The shared label checks handle a missing record or a different policy.
+    properties = master_config["properties_list"]
+    key = properties["hessian" if "hessian" in properties else "hvp"][0]
+    for shard in discover_label_shards(path.parent):
+        with h5py.File(shard, "r") as handle:
+            for name, group in _structure_groups(handle, group_keys={key}):
+                values = group[key]
+                if values.ndim >= 2 and values.shape[1] == 1 and np.any(values[()] != 0):
+                    raise ValueError(f"{shard}:{name}/{key} has nonzero isolated atom curvature. "
+                                     "The PySCF Hessian of an isolated atom must be zero by translation "
+                                     "invariance. Relabel those structures in a separate label directory.")
+
+
+def pyscf_label_settings(QM_config, master_config=None):
+    """The method, energy offset and derivative settings a restart must preserve.
+
+    The method defaults are unchanged. The isolated-atom policy is explicit after checking older
+    Hessian labels at startup.
+    """
     from alframework.qm_interfaces.pyscf.calculator import validate_pyscf_settings
     from alframework.qm_interfaces.pyscf.gpu4pyscf import ecp_setting
 
@@ -135,6 +163,8 @@ def pyscf_label_settings(QM_config):
     offset, _ = _offset(QM_config, None)
     probes, _ = label_settings(QM_config)
     record = {"pyscf_method": method, "energy_offset_eV": offset, **probes}
+    if hessian_form((master_config or {}).get("properties_list")):
+        record.update(ISOLATED_ATOM_HESSIAN)
     return record, set(record)
 
 
@@ -250,6 +280,7 @@ def label_pyscf_molecule(molecule_object, QM_config, properties_list, sampler_co
     source = pyscf_label_source("pyscf_task", options, basis=options["basis"] if molecular else options["periodic"],
                                 offset=offset, offset_source=offset_source,
                                 **source_settings(form, settings, method=recorded_method),
+                                **(ISOLATED_ATOM_HESSIAN if form else {}),
                                 **(ecp_setting(options) if molecular else {}))
     molecule_object.update_metadata({
         LABEL_SOURCE: source,

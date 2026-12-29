@@ -1508,6 +1508,45 @@ def test_curvature_terms_need_score_probes_even_if_adaptive_updates_have_probes(
     validate_task_config(task, config, {})
 
 
+@pytest.mark.parametrize("loader", ["hippynn.ntk_basis.load_hippynn_ground_state_ntk",
+                                    "ntk.mace.load_mace_ntk", "ntk.uma.load_uma_ntk"])
+@pytest.mark.parametrize("score", ["hessian", "hvp_rms"])
+def test_adaptive_curvature_ranking_requires_score_or_update_rows(loader, score):
+    from alframework.tools.capabilities import validate_task_config
+    from alframework.tools.preflight import _sampler_master
+
+    task = batched_mlmd.mlmd_trajectories_task
+    selection = dict(mode="cohort_top_k", selector="adaptive_ntk", cohort_size=3, k=1, ntk_score=score,
+                     max_candidates_per_trajectory=1)
+    term = {"uncertainty": "ntk_force_rms", "cutoff": 0.1}
+    config = dict(batched_calculator="alframework.ml_interfaces." + loader,
+                  acquisition={"strategy": "largest", "terms": {"force": term},
+                               "eligibility": ["force"], "selection": selection})
+    labels = {"energy": ["energy", "system", 1.0], "forces": ["forces", "atomic", 1.0]}
+    master = dict(properties_list=labels)
+    with pytest.raises(ValueError, match=rf"selection.ntk_score.*{score}.*hessian_probes"):
+        validate_task_config(task, config, master)
+    validate_task_config(task, dict(config, batched_calculator="custom.loader"), master)
+    validate_task_config(task, dict(config, batched_calculator_options={"hessian_probes": 2}), master)
+    labels["hessian"] = ["H", "atomic_matrix", 1.0]
+    if loader.startswith("hippynn."):
+        validate_task_config(task, config, master)
+        fitted = _sampler_master(master, {"fine_tune": {"ntk": {}}})
+        with pytest.raises(ValueError, match="fine_tune.ntk.rows.*hessian_probes"):
+            validate_task_config(task, config, fitted)
+        separate = dict(config, batched_calculator_options={"basis_file": "other.npz"})
+        validate_task_config(task, separate, fitted)
+        ntk = {"rows": ["energy", "forces", "hessian"], "hessian_scale": 0.5}
+        fitted = _sampler_master(master, {"fine_tune": {"ntk": ntk}})
+        validate_task_config(task, config, fitted)
+        disabled = dict(config, batched_calculator_options={"hessian_probes": 2, "pick_hessian_probes": 0})
+        with pytest.raises(ValueError, match="pick_hessian_probes.*0"):
+            validate_task_config(task, disabled, fitted)
+        config["batched_calculator_options"] = {"pick_hessian_probes": 0}
+    with pytest.raises(ValueError, match="hessian_probes"):
+        validate_task_config(task, config, master)
+
+
 @pytest.mark.parametrize("basis, stored, count, allowed", [
     ({"form": "full"}, None, None, False),
     ({"form": "projected", "probes": 2}, "full", None, False),

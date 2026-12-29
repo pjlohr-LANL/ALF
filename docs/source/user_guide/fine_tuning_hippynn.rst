@@ -93,7 +93,11 @@ or the batched ``load_hippynn_batched_ensemble``; see :doc:`ml_interfaces`.
        both ``Loss-Error`` and ``Loss`` so checkpoint selection uses the weighted product error.
        A custom ``stopping_key`` still selects its named metric.
 
+       To add a Hessian loss, choose a source with a force output and one positions input.
        If the source already has a Hessian loss, match its label form, dataset names and probe count.
+       For projected labels, ``--check_config`` compares ``QM_config.hessian_probes.count`` with
+       the checkpoint and available labels, including any external test set. It can detect a
+       checkpoint mismatch before the first QM calculation, even with an empty training directory.
        Omit both loss weights to inherit each source member's weights. ALF checks any explicit weight
        against every member at startup. Older checkpoints that use unit-length directions for full
        Hessians or lack a record of the loss weights cannot continue Hessian training. For those

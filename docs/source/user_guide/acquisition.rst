@@ -468,7 +468,13 @@ update after each choice. A positive ``hessian_probes`` count gives the same
 score projections for eligibility and ranking, regardless of the update count.
 Equal counts reuse the projections. Different positive counts require both
 sets in one derivative pass. With ``hessian_probes`` set to zero, the selector
-can rank by the update projections and neither scalar is reported. To replay
+can rank by the update projections and neither scalar is reported. This requires
+a HIPPYNN basis fitted with Hessian rows, matching QM labels and a positive
+``pick_hessian_probes`` count. When fine-tuning prepares the basis, include
+``"hessian"`` in ``fine_tune.ntk.rows`` to use those rows. Storing Hessian labels
+alone does not add them to the basis. ALF checks separately prepared bases
+when the worker loads them. For an energy or force basis, including MACE and
+UMA, set a positive ``hessian_probes`` count to rank by curvature. To replay
 the selection with ``candidate_rows``, pass the same ``hessian_probes`` and
 ``pick_hessian_probes``. The update count defaults to 8 independently of the
 score count in both the sampler and replay.

@@ -162,8 +162,8 @@ class HippynnFineTuner:
                                  f"{files[0].name} and {files[1].name} (fine_tune.structure_file and "
                                  f'checkpoint_file): {type(exc).__name__}: {exc}') from exc
             check_stress_key(modules.model, self.settings)
-            check_checkpoint(modules, training, count)
             bind_reference_targets(modules, self.settings)
+            check_checkpoint(modules, training, count, force_key=self.settings['force_key'])
 
     def fingerprint(self):
         from alframework.tools.files import cached_sha256

@@ -138,6 +138,44 @@ def validate_values(results):
             raise ValueError(f'Nonfinite label property {key!r}.')
 
 
+def validate_hessian_values(values, source):
+    """Require finite real derivatives before projection or training, including after dtype conversion."""
+    if values.dtype.kind not in 'iuf':
+        raise ValueError(f'{source} must contain real numeric values. Received dtype {values.dtype}.')
+    if not np.isfinite(values).all():
+        raise ValueError(f'{source} contains nonfinite values in {values.dtype}. Check the derivative and its units.')
+
+
+def validate_hessian_probes(values, source):
+    """Check every direction in a [probes, atoms, 3] array or a batch of such arrays."""
+    validate_hessian_values(values, source)
+    if not values.any(axis=(-2, -1)).all():
+        raise ValueError(f'{source} must contain a nonzero direction for each probe. Check the stored probe vectors.')
+
+
+def validate_hessian_matrix(matrix, source):
+    """Check symmetric Cartesian derivatives [3N, 3N], with a separate tolerance for each frame of a batch."""
+    size = matrix.shape[-1]
+    if not size:
+        raise ValueError(f'{source} must contain a nonempty Cartesian Hessian.')
+    matrices = matrix.reshape(-1, size, size)
+    # Process small matrices together and large matrices a few rows at a time, with at most 8 MiB
+    # of float64 differences at once.
+    rows = max(1, 2**20 // size)
+    batch = max(1, rows // size)
+    for start in range(0, len(matrices), batch):
+        block = matrices[start:start + batch]
+        extrema = np.stack((block.min(axis=(-2, -1)), block.max(axis=(-2, -1))))
+        validate_hessian_values(extrema, source)
+        tolerance = 1e-8 + 1e-4 * np.abs(extrema.astype(float)).max(axis=0)
+        for row in range(0, size, rows):
+            difference = np.subtract(block[:, row:row + rows], block.swapaxes(-1, -2)[:, row:row + rows], dtype=float)
+            if (np.abs(difference, out=difference).max(axis=(-2, -1)) > tolerance).any():
+                raise ValueError(f'{source} must contain a symmetric Cartesian Hessian for each frame. '
+                                 'Check the atom and coordinate order.')
+            del difference
+
+
 def validate_label(molecule, properties):
     """Raise ``ValueError`` unless a converged label can be stored: valid geometry, and every requested property
     present, numeric, of the right shape and finite after unit conversion. Values and units are not changed."""
@@ -177,8 +215,15 @@ def validate_label(molecule, properties):
             finite = np.isfinite(array * float(multiplier)).all()
         if not finite:
             raise ValueError(f'Label property {key!r} is nonfinite after unit conversion.')
-    if HVP_KEY in properties and np.shape(results[HVP_KEY]) != np.shape(results[HVP_PROBES_KEY]):
-        raise ValueError(f'{HVP_KEY!r} and {HVP_PROBES_KEY!r} must have the same shape: one product per probe.')
+    if HESSIAN_KEY in properties:
+        validate_hessian_matrix(np.asarray(results[HESSIAN_KEY]).reshape(3 * len(atoms), -1), HESSIAN_KEY)
+    if HVP_KEY in properties:
+        products = np.asarray(results[HVP_KEY])
+        probes = np.asarray(results[HVP_PROBES_KEY])
+        if products.shape != probes.shape:
+            raise ValueError(f'{HVP_KEY!r} and {HVP_PROBES_KEY!r} must have the same shape: one product per probe.')
+        validate_hessian_values(products, HVP_KEY)
+        validate_hessian_probes(probes.swapaxes(0, 1), HVP_PROBES_KEY)
     validated_pair_index(molecule, properties)
 
 

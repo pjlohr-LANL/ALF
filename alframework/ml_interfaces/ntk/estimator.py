@@ -15,6 +15,7 @@ from alframework.ml_interfaces.ntk.rows import RowRequest, compute_rows, packed_
 from alframework.ml_interfaces.ntk.sketch import Sketch
 from alframework.tools.config import finite_float, integer
 from alframework.tools.excited_state_schema import gap_key_for_pair
+from alframework.tools.label_validation import validate_hessian_probes
 
 BASIS_VERSION = 2
 # Offsets that keep the probe streams of different quantities independent.
@@ -164,13 +165,19 @@ class NTKEstimator:
         hvp_probes, hessian_scale = None, None
         if self.hessian_scale is not None:
             if "hessian_probes" in atoms.info:
-                hvp_probes = torch.as_tensor(np.asarray(atoms.info["hessian_probes"], dtype=float))
+                directions = np.asarray(atoms.info["hessian_probes"])
                 if "hessian" in atoms.info:
                     raise ValueError(f"Frame {index} has both hessian and hessian_probes. Use one Hessian label form.")
-                if hvp_probes.ndim != 3 or not len(hvp_probes) or hvp_probes.shape[1:] != (len(atoms), 3):
+                if directions.ndim != 3 or not len(directions) or directions.shape[1:] != (len(atoms), 3):
                     raise ValueError(f"hessian_probes must have shape [k, {len(atoms)}, 3] with k positive. "
-                                     f"Received {tuple(hvp_probes.shape)}.")
-                hvp_probes = hvp_probes.to(dtype=self.dtype).to(self.device)
+                                     f"Received {directions.shape}.")
+                source = f"Frame {index} hessian_probes"
+                validate_hessian_probes(directions, source)
+                # Validate in the model's precision before transferring the directions to its device.
+                converted = torch.as_tensor(np.ascontiguousarray(directions), dtype=self.dtype, device="cpu")
+                if converted.numpy().dtype != directions.dtype:
+                    validate_hessian_probes(converted.numpy(), source)
+                hvp_probes = converted.to(self.device)
                 hessian_scale = self.hessian_scale
             elif "hessian" in atoms.info and self.hessian_fit_probes:
                 k = self.hessian_fit_probes

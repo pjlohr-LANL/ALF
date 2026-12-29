@@ -223,9 +223,11 @@ class PySCFCalculator(_ElectronicStateCalculator):
         self.metadata: dict[str, Any] = {}
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes, *, hvp_directions=None):
+        # Direct callers can change geometry without ASE's get_property cache check. Directions can
+        # change at fixed geometry, too. Publish only the results of a complete calculation.
+        self.results = {}
+        self.metadata = {}
         super().calculate(atoms, properties, system_changes)
-        # ASE tracks atom changes, but the requested directions can change at fixed geometry.
-        self.results.pop("hvp", None)
         kind = _system_kind(self.atoms)
         if kind == "periodic" and self.options["nroots"] > 0:
             raise ValueError("Excited states (nroots > 0) are available for molecules only.")
@@ -351,8 +353,7 @@ class PySCFCalculator(_ElectronicStateCalculator):
         energy = float(_to_numpy(mf.e_free if smeared else mf.e_tot, cupy)) * float(nist.HARTREE2EV)
         if not np.isfinite(energy):
             raise GPU4PySCFOutputError("PySCF returned a non-finite energy.", failed_states=(0,))
-        self.results["energy"] = self.results["free_energy"] = energy
-        self.results["state_energies"] = np.array([energy])
+        results = dict(energy=energy, free_energy=energy, state_energies=np.array([energy]))
         start = time.time()
         if want_forces or want_stress:
             try:
@@ -362,8 +363,8 @@ class PySCFCalculator(_ElectronicStateCalculator):
                     forces = -gradient * float(nist.HARTREE2EV) / float(nist.BOHR)
                     if forces.shape != (len(self.atoms), 3) or not np.isfinite(forces).all():
                         raise GPU4PySCFOutputError("PySCF returned malformed or non-finite forces.")
-                    self.results["forces"] = forces
-                    self.results["state_forces"] = forces[None]
+                    results["forces"] = forces
+                    results["state_forces"] = forces[None]
                 if want_stress:
                     sigma = np.asarray(_to_numpy(gradients.get_stress(), cupy), dtype=float)
                     if sigma.shape != (3, 3):
@@ -371,7 +372,7 @@ class PySCFCalculator(_ElectronicStateCalculator):
                     sigma = 0.5 * (sigma + sigma.T) * float(nist.HARTREE2EV) / float(nist.BOHR) ** 3
                     if not np.isfinite(sigma).all():
                         raise GPU4PySCFOutputError("PySCF returned non-finite stress.")
-                    self.results["stress"] = sigma[[0, 1, 2, 1, 0, 0], [0, 1, 2, 2, 2, 1]]
+                    results["stress"] = sigma[[0, 1, 2, 1, 0, 0], [0, 1, 2, 2, 2, 1]]
             except GPU4PySCFError:
                 raise
             except Exception as exc:
@@ -382,8 +383,9 @@ class PySCFCalculator(_ElectronicStateCalculator):
         if want_hessian or hvp_directions is not None:
             hessian_start = time.time()
             key = "hessian" if want_hessian else "hvp"
-            self.results[key] = self._hessian(mf, nist, cupy, hvp_directions)
+            results[key] = self._hessian(mf, nist, cupy, hvp_directions)
             hessian_seconds = time.time() - hessian_start
+        self.results = results
         self.metadata = {
             "qm_backend": backend_name(self.options["backend"]),
             "qm_system": kind, "qm_method": type(mf).__name__, "charge": charge, "mult": mult,
@@ -399,6 +401,10 @@ class PySCFCalculator(_ElectronicStateCalculator):
         """The analytic Hessian or its products from the converged SCF. PySCF returns the matrix in
         ``[atoms, atoms, 3, 3]`` blocks, or a flat ``[3N]`` product per direction, both in Hartree/Bohr²."""
         n = len(self.atoms)
+        if n == 1:
+            # Molecular ground states have no external field. Moving the only atom translates the
+            # whole system. Density-fitted atomic response calculations can violate this symmetry.
+            return np.zeros((1, 3, 1, 3)) if directions is None else np.zeros_like(directions)
         try:
             if directions is not None:
                 # Hessian.kernel() adds dispersion and geometric counterpoise terms outside gen_hop.

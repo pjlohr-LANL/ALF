@@ -60,6 +60,14 @@ def qm(molecule_object): raise RuntimeError('unused')
 @python_app(executors=['alf_ML_executor'])
 def trains(current_training_id): return [True, True], current_training_id
 
+def check_projected_targets(config, master):
+    print('Training probe count:', master['hessian_probes']['count'])
+
+@python_app(executors=['alf_ML_executor'])
+def projected_training(current_training_id): raise RuntimeError('unused')
+
+projected_training.func.validate_config = check_projected_targets
+
 @python_app(executors=['alf_builder_executor'])
 def water(moleculeid):
     from ase import Atoms
@@ -191,11 +199,12 @@ def test_check_config_resolves_hessian_displacements_without_running_the_force_t
     extra = dict(QM_config_path="derivatives.json",
                  properties_list={"energy": ["energy", "system", 1.0], "forces": ["forces", "atomic", 1.0],
                                   "hvp": ["products", "atomic", 1.0], "hvp_probes": ["probes", "atomic", 1.0]})
-    process = start_coordinator(tmp_path, "trains", arguments=["--check_config"], trained_labels=False,
+    process = start_coordinator(tmp_path, "projected_training", arguments=["--check_config"], trained_labels=False,
                                 master_extra=extra)
     output = process.communicate(timeout=120)[0]
     assert process.returncode == 0, output
     assert "finite_difference" in output and "6 extra force calculations" in output and "0.004 Å" in output
+    assert "Training probe count: 3" in output
     assert not (tmp_path / "runinfo").exists() and not (tmp_path / "h5").exists()
 
 

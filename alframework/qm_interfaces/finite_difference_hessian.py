@@ -234,7 +234,8 @@ def label_with_finite_differences(molecule_object, QM_config, properties_list, *
             columns = [(forces[f'atom-{a}-{"xyz"[c]}-'] - forces[f'atom-{a}-{"xyz"[c]}+']) / (2 * step)
                        for a in range(len(atoms)) for c in range(3)]
             matrix = np.stack([column.reshape(-1) for column in columns], axis=1)  # [3N, 3N], column per move
-            hessian_labels = labels_from_hessian(matrix, properties_list, QM_config, frame_id)
+            # The truncation errors of two displaced columns can differ before symmetrization.
+            hessian_labels = labels_from_hessian(matrix, properties_list, QM_config, frame_id, check_symmetry=False)
         results = {**{key: center.get_results()[key] for key in inner_properties}, **hessian_labels}
         stage = 'validation'
         final = MoleculesObject(atoms.copy(), frame_id)

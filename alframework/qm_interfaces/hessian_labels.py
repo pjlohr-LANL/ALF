@@ -16,7 +16,8 @@ import numpy as np
 
 from alframework.builders.rng import seeded_rng
 from alframework.tools.config import finite_float, integer
-from alframework.tools.label_validation import HESSIAN_KEY, HVP_KEY, HVP_PROBES_KEY
+from alframework.tools.label_validation import (HESSIAN_KEY, HVP_KEY, HVP_PROBES_KEY, validate_hessian_matrix,
+                                                validate_hessian_probes, validate_hessian_values)
 
 #: QM setting for the number and seed of projected-label probes.
 SETTING = 'hessian_probes'
@@ -94,9 +95,13 @@ def resolve_task(task_path, QM_config, properties_list, *, report=False):
     from alframework.tools.config import load_module_from_string
     if 'hessian' not in QM_config:
         return task_path
+    from alframework.tools.capabilities import supports
     from alframework.qm_interfaces.finite_difference_hessian import finite_difference_hessian_task
 
     task = load_module_from_string(task_path)
+    # A task may already accept a calculator option of this name for ordinary single points.
+    if not hessian_form(properties_list) and supports(task, 'hessian'):
+        return task_path
     if task is finite_difference_hessian_task or {'inner_task', 'finite_difference'} & QM_config.keys():
         raise ValueError('Use QM_config.hessian with the original QM_task, or configure '
                          'finite_difference_hessian_task with inner_task and finite_difference separately.')
@@ -175,15 +180,16 @@ def stored_products(products, directions):
     """``hvp`` and ``hvp_probes`` as stored, ``[atoms, k, 3]``, from ``[k, atoms, 3]`` products and probes."""
     products, directions = np.asarray(products), np.asarray(directions)
     if (products.ndim != 3 or products.shape[-1] != 3 or not all(products.shape)
-            or products.shape != directions.shape or any(
-                a.dtype.kind not in 'iuf' or not np.isfinite(a).all() for a in (products, directions))):
+            or products.shape != directions.shape):
         raise ValueError('Expected finite real Hessian products and probes of the same shape [k, atoms, 3]. '
                          f'Received {products.shape} and {directions.shape}.')
+    validate_hessian_values(products, HVP_KEY)
+    validate_hessian_probes(directions, HVP_PROBES_KEY)
     return {HVP_KEY: np.ascontiguousarray(np.transpose(products, (1, 0, 2))),
             HVP_PROBES_KEY: np.ascontiguousarray(np.transpose(directions, (1, 0, 2)))}
 
 
-def labels_from_hessian(hessian, properties_list, QM_config, molecule_id, n_atoms=None, *, check_symmetry=False):
+def labels_from_hessian(hessian, properties_list, QM_config, molecule_id, n_atoms=None, *, check_symmetry=True):
     """The results to store for a computed Hessian ``[atoms, 3, atoms, 3]`` (or ``[3N, 3N]``, or ``[3N, N, 3]`` as
     MACE's calculator gives it), in the form the run asks for: the full matrix, or its exact products along the
     frame's probes. With ``check_symmetry``, reject inconsistent triangles before symmetrizing a native
@@ -202,8 +208,8 @@ def labels_from_hessian(hessian, properties_list, QM_config, molecule_id, n_atom
         raise ValueError(f'Expected a finite Hessian [3N, 3N], [N, 3, N, 3] or [3N, N, 3] for {n_atoms} atoms, got '
                          f'{matrix.shape}.')
     matrix = matrix.reshape(3 * n_atoms, 3 * n_atoms)
-    if check_symmetry and np.abs(matrix - matrix.T).max() > 1e-8 + 1e-4 * np.abs(matrix).max():
-        raise ValueError('Expected a symmetric Cartesian Hessian in eV/Å². Check the atom and coordinate order.')
+    if check_symmetry:
+        validate_hessian_matrix(matrix, HESSIAN_KEY)
     matrix = (matrix + matrix.T) / 2
     if form == 'full':
         return {HESSIAN_KEY: matrix.reshape(n_atoms, 3, n_atoms, 3)}

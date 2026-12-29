@@ -1497,6 +1497,16 @@ def _hessian_frame(atoms, form, probes=3):
     return frame
 
 
+@pytest.mark.parametrize("bad", [0., 1j, np.nan, np.inf])
+def test_ntk_rejects_an_invalid_direction_before_counting_projected_rows(bad):
+    frame = _hessian_frame(water(), "projected")
+    values = frame.info["hessian_probes"].astype(np.result_type(float, bad))
+    values[1] = bad
+    frame.info["hessian_probes"] = values
+    with pytest.raises(ValueError, match="hessian_probes"):
+        NTKEstimator(LinearPairAdapter(), [frame], hessian_scale=1.0, sketch_dim=8)
+
+
 @pytest.mark.science
 @pytest.mark.parametrize("form", ["full", "projected"])
 def test_ntk_hessian_label_information_scales_as_the_inverse_square_of_hessian_scale(form):
