@@ -35,6 +35,7 @@ from typing import Any, NamedTuple
 from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS, canonical_orders
 from alframework.tools.capabilities import declares
 from alframework.tools import ensemble_training
+from alframework.ml_interfaces.ensemble_curvature import DEFAULT_HESSIAN_PROBE_METHOD, curvature_settings
 from alframework.ml_interfaces.hippynn import compat
 from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection, validate_selection
 from alframework.tools.excited_state_schema import derive_state_property_table, derive_gap_property_table
@@ -1510,8 +1511,6 @@ def HIPNN_ASE_load_ensemble(HIPNN_ensemble_directory,device="cuda:0"):
 # ---------------------------------------------------------------------------------------------
 
 def _validate_batched_options(options):
-    from alframework.ml_interfaces.ensemble_curvature import curvature_settings
-
     if type(options.get("compile_networks", False)) is not bool:
         raise ValueError(f"compile_networks must be true or false, got {options['compile_networks']!r}.")
     if options.get("warn_low_distances") is not None and type(options["warn_low_distances"]) is not bool:
@@ -1523,7 +1522,7 @@ def _validate_batched_options(options):
 def load_hippynn_batched_ensemble(model_directory, device="cuda:0", energy_key=None, force_key="forces",
                                   hippynn_kernel="auto", pair_skin=1.0, neighbor_backend="auto",
                                   compile_networks=False, warn_low_distances=None, hessian_probes=0,
-                                  hessian_probe_method="gaussian", hessian_probe_seed=0):
+                                  hessian_probe_method=DEFAULT_HESSIAN_PROBE_METHOD, hessian_probe_seed=0):
     """Load a HIPPYNN ensemble for batched evaluation (``batched_calculator`` loader).
 
     ``hippynn_kernel`` and ``pair_skin`` (Angstrom) can be set through the sampler's
@@ -1541,8 +1540,9 @@ def load_hippynn_batched_ensemble(model_directory, device="cuda:0", energy_key=N
     ``energy_key`` defaults to the key each member was trained with. Forces come from the output named
     ``force_key``, or, for a member without one, from the negative gradient of its energy.
 
-    Positive ``hessian_probes`` enables curvature disagreement at acquisition checks. Each member
-    uses the same ``hessian_probe_method`` (``"gaussian"`` or ``"orthogonal"``) and ``hessian_probe_seed``.
+    A positive ``hessian_probes`` count enables curvature scoring at acquisition checks. The default is zero.
+    Members share orthogonal directions by default. Set ``hessian_probe_method="gaussian"`` for independent
+    Gaussian directions. Both methods use ``hessian_probe_seed`` (default zero) for random draws.
     The ``ensemble_hvp_rms`` and ``ensemble_hessian`` scores are in eV/Å². Use at least two members
     with forces derived from their energies and leave ``compile_networks`` off.
     """
@@ -1831,8 +1831,8 @@ class HippynnBatchedEnsemble:
 
     def __init__(self, model_directory, device="cuda:0", energy_key=None, force_key="forces",
                  hippynn_kernel="auto", pair_skin=1.0, neighbor_backend="auto", compile_networks=False,
-                 warn_low_distances=None, hessian_probes=0, hessian_probe_method="gaussian", hessian_probe_seed=0,
-                 *, _member=None):
+                 warn_low_distances=None, hessian_probes=0, hessian_probe_method=DEFAULT_HESSIAN_PROBE_METHOD,
+                 hessian_probe_seed=0, *, _member=None):
         self._curvature = _validate_batched_options(dict(
             compile_networks=compile_networks, warn_low_distances=warn_low_distances, hessian_probes=hessian_probes,
             hessian_probe_method=hessian_probe_method, hessian_probe_seed=hessian_probe_seed))

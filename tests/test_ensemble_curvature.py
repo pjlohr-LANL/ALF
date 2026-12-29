@@ -7,6 +7,12 @@ import pytest
 from alframework.ml_interfaces import ensemble_curvature as curvature
 
 
+def test_ensemble_curvature_defaults_to_zero_probes_and_orthogonal_directions():
+    assert curvature.curvature_settings({}) == (0, "orthogonal", 0)
+    assert curvature.curvature_settings({"hessian_probes": 4}) == (4, "orthogonal", 0)
+    assert curvature.curvature_settings({"hessian_probes": 4, "hessian_probe_method": "gaussian"}) == (4, "gaussian", 0)
+
+
 @pytest.mark.science
 @pytest.mark.parametrize("method", ["gaussian", "orthogonal"])
 def test_ensemble_curvature_uses_shared_isotropic_directions_without_changing_the_rng(method):

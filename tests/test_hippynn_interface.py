@@ -165,8 +165,9 @@ def test_hippynn_ensemble_curvature_reuses_gaussian_directions_after_a_batch_spl
     systems = [WATER[:2], WATER.copy()]
     baseline = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu")
     ordinary = check_evaluator(baseline, systems)
-    ensemble = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu", hessian_probes=3,
-                                                hessian_probe_seed=17)
+    # At 3N probes for the smaller frame, only Gaussian scores still depend on the seed.
+    options = dict(device="cpu", hessian_probes=6, hessian_probe_method="gaussian")
+    ensemble = ml.load_hippynn_batched_ensemble(trained_ensemble, hessian_probe_seed=17, **options)
     with torch.no_grad():
         rows = check_evaluator(ensemble, systems)
         assert len(rows) == len(ordinary) == len(systems)
@@ -175,7 +176,7 @@ def test_hippynn_ensemble_curvature_reuses_gaussian_directions_after_a_batch_spl
             assert row["ensemble_hessian"] > 0
             [alone] = check_evaluator(ensemble, [atoms])
             assert row["ensemble_hessian"] == pytest.approx(alone["ensemble_hessian"], rel=1e-5)
-    other = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu", hessian_probes=3)
+    other = ml.load_hippynn_batched_ensemble(trained_ensemble, **options)
     [changed] = check_evaluator(other, systems[:1])
     assert rows[0]["ensemble_hessian"] != pytest.approx(changed["ensemble_hessian"])
     # A nonfinite distance can remove the only pair and hide a bad frame behind zero disagreement.
@@ -190,7 +191,7 @@ def test_hippynn_ensemble_curvature_reuses_gaussian_directions_after_a_batch_spl
 @pytest.mark.science
 @pytest.mark.parametrize("periodic", [False, True])
 def test_hippynn_ensemble_curvature_matches_displaced_member_forces(request, periodic):
-    """A complete orthogonal basis recovers the RMS spread of every Hessian element."""
+    """With 3N probes the default directions recover the RMS spread of every Hessian element."""
     from alframework.testing import check_evaluator
 
     directory = request.getfixturevalue("trained_periodic_ensemble" if periodic else "trained_ensemble")
@@ -200,8 +201,7 @@ def test_hippynn_ensemble_curvature_matches_displaced_member_forces(request, per
             atoms.pbc = True
             atoms.cell = np.eye(3) * 8.
             atoms.positions[1] -= atoms.cell[0]  # The bond crosses a cell boundary.
-    ensemble = ml.load_hippynn_batched_ensemble(directory, device="cpu", hessian_probes=9,
-                                                hessian_probe_method="orthogonal")
+    ensemble = ml.load_hippynn_batched_ensemble(directory, device="cpu", hessian_probes=9)
     rows = check_evaluator(ensemble, systems)
     calculators = HIPNN_ASE_load_ensemble(str(directory), device="cpu")
     assert len(rows) == len(systems) and len(calculators) == 2

@@ -1145,7 +1145,8 @@ LOADS = []
     ({"hessian_probes": True}, "hessian_probes"), ({"hessian_probes": -1}, "hessian_probes"),
     ({"hessian_probe_method": "unknown"}, "hessian_probe_method"),
     ({"hessian_probe_seed": 1.5}, "hessian_probe_seed"), ({"hessian_probe_seed": -1}, "hessian_probe_seed"),
-    ({"hessian_probe_seed": 3}, "hessian_probes"), ({"hessian_probe_method": "orthogonal"}, "hessian_probes"),
+    ({"hessian_probe_seed": 3}, "hessian_probes.*hessian_probe_seed=3"),
+    ({"hessian_probe_method": "gaussian"}, "hessian_probes.*hessian_probe_method='gaussian'"),
     ({"hessian_probes": 2, "compile_networks": True}, "compile_networks"),
 ])
 def test_hippynn_options_are_checked_before_loading_a_model(options, key):

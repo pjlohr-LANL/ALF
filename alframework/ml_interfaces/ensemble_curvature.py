@@ -13,6 +13,8 @@ from alframework.tools.probes import gaussian_probes
 
 #: Per-element and per-product-component RMS spreads in eV/Å².
 ENSEMBLE_CURVATURE_SIGNALS = ("ensemble_hessian", "ensemble_hvp_rms")
+#: Direction family used when a positive probe count enables ensemble scoring.
+DEFAULT_HESSIAN_PROBE_METHOD = "orthogonal"
 #: Bound the number of running means held on the scoring device for each Cartesian component.
 _PROBE_BLOCK = 16
 
@@ -21,13 +23,14 @@ def curvature_settings(options):
     """Validate the ensemble loader's sampling options before loading checkpoints."""
     prefix = "batched_calculator_options."
     count = integer(options.get("hessian_probes", 0), prefix + "hessian_probes", minimum=0)
-    method = options.get("hessian_probe_method", "gaussian")
+    method = options.get("hessian_probe_method", DEFAULT_HESSIAN_PROBE_METHOD)
     seed = integer(options.get("hessian_probe_seed", 0), prefix + "hessian_probe_seed", minimum=0, maximum=2**63 - 1)
     if method not in ("gaussian", "orthogonal"):
         raise ValueError(f"{prefix}hessian_probe_method must be 'gaussian' or 'orthogonal', received {method!r}.")
-    if not count and (method != "gaussian" or seed):
-        raise ValueError(f"{prefix}hessian_probes is 0. Set a positive count to use "
-                         f"hessian_probe_method={method!r} or hessian_probe_seed={seed!r}.")
+    if not count and (method != DEFAULT_HESSIAN_PROBE_METHOD or seed):
+        override = f"hessian_probe_seed={seed!r}" if seed else f"hessian_probe_method={method!r}"
+        raise ValueError(f"{prefix}hessian_probes is 0. Set a positive count to use {prefix}{override} "
+                         "or omit the probe overrides.")
     if count and options.get("compile_networks"):
         raise ValueError(f"{prefix}compile_networks=True is incompatible with {prefix}hessian_probes={count}. "
                          "Disable compilation or set the probe count to 0.")

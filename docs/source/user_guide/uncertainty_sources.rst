@@ -29,11 +29,7 @@ does not supply these scores.
    {
      "driver": {"engine": "torchsim"},
      "batched_calculator": "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
-     "batched_calculator_options": {
-       "hessian_probes": 8,
-       "hessian_probe_method": "orthogonal",
-       "hessian_probe_seed": 0
-     },
+     "batched_calculator_options": {"hessian_probes": 8},
      "acquisition": {
        "strategy": "largest",
        "terms": {"curvature": {"uncertainty": "ensemble_hvp_rms", "cutoff": 0.05}},
@@ -71,19 +67,21 @@ no update rows for ``adaptive_ntk`` and do not change the forces used for MD.
 Choosing Directions
 ~~~~~~~~~~~~~~~~~~~
 
-``batched_calculator_options.hessian_probes`` is the number of directions.
-The default of zero disables scoring. With a positive count, both scores
-come from the same products. Choose ``hessian_probe_method`` and
-``hessian_probe_seed`` in the same options block.
+Set ``batched_calculator_options.hessian_probes`` to a positive count to
+enable both scores. They use the same products. To leave scoring off,
+omit the count or set it to zero and leave the method and seed at their
+defaults. With scoring enabled, set ``hessian_probe_method`` in the same
+options block to choose how ALF generates directions.
 
-- ``"gaussian"`` (default) draws independent directions with standard normal
-  components. It has low setup cost and works with any positive count.
-- ``"orthogonal"`` draws mutually perpendicular directions of length √(3N).
-  This reduces repeated sampling of similar directions at the cost of a QR
-  factorization on the CPU. With at least 3N probes, ALF uses all 3N scaled
-  Cartesian axes once. This gives the exact spread up to numerical precision.
+- ``"orthogonal"`` (default) uses mutually perpendicular directions of length
+  √(3N). Below 3N probes, a QR factorization on the CPU avoids sampling
+  similar directions repeatedly. With at least 3N probes, ALF uses all 3N
+  scaled Cartesian axes once. The spread is then exact up to numerical
+  precision and independent of the seed.
+- ``"gaussian"`` draws independent directions with standard normal components.
+  It skips the QR factorization and uses the requested count even above 3N.
 
-The seed defaults to zero and accepts integers from 0 through 2⁶³ − 1.
+``hessian_probe_seed`` defaults to zero and accepts integers from 0 through 2⁶³ − 1.
 Frames of the same size reuse the same directions for a given count, method
 and seed, including after a batch split. With a partial set of directions,
 check whether the selected frames change across seeds. Increase the count

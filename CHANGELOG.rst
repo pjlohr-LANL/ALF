@@ -225,6 +225,12 @@ NTK Bases And Force Scores
 Sampling And Run Completion
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- **Check the probe method when resuming ensemble curvature scoring.**
+  With a positive ``hessian_probes`` count, the batched HIPPYNN ensemble
+  uses orthogonal directions by default. To reproduce earlier Gaussian
+  scores, set ``"hessian_probe_method": "gaussian"`` in
+  ``batched_calculator_options`` and keep the same count and seed. If
+  scoring is off, omit the method and seed overrides.
 - **Check neighbor searches in batched HIPPYNN and MACE runs.**
   ``batched_calculator_options.neighbor_backend`` defaults to ``"auto"``,
   including for ground-state HIPPYNN NTK. ALF uses ALCHEMI's cell list
@@ -380,8 +386,7 @@ Batched Sampling
 
 - **Select frames by ensemble curvature.** For batched ground-state
   HIPPYNN ensembles, set a positive ``hessian_probes`` count in
-  ``batched_calculator_options``. Choose Gaussian or orthogonal directions
-  with ``hessian_probe_method`` and use ``ensemble_hvp_rms`` or
+  ``batched_calculator_options``. Use ``ensemble_hvp_rms`` or
   ``ensemble_hessian`` as a named acquisition signal in eV/Å².
   Scoring is off by default and needs no Hessian training labels.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.

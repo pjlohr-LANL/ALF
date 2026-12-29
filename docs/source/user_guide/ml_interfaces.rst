@@ -659,8 +659,9 @@ The sampler accepts the following ``batched_calculator_options``.
        If that output is absent, ALF differentiates the energy with respect to positions.
    * - ``hessian_probes``, ``hessian_probe_method``, ``hessian_probe_seed``
      - A positive probe count enables :ref:`ensemble curvature <ensemble-curvature>` at acquisition checks.
-       Defaults are ``0``, ``"gaussian"`` and ``0``. Scoring requires at least two members, energy-derived
-       forces and ``compile_networks`` set to ``false``.
+       The count and seed default to ``0``. The method defaults to ``"orthogonal"`` and also accepts
+       ``"gaussian"``. Scoring requires at least two members, energy-derived forces and ``compile_networks``
+       set to ``false``.
    * - ``hippynn_kernel``
      - HIPPYNN's custom kernels, for the whole process. The default, ``"auto"``, is HIPPYNN's own
        choice of the fastest one installed. On AMD GPUs that is Triton, which also needs far less
