@@ -1,12 +1,107 @@
 Uncertainty Sources
 ===================
 
-By default, acquisition reads the ensemble's spread: how much the members' energies
-and forces disagree. A run can also label frames by other measures of uncertainty,
-and each enters acquisition as a named term with its own cutoff (see
-:ref:`acquisition-named-terms`). This page describes those sources: uncertainty a
-model reports itself, local-environment novelty, and the neural tangent kernel
-(NTK) of one model.
+By default, acquisition measures how much the ensemble members disagree on
+energies and forces. You can also select frames by disagreement on curvature,
+a model's own uncertainty, local-environment novelty, or the neural tangent
+kernel (NTK) of one model. Each enters acquisition as a
+:ref:`named term with its own cutoff <acquisition-named-terms>`.
+
+.. _ensemble-curvature:
+
+Ensemble Curvature
+------------------
+
+Two models can predict the same force at a geometry and disagree on how
+quickly that force changes nearby. To find these frames, compare the
+members' projected Hessians. An ensemble trained on energies and forces
+is sufficient. Scoring needs no Hessian labels, QM calls or NTK basis.
+The QM configuration still determines which labels a selected frame receives.
+
+For the multi-trajectory sampler (``mlmd_trajectories_task``), use the
+batched ground-state HIPPYNN loader with at least two members. The following
+sampler fragment makes curvature the only eligibility and ranking term.
+It works with a packed engine such as TorchSim. The ASE ensemble loader
+does not supply these scores.
+
+.. code-block:: json
+
+   {
+     "driver": {"engine": "torchsim"},
+     "batched_calculator": "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+     "batched_calculator_options": {
+       "hessian_probes": 8,
+       "hessian_probe_method": "orthogonal",
+       "hessian_probe_seed": 0
+     },
+     "acquisition": {
+       "strategy": "largest",
+       "terms": {"curvature": {"uncertainty": "ensemble_hvp_rms", "cutoff": 0.05}},
+       "eligibility": ["curvature"]
+     }
+   }
+
+The cutoff of 0.05 eV/Å² is illustrative. Compare scores with errors on
+held-out frames before choosing a cutoff. Members can agree and still be
+wrong. To combine curvature and force spread, include both terms in
+``eligibility`` and set the corresponding force cutoff (see :doc:`acquisition`).
+
+What The Scores Measure
+~~~~~~~~~~~~~~~~~~~~~~~
+
+At an acquisition check, each member evaluates the Hessian-vector product
+H·v along the **same** direction v at fixed cell. Each product measures the
+negative directional derivative of the forces. Different directions for
+different members would produce apparent disagreement even for identical
+models. ALF takes the population variance across members for each signed
+component, then averages over directions and components.
+
+- ``ensemble_hvp_rms`` is the square root of that mean variance. It measures
+  disagreement per product component. Try it first when comparing structures
+  of different sizes with mostly local interactions.
+- ``ensemble_hessian`` estimates the root mean square spread per Hessian element.
+  It equals ``ensemble_hvp_rms`` divided by √(3N), where N counts real atoms.
+
+Both scores have units of eV/Å². They rank equal-sized frames identically
+and need different cutoffs. A high score measures disagreement and gives
+no information about the sign of the curvature. The scores can drive
+ordinary ranking or cohort selection with ``top_k`` or ``fps``. They supply
+no update rows for ``adaptive_ntk`` and do not change the forces used for MD.
+
+Choosing Directions
+~~~~~~~~~~~~~~~~~~~
+
+``batched_calculator_options.hessian_probes`` is the number of directions.
+The default of zero disables scoring. With a positive count, both scores
+come from the same products. Choose ``hessian_probe_method`` and
+``hessian_probe_seed`` in the same options block.
+
+- ``"gaussian"`` (default) draws independent directions with standard normal
+  components. It has low setup cost and works with any positive count.
+- ``"orthogonal"`` draws mutually perpendicular directions of length √(3N).
+  This reduces repeated sampling of similar directions at the cost of a QR
+  factorization on the CPU. With at least 3N probes, ALF uses all 3N scaled
+  Cartesian axes once. This gives the exact spread up to numerical precision.
+
+The seed defaults to zero and accepts integers from 0 through 2⁶³ − 1.
+Frames of the same size reuse the same directions for a given count, method
+and seed, including after a batch split. With a partial set of directions,
+check whether the selected frames change across seeds. Increase the count
+if rankings are sensitive to seed, atom ordering or orientation.
+
+The sampler's directions are independent of the :ref:`Hessian label settings
+<hessian-probe-settings>`. If you also request projected QM labels, set
+``hessian_probes.count`` in the QM file for the number of products to
+store. The training and scoring counts can differ. Choosing orthogonal
+probes for scoring leaves the stored directions unchanged.
+
+Each additional direction costs a product per member at each check.
+ALF processes one member at a time in blocks of up to 16 directions
+without storing full Hessians. It uses plain PyTorch kernels for the
+second derivatives. Leave ``compile_networks`` off. The selected forces
+must be the negative gradient of the selected energy. If the checkpoint
+has a custom force output, set ``force_key`` to ``null`` only if you also
+want to use the energy gradient for propagation.
 
 .. _acquisition-own-uncertainty:
 
@@ -324,8 +419,8 @@ Curvature Scores
 ~~~~~~~~~~~~~~~~
 
 The NTK estimates curvature uncertainty from one model. For an ensemble,
-choose one member and prepare its basis. ALF does not compute the spread
-of Hessian predictions across ensemble members.
+choose one member and prepare its basis. To measure disagreement across
+members instead, use :ref:`ensemble-curvature` with the ensemble loader.
 
 Set ``batched_calculator_options.hessian_probes`` to a positive integer
 to get two estimates of curvature uncertainty from the same projections.
@@ -371,9 +466,9 @@ trained model unchanged.
      - ``hessian_fit_probes`` in the Python ``NTKEstimator`` constructor
      - 4 random directions per full matrix when fitting Hessian rows.
        Projected labels use the stored directions.
-   * - Scoring a frame
+   * - Scoring a frame with the NTK
      - ``hessian_probes`` in ``batched_calculator_options``
-     - 0. Set a positive integer to report both curvature scores.
+     - 0. Set a positive integer to report both NTK curvature scores.
    * - Updating after a pick
      - ``pick_hessian_probes`` in ``batched_calculator_options``
      - 8 projections per adaptive pick for a basis with Hessian rows.

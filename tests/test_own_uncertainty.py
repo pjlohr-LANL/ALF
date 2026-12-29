@@ -74,7 +74,7 @@ def test_uses_spread_says_whether_a_run_needs_two_members(config, spread):
     require_members([PairSpringCalculator(3.5)] * 2, config)
 
 
-@pytest.mark.parametrize("signal", ["Es", "Fs", "Fsmax", "Fsrms", "gap_std"])
+@pytest.mark.parametrize("signal", ["Es", "Fs", "Fsmax", "Fsrms", "gap_std", "ensemble_hessian", "ensemble_hvp_rms"])
 def test_an_alias_for_a_spread_still_needs_an_ensemble(signal):
     terms = {**OWN["terms"], "alias": {"uncertainty": signal, "cutoff": 0.1}}
     own = dict(OWN, terms=terms)

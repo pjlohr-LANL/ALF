@@ -378,6 +378,12 @@ Training Targets And Periodic Stress
 Batched Sampling
 ^^^^^^^^^^^^^^^^
 
+- **Select frames by ensemble curvature.** For batched ground-state
+  HIPPYNN ensembles, set a positive ``hessian_probes`` count in
+  ``batched_calculator_options``. Choose Gaussian or orthogonal directions
+  with ``hessian_probe_method`` and use ``ensemble_hvp_rms`` or
+  ``ensemble_hessian`` as a named acquisition signal in eV/Å².
+  Scoring is off by default and needs no Hessian training labels.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it

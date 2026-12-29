@@ -145,6 +145,85 @@ def test_trained_hippynn_checkpoints_reload_through_alf(trained_ensemble):
     assert float(energies[0, 0]) != pytest.approx(float(energies[1, 0]), abs=1e-6), "members were trained apart"
 
 
+@pytest.mark.slow
+def test_ensemble_curvature_needs_two_hippynn_members_and_conservative_forces(trained_ensemble, tmp_path):
+    (tmp_path / "model-00").symlink_to(trained_ensemble / "model-00", target_is_directory=True)
+    for options in ({}, {"hessian_probes": 0}):
+        model = ml.load_hippynn_batched_ensemble(tmp_path, device="cpu", **options)
+        assert not callable(getattr(model, "observe_uncertainty_batch", None))
+    with pytest.raises(ValueError, match="at least two"):
+        ml.load_hippynn_batched_ensemble(tmp_path, device="cpu", hessian_probes=1)
+    with pytest.raises(ValueError, match="force_key.*negative gradient"):
+        ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu", hessian_probes=1, force_key="energy")
+
+
+@pytest.mark.slow
+def test_hippynn_ensemble_curvature_reuses_gaussian_directions_after_a_batch_split(trained_ensemble):
+    import torch
+    from alframework.testing import check_evaluator
+
+    systems = [WATER[:2], WATER.copy()]
+    baseline = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu")
+    ordinary = check_evaluator(baseline, systems)
+    ensemble = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu", hessian_probes=3,
+                                                hessian_probe_seed=17)
+    with torch.no_grad():
+        rows = check_evaluator(ensemble, systems)
+        assert len(rows) == len(ordinary) == len(systems)
+        for row, before, atoms in zip(rows, ordinary, systems):
+            assert {key: row[key] for key in before} == pytest.approx(before)
+            assert row["ensemble_hessian"] > 0
+            [alone] = check_evaluator(ensemble, [atoms])
+            assert row["ensemble_hessian"] == pytest.approx(alone["ensemble_hessian"], rel=1e-5)
+    other = ml.load_hippynn_batched_ensemble(trained_ensemble, device="cpu", hessian_probes=3)
+    [changed] = check_evaluator(other, systems[:1])
+    assert rows[0]["ensemble_hessian"] != pytest.approx(changed["ensemble_hessian"])
+    # A nonfinite distance can remove the only pair and hide a bad frame behind zero disagreement.
+    invalid = systems[0].copy()
+    invalid.positions[0, 0] = np.nan
+    with pytest.raises(FloatingPointError, match="Nonfinite.*curvature"):
+        check_evaluator(ensemble, [invalid])
+
+
+@pytest.mark.real_model
+@pytest.mark.slow
+@pytest.mark.science
+@pytest.mark.parametrize("periodic", [False, True])
+def test_hippynn_ensemble_curvature_matches_displaced_member_forces(request, periodic):
+    """A complete orthogonal basis recovers the RMS spread of every Hessian element."""
+    from alframework.testing import check_evaluator
+
+    directory = request.getfixturevalue("trained_periodic_ensemble" if periodic else "trained_ensemble")
+    systems = [WATER[:2], WATER.copy()]
+    if periodic:
+        for atoms in systems:
+            atoms.pbc = True
+            atoms.cell = np.eye(3) * 8.
+            atoms.positions[1] -= atoms.cell[0]  # The bond crosses a cell boundary.
+    ensemble = ml.load_hippynn_batched_ensemble(directory, device="cpu", hessian_probes=9,
+                                                hessian_probe_method="orthogonal")
+    rows = check_evaluator(ensemble, systems)
+    calculators = HIPNN_ASE_load_ensemble(str(directory), device="cpu")
+    assert len(rows) == len(systems) and len(calculators) == 2
+    step = 0.001
+    for row, atoms in zip(rows, systems):
+        matrices = []
+        for calculator in calculators:
+            displaced = atoms.copy()
+            displaced.calc = calculator
+            columns = []
+            for delta in (step * np.eye(3 * len(atoms))).reshape(-1, len(atoms), 3):
+                displaced.positions = atoms.positions - delta
+                minus = displaced.get_forces()
+                displaced.positions = atoms.positions + delta
+                columns.append((minus - displaced.get_forces()) / (2 * step))
+            matrices.append(columns)
+        spread = np.sqrt(np.mean(np.var(matrices, axis=0)))
+        assert spread > 0
+        assert row["ensemble_hessian"] == pytest.approx(spread, rel=0.005)
+        assert row["ensemble_hvp_rms"] == pytest.approx(np.sqrt(3 * len(atoms)) * spread, rel=0.005)
+
+
 @pytest.mark.real_model
 @pytest.mark.slow
 def test_packed_hippynn_requires_every_member_to_recognize_each_real_atom(tmp_path):

@@ -750,6 +750,37 @@ def test_trained_hippynn_gives_same_results_batched(trained_ensemble):
         np.testing.assert_array_equal(single[name]["positions"], batched[name]["positions"])
 
 
+@pytest.mark.slow
+def test_hippynn_scores_ensemble_curvature_only_at_acquisition_checks(trained_ensemble, monkeypatch):
+    require_engine("torchsim")
+    signal, cutoff = "ensemble_hvp_rms", 1e-10
+    config = dict(GROUP_CONFIG, driver={"engine": "torchsim"}, batching={"batch_size": 2},
+                  maxt=0.002, min_time=0.001, Ncheck=2,
+                  batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+                  batched_calculator_options={"hessian_probes": 2},
+                  acquisition={"strategy": "largest", "terms": {"bend": {"uncertainty": signal, "cutoff": cutoff}},
+                               "eligibility": ["bend"]})
+    models = batched_mlmd.worker_ensemble(config, str(trained_ensemble), "cpu")
+    observe = models.observe_uncertainty_batch
+    checks = []
+
+    def record(*args, **kwargs):
+        scores = observe(*args, **kwargs)
+        checks.append([row["uncertainty"][signal] for row in scores])
+        return scores
+
+    monkeypatch.setattr(models, "_observe_curvature", record)
+    results = sample_trajectories(mixed_inputs()[:2], models, config, device="cpu")
+    # Checks at steps 1 and 3. Only step 3 is past min_time.
+    assert len(checks) == 2 and len(results) == 2
+    for result, score in zip(results, checks[-1], strict=True):
+        meta = result.get_metadata()
+        assert meta["trajectory_outcome"] == "eligible" and meta["step"] == 3
+        assert meta["acquisition_trigger_flags"] == {"bend": True}
+        assert meta[signal] == score
+        assert meta["ranking_score"] == pytest.approx(score / cutoff)
+
+
 @pytest.mark.parametrize("gap", [{"pair": [1, 2]}, {"pairs": "adjacent"}], ids=["one_pair", "adjacent"])
 def test_excited_ase_sampling_follows_the_selected_state(gap):
     pytest.importorskip("torch")
@@ -1108,19 +1139,77 @@ def test_trajectories_in_one_task_record_their_own_wall_time():
 LOADS = []
 
 
-@pytest.mark.parametrize("key, value", [("compile_networks", "false"), ("compile_networks", None),
-                                         ("warn_low_distances", 0), ("warn_low_distances", "true")])
-def test_hippynn_options_are_checked_before_loading_a_model(key, value):
+@pytest.mark.parametrize("options, key", [
+    ({"compile_networks": "false"}, "compile_networks"), ({"compile_networks": None}, "compile_networks"),
+    ({"warn_low_distances": 0}, "warn_low_distances"), ({"warn_low_distances": "true"}, "warn_low_distances"),
+    ({"hessian_probes": True}, "hessian_probes"), ({"hessian_probes": -1}, "hessian_probes"),
+    ({"hessian_probe_method": "unknown"}, "hessian_probe_method"),
+    ({"hessian_probe_seed": 1.5}, "hessian_probe_seed"), ({"hessian_probe_seed": -1}, "hessian_probe_seed"),
+    ({"hessian_probe_seed": 3}, "hessian_probes"), ({"hessian_probe_method": "orthogonal"}, "hessian_probes"),
+    ({"hessian_probes": 2, "compile_networks": True}, "compile_networks"),
+])
+def test_hippynn_options_are_checked_before_loading_a_model(options, key):
     from alframework.ml_interfaces.hippynn import load_hippynn_batched_ensemble
     from alframework.tools.capabilities import validate_task_config
 
-    options = {key: value}
     config = dict(batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
                   batched_calculator_options=options)
     with pytest.raises(ValueError, match=key):
         validate_task_config(batched_mlmd.mlmd_trajectories_task, config, {})
     with pytest.raises(ValueError, match=key):
         load_hippynn_batched_ensemble("missing", device="cpu", **options)
+
+
+@pytest.mark.parametrize("signal", ["ensemble_hessian", "ensemble_hvp_rms"])
+def test_ensemble_curvature_terms_require_enabled_probes_on_a_supported_loader(signal):
+    from alframework.tools.capabilities import validate_task_config
+
+    task = batched_mlmd.mlmd_trajectories_task
+    config = dict(batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+                  acquisition={"strategy": "largest", "terms": {"bend": {"uncertainty": signal, "cutoff": 0.5}},
+                               "eligibility": ["bend"]})
+    with pytest.raises(ValueError, match=rf"acquisition.terms.bend.*{signal}.*hessian_probes"):
+        validate_task_config(task, config, {})
+    options = dict(hessian_probes=3, hessian_probe_method="orthogonal", hessian_probe_seed=2)
+    validate_task_config(task, dict(config, batched_calculator_options=options), {})
+
+    # A positive probe count is shared with the NTK loaders, but the source of the variance differs.
+    ntk = "alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk"
+    with pytest.raises(ValueError, match=rf"{signal}.*ensemble curvature"):
+        validate_task_config(task, dict(config, batched_calculator=ntk,
+                                        batched_calculator_options={"hessian_probes": 2}), {})
+    config["batched_calculator"] = "alframework.ml_interfaces.fine_tuning.mace.load_mace_batched_ensemble"
+    with pytest.raises(ValueError, match=rf"{signal}.*load_mace_batched_ensemble"):
+        validate_task_config(task, config, {})
+    # A custom evaluator can supply the signals using its own settings.
+    validate_task_config(task, dict(config, batched_calculator="worker_only.custom_loader"), {})
+    validate_task_config(task, dict(acquisition=config["acquisition"], ase_calculator="custom.ensemble"), {})
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"model_mode": "excited_state"}, "model_mode.*excited_state"),
+    ({"acquisition": {"selection": {"mode": "cohort_top_k", "selector": "adaptive_ntk",
+                                    "cohort_size": 3, "k": 1, "max_candidates_per_trajectory": 1}}}, "adaptive_ntk"),
+])
+def test_ensemble_curvature_rejects_incompatible_sampler_settings(change, problem):
+    from alframework.tools.capabilities import validate_task_config
+
+    config = dict(batched_calculator="alframework.ml_interfaces.hippynn.interface.load_hippynn_batched_ensemble",
+                  batched_calculator_options={"hessian_probes": 2}, Escut=0.5, Fscut=0.5)
+    with pytest.raises(ValueError, match=problem):
+        validate_task_config(batched_mlmd.mlmd_trajectories_task, {**config, **change}, {})
+
+
+def test_ensemble_curvature_also_needs_two_members_when_only_reporting_scores():
+    from alframework.samplers.acquisition import uses_spread
+    from alframework.tools.capabilities import validate_task_config
+
+    config = dict(batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+                  batched_calculator_options={"hessian_probes": 3}, acquisition={"strategy": "random"})
+    assert uses_spread(config)
+    config["batched_calculator"] = "worker_only.custom_loader"
+    validate_task_config(batched_mlmd.mlmd_trajectories_task, config, {})
+    assert not uses_spread(config)
 
 
 @pytest.mark.parametrize("value", [0, True, 1.5, "2", None])
@@ -1142,8 +1231,11 @@ def test_ntk_batch_size_is_checked_before_loading_the_basis(value):
       "ntk_batch_size": 4}, r"ntk_batch_size=4.*batched_calculator_options\.ntk_batch_size"),
     ({"ase_calculator": "unused", "batched_calculator_options": {"ntk_batch_size": 4}},
      r"batched_calculator_options\.ntk_batch_size=4.*requires batched_calculator"),
-], ids=["top-level", "no-batched-loader"])
-def test_ntk_batch_size_cannot_be_silently_ignored_at_startup_or_on_workers(config, message):
+    ({"hessian_probes": 2}, r"hessian_probes=2.*batched_calculator_options\.hessian_probes"),
+    ({"ase_calculator": "unused", "batched_calculator_options": {"hessian_probe_seed": 3}},
+     r"batched_calculator_options\.hessian_probe_seed=3.*requires batched_calculator"),
+])
+def test_batched_options_cannot_be_silently_ignored_at_startup_or_on_workers(config, message):
     from alframework.tools.capabilities import validate_task_config
 
     with pytest.raises(ValueError, match=message):
@@ -1166,6 +1258,7 @@ def test_ntk_batch_size_cannot_be_silently_ignored_at_startup_or_on_workers(conf
     ("hippynn.ntk.load_hippynn_excited_state_ntk", {}, "properties_list"),
     ("ntk.mace.load_mace_ntk", {"ntk_batch_size": 2}, r"batched_calculator_options\.ntk_batch_size=2.*Remove"),
     ("ntk.mace.load_mace_ntk", {"warn_low_distances": False}, "warn_low_distances"),
+    ("ntk.mace.load_mace_ntk", {"hessian_probe_method": "orthogonal"}, "hessian_probe_method"),
     ("ntk.uma.load_uma_ntk", {"compile_networks": True}, "compile_networks"),
     ("ntk.uma.load_uma_ntk", {"device": "cuda"}, "device"),
 ])
@@ -1198,6 +1291,10 @@ def test_local_novelty_checks_the_wrapped_loader_without_importing_worker_depend
     del options["ntk_batch_size"]
     options["compile_networks"] = True
     with pytest.raises(ValueError, match="base_options"):
+        validate_task_config(task, config, {})
+    del options["compile_networks"]
+    options["base_options"] = {"hessian_probes": 3}
+    with pytest.raises(ValueError, match="base_options.hessian_probes.*single"):
         validate_task_config(task, config, {})
 
 
@@ -1506,6 +1603,13 @@ def test_curvature_terms_need_score_probes_even_if_adaptive_updates_have_probes(
     validate_task_config(task, dict(config, batched_calculator="custom.loader"), {})
     config["batched_calculator_options"]["hessian_probes"] = 3
     validate_task_config(task, config, {})
+    for model in ("mace", "uma"):
+        path = f"alframework.ml_interfaces.ntk.{model}.load_{model}_ntk"
+        validate_task_config(task, dict(config, batched_calculator=path), {})
+    config["batched_calculator"] = "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"
+    config["batched_calculator_options"] = {"hessian_probes": 3}
+    with pytest.raises(ValueError, match=rf"{signal}.*NTK loader"):
+        validate_task_config(task, config, {})
 
 
 @pytest.mark.parametrize("loader", ["hippynn.ntk_basis.load_hippynn_ground_state_ntk",

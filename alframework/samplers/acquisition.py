@@ -64,6 +64,7 @@ import hashlib
 
 import numpy as np
 
+from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_CURVATURE_SIGNALS
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.tools.config import finite_float, integer
 
@@ -140,9 +141,14 @@ def used_signals(settings, sampler_config):
 
 
 def uses_spread(sampler_config):
-    """Whether acquisition reads an ensemble spread and therefore needs two or more members."""
+    """Whether scoring needs two or more members, including scores only recorded for diagnostics."""
+    options = sampler_config.get('batched_calculator_options')
+    if isinstance(options, dict) and options.get('hessian_probes'):
+        from alframework.samplers.batched_mlmd import supports_ensemble_curvature
+        if supports_ensemble_curvature(sampler_config.get('batched_calculator')):
+            return True
     settings = acquisition_settings(sampler_config)
-    spreads = {signal for signal, _, _ in SCORE_TERMS.values()} | {ENSEMBLE_FORCE_SELECTED}
+    spreads = {signal for signal, _, _ in SCORE_TERMS.values()} | {ENSEMBLE_FORCE_SELECTED, *ENSEMBLE_CURVATURE_SIGNALS}
     return bool(spreads & used_signals(settings, sampler_config))
 
 
@@ -196,9 +202,9 @@ def selected_force_diagnostics(signals, sources, indices, *, member_forces=None,
     return {"force_atom_indices": list(indices), "selected_force_uncertainty": scores}
 
 
-SINGLE_MEMBER = ("{what} has one member, so no spread, but this run's acquisition reads the ensemble's spread "
-                 "(the default energy and force terms, Escut and Fscut, or another built-in term). Train two or more "
-                 "members, or choose frames by the model's own uncertainty: name it in acquisition.terms, "
+SINGLE_MEMBER = ("{what} has one member, so no spread can be measured. This sampler requires ensemble disagreement "
+                 "in energy, forces, gaps or curvature. Train two or more members, or disable ensemble scores. "
+                 "For one member, name the model's own uncertainty in acquisition.terms, "
                  "use only those terms in acquisition.eligibility, and set acquisition.strategy to "
                  "\"largest\" (the default strategy, \"uncertainty\", reads the spread too).")
 
