@@ -114,6 +114,11 @@ Configuration Files
    * - ``react_sampler_config.json``
      - Defines the reactive sampling method, NEB image count, iteration limits,
        and uncertainty thresholds.
+   * - ``master_config_batched.json``
+     - The same run with batched NEB paths. See `Batched Paths`_.
+   * - ``react_sampler_config_batched.json``
+     - Defines the batch size, NEB image count, iteration limits and uncertainty thresholds of the batched
+       sampler.
    * - ``orca_config.json``
      - Defines the ORCA command and input blocks.
    * - ``hippynn_config.json``
@@ -133,6 +138,20 @@ Use this example when the active-learning target is a reaction coordinate or a
 set of related reaction pathways rather than broad molecular dynamics sampling.
 For broader sampling around a stable phase, start with
 :doc:`simple_water` or :doc:`molten_salt` instead.
+
+Batched Paths
+-------------
+
+``master_config_batched.json`` replaces the sampler with
+``alframework.samplers.batched_reactive.batched_reactive_task``, which optimizes the NEB paths of up to eight
+reactions together on one GPU. Each path starts through the reaction's transition state, and there is no dimer
+search. First install the ``neb`` extra in the sampler worker environment, as described under
+:ref:`batched reaction paths <neb-install>`. See :doc:`../user_guide/samplers` for the settings.
+
+.. code-block:: bash
+
+   python -m alframework --master master_config_batched.json --check_config
+   python -m alframework --master master_config_batched.json
 
 ASE Labeling Configuration
 --------------------------

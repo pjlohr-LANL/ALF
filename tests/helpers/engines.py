@@ -30,6 +30,16 @@ def require_engine(name):
 
 
 
+def require_torchsim_neb():
+    """Skip the calling test unless the installed TorchSim has the NEB functions batched_reactive_task needs."""
+    from alframework.samplers.batched_reactive import check_torchsim
+
+    try:
+        check_torchsim()
+    except ImportError as exc:
+        pytest.skip(str(exc))
+
+
 def require_lammps():
     """Skip the calling test unless LAMMPS with Python ML-IAP is installed."""
     pytest.importorskip("torch")

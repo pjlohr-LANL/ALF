@@ -51,6 +51,13 @@ torchsim_requirements = [
     "torch-sim-atomistic>=0.6.2",
 ]
 
+# batched_reactive_task's NEB paths, in the sampler worker environment. This commit follows release 0.8.0, whose NEB
+# can't continue a path. Return to a release once one can, and run tests/test_batched_reactive.py in the engines CI job.
+# alframework.samplers.batched_reactive.TORCHSIM_COMMIT names the same commit.
+neb_requirements = [
+    "torch-sim-atomistic @ git+https://github.com/TorchSim/torch-sim@63b82a1cf16080f94b7b4fe0f833ec5e1de57e53",
+]
+
 # Training one ensemble member on several GPUs (gpus_per_member above 1), in the ML worker environment.
 lightning_requirements = ["pytorch-lightning>=2.0"]
 
@@ -80,7 +87,7 @@ setuptools.setup(
     python_requires=">=3.14",
     install_requires=install_requirements,
     extras_require={"docs": doc_requirements, "full": full_requirements, "tests": test_requirements,
-                    "torchsim": torchsim_requirements, "vesin": vesin_requirements, "alchemi": alchemi_requirements, "lightning": lightning_requirements, "topology": ["rdkit"],
+                    "torchsim": torchsim_requirements, "neb": neb_requirements, "vesin": vesin_requirements, "alchemi": alchemi_requirements, "lightning": lightning_requirements, "topology": ["rdkit"],
                     # A separate interpreter can supply the entire stack when xTB needs an older Python.
                     "architector": ["architector>=0.0.10", "numba"],
                     "teacher-mace": mace_teacher_requirements, "teacher-uma": uma_teacher_requirements,

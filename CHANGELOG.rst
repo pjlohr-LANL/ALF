@@ -255,14 +255,11 @@ backend for training, sampling and benchmarks.
 Improvements
 ~~~~~~~~~~~~
 
-- **Ground-state Hessians.** Label full Hessians or directional products,
-  train or fine-tune HIPPYNN with them, and optionally include their rows in
-  an NTK basis. Adaptive acquisition can rank frames by curvature uncertainty
-  with or without Hessian labels. Use ``ntk_hessian`` for uncertainty per
-  Hessian element or ``ntk_hvp_rms`` for uncertainty per component of a
-  Hessian-vector product. The optional ``hessian.method`` setting selects
-  native derivatives or finite differences from a force labeler. CPU PySCF
-  and compatible generic ASE calculators can compute products directly.
+- Use ``alframework.samplers.batched_reactive.batched_reactive_task`` to
+  optimize the NEB paths of several reactions in one task and label the most
+  uncertain image of each. It takes HIPPYNN, MACE and UMA ensembles. It needs
+  the ``neb`` extra, which installs a tested TorchSim development revision.
+  ``reactive_sampling`` is unchanged.
 - Set ``training_selection`` in the ML configuration to limit each member's
   training set by structure or atom count. HIPPYNN training and HIPPYNN,
   MACE and UMA fine-tuning support random, stratified and custom selection.
@@ -280,6 +277,14 @@ Improvements
   ``ams`` extra. The PLAMS adapter passes the charge and multiplicity of
   each structure, checks electronic convergence and also supports periodic
   stress with BAND.
+- **Ground-state Hessians.** Label full Hessians or directional products,
+  train or fine-tune HIPPYNN with them, and optionally include their rows in
+  an NTK basis. Adaptive acquisition can rank frames by curvature uncertainty
+  with or without Hessian labels. Use ``ntk_hessian`` for uncertainty per
+  Hessian element or ``ntk_hvp_rms`` for uncertainty per component of a
+  Hessian-vector product. The optional ``hessian.method`` setting selects
+  native derivatives or finite differences from a force labeler. CPU PySCF
+  and compatible generic ASE calculators can compute products directly.
 - For ground-state HIPPYNN sampling with TorchSim or ALCHEMI, set
   ``ntk_batch_size`` in ``batched_calculator_options`` to score several
   structures together at acquisition checks. The default of 1 preserves
