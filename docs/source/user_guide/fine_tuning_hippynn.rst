@@ -78,33 +78,77 @@ or the batched ``load_hippynn_batched_ensemble``; see :doc:`ml_interfaces`.
        none. A quadrupole has the form :doc:`ml_interfaces` describes. Fine-tune on periodic structures only from a
        model trained with ``cell_key``; from any other, the round stops at the first periodic frame.
    * - ``stress_key``
-     - The dataset holding the stress, in eV/Å³, for a model trained on it with ``stress_key`` in
-       :doc:`ml_interfaces`; the default is none. A copy trains on what its source was trained on, so ALF
-       loads each source at startup and refuses a ``stress_key`` for a model trained without stress, and a
-       model trained on stress without its ``stress_key``.
+     - For a model trained on stress, give the same stress dataset name as in the source checkpoint
+       (eV/Å³). Otherwise leave the default, ``null``. ALF checks every member at startup.
    * - ``structure_file``, ``checkpoint_file``
      - The source files' names inside the model directory, or inside each ``model-*`` member. Defaults:
        ``experiment_structure.pt`` and ``best_checkpoint.pt``. ALF loads both for each source at startup,
        and stops if they don't load, naming the source.
+   * - ``hvp_key`` and ``hvp_probe_key``, or ``hessian_key``
+     - Add a Hessian loss or continue training with the source's loss. See :ref:`hippynn-hessian-fine-tuning`.
    * - ``ntk``
-     - Optional post-training basis fit for one-member acquisition. Its settings are ``rows``,
-       ``energy_scale`` (eV), ``force_scale`` (eV/Å), ``sketch_dim``, ``seed``, and ``ridge_factor``. Use
-       validation errors for the scales. Defaults in a supplied block are ``["energy", "forces"]``, 0.05,
-       0.10, 64, 0, and 0.001. ``null`` is the default. ``rows`` chooses what each training frame adds to
-       the basis: ``["energy", "forces"]`` or ``["energy"]``, whose ``force_scale`` is unused; see
-       :ref:`adaptive-ntk-selection`.
+     - Fit an NTK basis for each copy after training. The default, ``null``, skips the fit.
+       See `Single-Model NTK Acquisition`_.
    * - ``record_ntk_training_split``
      - Save the training rows after filtering and splitting for a later basis fit. ``ntk`` enables this
        automatically. The default is ``false``.
 
+.. _hippynn-hessian-fine-tuning:
+
+Fine-Tuning HIPPYNN On Hessians
+-------------------------------
+
+Put the :ref:`Hessian training settings <hippynn-hessian-training>` inside ``fine_tune``.
+The source checkpoint determines which settings you can change.
+
+**Adding a Hessian loss.** Start from a ground-state model with a force output and one positions
+input. Choose full or projected labels and set the loss weights as for a new model. The fine-tuner
+adds the weighted product error to both ``Loss-Error`` and ``Loss`` in ALF checkpoints. A custom
+``stopping_key`` still selects its named validation metric.
+
+**Continuing a Hessian loss.** Keep the source's label form and dataset names.
+
+- For full matrices, match the source's ``hessian_random_probes``.
+- For projected labels, match ``QM_config.hessian_probes.count`` to the checkpoint. ALF checks
+  this count against the source and any training and test shards during ``--check_config``,
+  even before the first QM calculation.
+- Omit ``hvp_mae_loss_weight`` and ``hvp_rmse_loss_weight`` to inherit each member's weights.
+  An explicit weight must match every member.
+
+To change the weights, start from a checkpoint without a Hessian loss or retrain on the labels
+with the current loss. The same applies to older checkpoints that used unit-length directions
+for full Hessians or lack a record of the weights. These restrictions apply only to fine-tuning.
+
+.. _hippynn-ntk-rows:
+
 Single-Model NTK Acquisition
 ----------------------------
 
-Set ``n_models`` to ``1`` and supply an ``ntk`` block to fit the basis after each round. The fit uses
-the same assigned device as training. Keep ``ntk_training_split.json`` and ``ntk_basis.npz`` with the
-checkpoint. ``ntk_fit.log`` records the device and fitted basis ID. In the sampler, use the
-:ref:`prepared HIPPYNN NTK loader <prepared-ground-state-hippynn-force-ntk>` with a named NTK
-acquisition term. That loader also accepts fine-tuned LoRA models.
+For acquisition with one copy, set ``fine_tune.n_models`` to ``1`` and supply ``fine_tune.ntk``.
+The block chooses which rows each training frame contributes to the basis. Even for a model
+trained on Hessian labels, the default rows are energy and forces.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 44 56
+
+   * - ``fine_tune.ntk.rows``
+     - Observation scales
+   * - ``["energy"]``
+     - ``energy_scale`` (default 0.05 eV).
+   * - ``["energy", "forces"]`` (default)
+     - Also use ``force_scale`` (default 0.1 eV/Å).
+   * - ``["energy", "forces", "hessian"]``
+     - With Hessian training, also set ``hessian_scale`` in eV/Å². It has no default.
+
+Use positive scales based on validation errors. Omit scales for rows you exclude.
+The remaining defaults are ``sketch_dim`` 64, ``seed`` 0 and ``ridge_factor`` 0.001.
+See :ref:`adaptive-ntk-selection` for how the rows affect each choice.
+
+After each round ALF fits the basis on the same device as training. Keep ``ntk_training_split.json``
+and ``ntk_basis.npz`` with the checkpoint. ``ntk_fit.log`` records the device and fitted basis ID.
+In the sampler, use the :ref:`prepared HIPPYNN NTK loader <prepared-ground-state-hippynn-force-ntk>`
+with a named NTK acquisition term. That loader also accepts fine-tuned LoRA models.
 
 Freezing
 --------

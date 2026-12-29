@@ -3,8 +3,8 @@ Fine-Tuning Existing Models With ALF
 
 ALF can fine-tune a model you already have on structures that ALF itself selects. The model being
 fine-tuned runs the MD that finds new structures. Structures where it is uncertain are labeled, where
-its copies disagree or, for a single copy, by its own NTK uncertainty, and each round adapts the model
-to everything labeled so far.
+its copies disagree or, for a single copy, by its own NTK uncertainty. Each round adapts the model
+to the resulting dataset or a subset of it.
 
 One task handles every model family, through a small adapter per family:
 
@@ -27,11 +27,9 @@ One task handles every model family, through a small adapter per family:
 What Fine-Tuning Means In ALF
 -----------------------------
 
-In ALF, **fine-tuning** means: each model in the ensemble starts from a pretrained model's weights,
-not from random ones, and trains on labels that ALF selected, with a fresh optimizer. Every round
-starts again from the same pretrained model, on all the labels so far. The copies in a round differ
-only through their seeds, which give each its own validation split and training order, or, from a
-pretrained ensemble, through starting from different members.
+In ALF, **fine-tuning** starts each round from the same pretrained model with a fresh optimizer.
+Each copy reads all the labels so far. Its seed determines its validation split and training order.
+Copies can also start from different members of a pretrained ensemble.
 
 UMA is a partial exception. As in fairchem's own recipe, a UMA copy keeps the pretrained backbone and
 starts a new, random output head, which its seed also sets. A round must train long enough for the head
@@ -49,7 +47,7 @@ It is different from these:
      - In ALF
    * - Training from scratch
      - Random weights
-     - All stored labels
+     - The training split or a selected subset
      - ``train_HIPPYNN_ensemble_task`` and the other trainers; see :doc:`ml_interfaces`
    * - Resuming a training
      - The interrupted run's checkpoint and optimizer state
@@ -61,7 +59,7 @@ It is different from these:
      - :doc:`teacher_student`
    * - Fine-tuning
      - A pretrained model's weights, every round
-     - Labels ALF selected, all so far
+     - The training split or a selected subset
      - This page
 
 Each family's own training does the fitting. ALF adds what's around it: MD on the current copies to
@@ -138,15 +136,16 @@ Fine-tuning uses ALF's ordinary loop. Only the ML task and the sampler's model l
 1. **Start.** ALF needs labels, or an ensemble to sample with, before the first round. See
    `Two Ways To Start`_.
 2. **Fine-tune.** The ML task makes ``n_models`` copies of the pretrained model and fine-tunes each
-   on every stored label.
+   on its own training split. To limit the structures used for fitting, add
+   :ref:`training_selection <training-selection>` alongside ``fine_tune`` in the ML configuration.
 3. **Sample.** MD runs on the fine-tuned copies. Where they disagree, beyond ``Escut`` or
    ``Fscut``, the structure is sent for labeling, exactly as with a trained ensemble.
-4. **Repeat.** After each store, the next round fine-tunes new copies, again from the pretrained
-   model, on all labels so far. Its model replaces the last one when every copy finishes.
+4. **Repeat.** After each store, the next round fine-tunes new copies from the pretrained
+   model using the updated dataset. Its model replaces the last one when every copy finishes.
 
 Starting every round from the pretrained model keeps rounds independent. A poor round can't carry
 over into the next, errors don't build up from round to round, and each model depends only on the
-pretrained model and the labels. The cost of a round grows with the number of labels.
+pretrained model and the labels. The cost of reading the data grows with the number of labels.
 
 The copies' disagreement is what selects new structures, so ``n_models`` must be at least 2, unless
 the run selects by one copy's own NTK uncertainty; see each family's single-model NTK section.
@@ -237,9 +236,13 @@ store ``E0`` and ``F0`` under those names; see :ref:`configuration-property-name
 shard dataset that holds the stress; a HIPPYNN model trained on stress keeps training on it, named by
 ``stress_key``. Every frame in the training shards and any external test set needs a finite,
 nonsingular cell, periodic in all three directions, and six finite stress components in ASE
-Voigt order (``xx, yy, zz, yz, xz, xy``). HIPPYNN also requires a right-handed cell. An ``ntk``
-block fits its basis on energies and forces alone, as ``rows`` sets, whether or not the copy trained on
-stress.
+Voigt order (``xx, yy, zz, yz, xz, xy``). HIPPYNN also requires a right-handed cell. Stress does
+not add rows to the NTK basis.
+
+**Hessians.** The ground-state :ref:`HIPPYNN fine-tuner <hippynn-hessian-fine-tuning>` can add
+a loss on :ref:`Hessian labels <qm-hessian-labels>`. You choose separately whether to include
+:ref:`Hessian rows in the NTK basis <hippynn-ntk-rows>`. A model trained on energies and forces
+alone can still :ref:`score curvature uncertainty <water-curvature-score>`.
 
 Model Families
 --------------

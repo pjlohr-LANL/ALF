@@ -143,7 +143,8 @@ def _annotate(function, declares, validate_config, label_settings=None, wrapped_
     return function
 
 
-def alf_task(name, *, declares=(), validate_config=None, label_settings=None, wrapped_settings=None):
+def alf_task(name, *, declares=(), validate_config=None, label_settings=None, wrapped_settings=None,
+             hessian_methods=None):
     """Make the decorated function a Parsl app of role ``name`` (see the module description).
 
     ``declares`` names the settings the task reads (:func:`alframework.tools.capabilities.declares`), and
@@ -151,7 +152,9 @@ def alf_task(name, *, declares=(), validate_config=None, label_settings=None, wr
     ``label_settings(config)`` returns the settings that change what its labels mean, which ALF records with the
     run's labels (:mod:`alframework.tools.label_settings`). For a task that runs another, ``wrapped_settings(config)``
     returns that task and the settings it passes on, so ALF can warn about keys nothing reads among them too
-    (:mod:`alframework.tools.config_keys`).
+    (:mod:`alframework.tools.config_keys`). A QM task can declare ``hessian_methods(QM_config, properties_list)``
+    returning the native derivatives it supports, a subset of ``{'native', 'native_hvp'}`` (full matrices and direct
+    products).
     """
     current = role(name)
 
@@ -159,6 +162,8 @@ def alf_task(name, *, declares=(), validate_config=None, label_settings=None, wr
         import parsl  # Looked up when decorating, so that the docs build can replace python_app.
         task = _annotate(timed(current.stage)(releases_memory_on_failure(function)), declares, validate_config,
                          label_settings, wrapped_settings)
+        if hessian_methods is not None:
+            task.hessian_methods = hessian_methods
         return parsl.python_app(executors=[current.executor])(task)
     return decorate
 

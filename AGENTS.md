@@ -110,6 +110,7 @@ preview when users need one.
 | A foundation-model teacher | `qm_interfaces/teacher_interface.py` | `teacher_student.rst` |
 | An ML architecture or trainer | `ml_interfaces/<model>/` (as `hippynn/`) | "Adding New ML Architectures" in `ml_interfaces.rst`; `check_evaluator` |
 | A fine-tuning family | An adapter class in `ml_interfaces/fine_tuning/<family>.py` | `fine_tuning_<family>.rst`; "Adding A Model Family" in `fine_tuning.rst` |
+| A way to choose training frames | `ml_interfaces/training_selection.py`. Each trainer applies the chosen rows to its own data (as `ml_interfaces/hippynn/training_selection.py`). Descriptors and distances that builders or samplers also use go in `tools/structure_features.py`, `tools/farthest_point.py` and `tools/environment_cover.py`. | "Selecting Training Data" in `ml_interfaces.rst`; `check_training_selector` |
 | NTK uncertainty for a model | An `NTKAdapter` subclass (`ml_interfaces/ntk/adapter.py`), in the model's package or in `ml_interfaces/ntk/<model>.py` | `uncertainty_sources.rst` |
 | A dynamics engine | `samplers/engines/<name>.py`, registered in `BUILT_IN_ENGINES` (`engines/factory.py`). A packed engine subclasses `PackedMLMDEngine` (`engines/packed.py`) | "Dynamics Engines" in `extending.rst`; `check_engine` |
 | An acquisition strategy, score term, selection mode or cohort selector | `samplers/acquisition.py` (`STRATEGIES`, `SCORE_TERMS`, `SELECTION_MODES`, `COHORT_SELECTORS`, dispatched in `select_candidates`). A selector with its own math gets a module in `samplers/` (as `adaptive_ntk.py`) | `acquisition.rst` |
@@ -127,7 +128,8 @@ Paths in the table are relative to `alframework/`, and the docs pages are in `do
 - Install UMA in its own environment with `python -m pip install -e ".[teacher-uma]" --no-binary lmdb`. Add
   `tests,pyscf` for the UMA CI job. HIPPYNN and fairchem-core need different Torch versions, and MACE and UMA
   have needed different e3nn versions. Keep `full` and `teacher-mace` out of the UMA worker environment.
-- CI tests Python 3.14 in separate base, HIPPYNN, engines, MACE, UMA and LAMMPS jobs. Mirror the job that
+- CI tests Python 3.14 in separate base, HIPPYNN, engines, MACE, UMA, NEB and LAMMPS jobs. The NEB job installs a
+  TorchSim commit newer than the release the others use. Mirror the job that
   matches your change in `.github/workflows/unit-tests.yml`. Use `python -m pytest --durations=20` for timings.
   Tests default to headless plotting and PNG for HIPPYNN's training plots. Explicit PDF exports still use PDF.
 - ALF supports HIPPYNN development. Load historical checkpoints with `load_checkpoint` or `load_saved_tensors` from

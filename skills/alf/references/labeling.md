@@ -35,6 +35,10 @@ SCF energy, so they take Hartree-Fock and DFT methods only.
 - Label settings that change what a label means (VASP's dipole correction, for example) are recorded beside the
   shards, and a later run that would label differently is refused at startup.
 - A teacher's labels inherit the teacher's level of theory and its errors; check a sample against QM.
+- For [Hessian labels](https://lanl.github.io/ALF/dev/user_guide/qm_interfaces.html#qm-hessian-labels),
+  keep the ground-state force task. Set `hessian.method` to `auto` and check the selected method with
+  `--check_config`. Finite differences require a positive `hessian.finite_difference_step` in Å.
+  Use `hvp` with `hvp_probes` and set `hessian_probes.count` for products, or store the full `hessian`.
 
 ## Common mistakes
 

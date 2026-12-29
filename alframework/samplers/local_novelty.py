@@ -10,6 +10,7 @@ from ase.neighborlist import neighbor_list
 
 from alframework.tools.config import load_module_from_string
 from alframework.tools.geometry import neighbor_search
+from alframework.tools.structure_features import RADIAL_BINS, RADIAL_CUTOFF, radial_weights
 
 
 class LocalEnvironmentNovelty:
@@ -19,7 +20,8 @@ class LocalEnvironmentNovelty:
     The score is dimensionless and describes novelty in the radial descriptor.
     """
 
-    def __init__(self, reference, *, cutoff=5.0, radial_bins=12, distance_block_size=1024, device='cpu'):
+    def __init__(self, reference, *, cutoff=RADIAL_CUTOFF, radial_bins=RADIAL_BINS,
+                 distance_block_size=1024, device='cpu'):
         reference = list(reference)
         if not reference or any(not len(atoms) for atoms in reference):
             raise ValueError('Local novelty needs nonempty reference structures.')
@@ -40,7 +42,6 @@ class LocalEnvironmentNovelty:
         lookup[species] = torch.arange(len(species))
         self._lookup = lookup
         self._centers = torch.linspace(0., cutoff, radial_bins, dtype=torch.float32)
-        self._width = cutoff / (radial_bins - 1)
         self._n_species = len(species)
         descriptors = torch.cat([self._ase_descriptor(atoms) for atoms in reference])
         self._references = tuple(descriptors[numbers == element].to(self.device) for element in species)
@@ -55,11 +56,10 @@ class LocalEnvironmentNovelty:
 
     def _descriptor(self, channels, first, second, distances):
         distances = distances.to(self._centers.dtype).clamp(max=self.cutoff)
-        radial = ((distances[:, None] - self._centers) / self._width).square().mul(-0.5).exp()
-        envelope = 0.5 * (1 + (math.pi / self.cutoff * distances).cos())
+        radial = radial_weights(distances, self._centers, self.cutoff, backend=torch)
         rows = first * self._n_species + channels[second]
         descriptor = radial.new_zeros((len(channels) * self._n_species, len(self._centers)))
-        descriptor.index_add_(0, rows, radial * envelope[:, None])
+        descriptor.index_add_(0, rows, radial)
         return descriptor.reshape(len(channels), -1)
 
     def _ase_descriptor(self, atoms):

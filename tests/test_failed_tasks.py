@@ -105,6 +105,7 @@ GPU_TASKS = [
     ("alframework.samplers.mlmd_sampling", "simple_mlmd_sampling_task"),
     ("alframework.samplers.udd_sampling", "simple_udd_sampling_task"),
     ("alframework.samplers.reactive_sampler", "reactive_sampling"),
+    ("alframework.samplers.batched_reactive", "batched_reactive_task"),
     ("alframework.qm_interfaces.teacher_interface", "teacher_task"),
     ("alframework.qm_interfaces.teacher_interface", "teacher_batch_task"),
     ("alframework.qm_interfaces.pyseqm_interface", "pyseqm_task"),

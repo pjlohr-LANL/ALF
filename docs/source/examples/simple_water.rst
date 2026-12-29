@@ -9,8 +9,9 @@ single-node allocation. The ``config_local_cpu`` Parsl configuration runs the
 tasks as local threads on the machine that starts ALF.
 
 The same directory includes Slurm profiles for larger, iterative runs with
-ORCA or PySCF. Copy the example into a fresh run directory when switching
-profiles. Each run then has its own stage-test output and campaign files.
+ORCA or PySCF. You can also adapt the ORCA profile for :ref:`water-ams`.
+Copy the example into a fresh run directory when switching profiles.
+Each run then has its own stage-test output and campaign files.
 
 .. figure:: ../_static/water.png
    :alt: A cluster of randomly placed water molecules created by the Builder.
@@ -516,14 +517,30 @@ ORCA runs on one core unless ``orcablocks`` sets ``%pal nprocs N end``; match it
 QM executor's CPUs. ``QM_run_command`` names the ORCA executable, or a wrapper script that
 loads its environment. See :ref:`qm-ase-orca-qchem`.
 
+.. _water-ams:
+
 ADF Through AMS
 ~~~~~~~~~~~~~~~
 
-To use ADF with PBE and a DZP basis, start in a fresh copy of this example.
-In ``master_config.json``, keep ``ase_calculator_task``, set ``QM_config_path`` to
-``qm_config_ams.json`` and ``QM_scratch_dir`` to ``ams_scratch/``. Keep the ``energy``
-and ``forces`` entries in ``properties_list`` and remove ``dipole``. PLAMS exposes
-energy and forces for these molecules. Install ``.[ams]`` and make AMS and its license
-available to the QM workers. Check the edited master with
-``python -m alframework --master master_config.json --check_config`` before running.
-See :ref:`qm-ams` for the electronic state and energy reference.
+Use ``qm_config_ams.json`` to label water clusters with ADF, PBE and a DZP basis.
+Follow :ref:`qm-ams` to install PLAMS and set up licensed AMS workers.
+Start in a fresh copy of the example to keep ADF and ORCA energies separate.
+
+In ``master_config.json``, keep ``ase_calculator_task`` and replace the following
+three fields. Replace all of ``properties_list`` because the ADF adapter does
+not return the ORCA profile's ``dipole`` label.
+
+.. code-block:: json
+
+   {
+     "QM_config_path": "qm_config_ams.json",
+     "QM_scratch_dir": "ams_scratch/",
+     "properties_list": {
+       "energy": ["energy", "system", 1.0],
+       "forces": ["forces", "atomic", 1.0]
+     }
+   }
+
+Run ``python -m alframework --master master_config.json --check_config`` to check
+the configuration without launching AMS. Set the :ref:`Slurm resources <water-slurm>`
+for your site before submitting jobs.

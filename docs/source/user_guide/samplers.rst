@@ -52,6 +52,10 @@ Supported Sampler Tasks
        structures for QM labeling.
      - Reaction-pathway active learning with reactant, transition-state, and
        product structures.
+   * - ``alframework.samplers.batched_reactive.batched_reactive_task``
+     - Optimizes several NEB paths together with TorchSim and returns at most
+       one image per path for labeling. See `Batched Reactive Sampler`_.
+     - Many reactions on one GPU.
 
 Choosing A Sampler
 ------------------
@@ -66,8 +70,9 @@ Use ``simple_mlmd_sampling_task`` for NeuroChem models, which need
 trajectory per task with ASE. ``simple_udd_sampling_task`` is the same task with an
 uncertainty bias; see `Uncertainty-Driven Dynamics`_.
 
-Use ``reactive_sampling`` to search reaction paths with NEB or dimer methods,
-starting from reactant, transition-state, and product structures.
+Use ``reactive_sampling`` to search reaction paths with the nudged elastic band (NEB) or dimer method,
+starting from reactant, transition-state, and product structures. Use
+``batched_reactive_task`` to run NEB for several reactions in one task.
 
 How MLMD Sampling Works
 -----------------------
@@ -715,8 +720,8 @@ or ROCr visibility variables it finds.
    * - not set
      - ``simple_mlmd_sampling_task``, ``simple_udd_sampling_task``, and
        ``reactive_sampling`` use a GPU automatically and fail if none is available.
-       ``mlmd_trajectories_task`` uses a GPU automatically and falls back to CPU if
-       none is available.
+       ``mlmd_trajectories_task`` and ``batched_reactive_task`` use a GPU automatically
+       and fall back to CPU if none is available.
    * - ``"cuda"``
      - Assign a GPU automatically. Fails if none is available.
    * - ``"cuda:N"``
@@ -843,7 +848,7 @@ These fields are used by ``reactive_sampling``.
    * - ``neb_steps``
      - Optimizer steps for each NEB round. Each dimer round runs up to 50 steps.
    * - ``Escut``, ``Fscut``
-     - Energy and force uncertainty thresholds.
+     - Thresholds for the ensemble's energy spread (eV) and mean force spread (eV/Å).
    * - ``Fmmult``
      - Multiplier applied to ``Fscut`` for maximum force uncertainty. The
        default is ``3.0``.
@@ -854,6 +859,107 @@ in the comment line of an extended XYZ file. The frame to label keeps them, alon
 with any initial magnetic moments: NEB images between the endpoints take the
 reactant's, and dimer frames the transition state's. ORCA, Q-Chem, PySCF and
 Quantum ESPRESSO read the state there.
+
+.. _samplers-batched-reactive:
+
+Batched Reactive Sampler
+------------------------
+
+``batched_reactive_task`` runs NEB for a batch of ground-state reactions from ``load_reactive_task``.
+TorchSim optimizes the intermediate images using the ensemble's mean energies and forces.
+Install the ``neb`` extra on sampler workers (see :ref:`installation instructions <neb-install>`).
+Set ``batched_calculator`` to an ensemble loader such as those for HIPPYNN, MACE and UMA.
+This example handles up to eight paths per task.
+
+.. code-block:: json
+
+   {
+     "batched_calculator": "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+     "driver": {"strategy": "batched", "engine": "torchsim"},
+     "batching": {"batch_size": 8},
+     "N_neb": 9,
+     "neb_steps": 50,
+     "max_iter": 20,
+     "Escut": 0.5,
+     "Fscut": 0.3
+   }
+
+After each round, ALF scores every image, including the reactant and product. Each path
+stops at the first round with an eligible image and returns the highest-ranked eligible
+image from that round. Ties go to the image closest to the reactant in the sequence.
+
+If no image qualifies, optimization continues from the current path unless the path
+has converged, reached ``max_iter`` rounds or failed the distance check for every image.
+In those cases the path stops without a candidate. Convergence requires the NEB force
+on every atom to fall below 0.04 eV/Å.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Field
+     - Meaning
+   * - ``N_neb``
+     - Number of intermediate images, at least one. The two endpoints are extra.
+   * - ``neb_steps``
+     - Maximum number of optimizer steps per round.
+   * - ``max_iter``
+     - Maximum number of rounds per path.
+   * - ``neb_interpolation``
+     - How a path starts. ``"idpp"`` (default) uses the image-dependent pair
+       potential (`Smidstrup et al., 2014 <https://doi.org/10.1063/1.4878664>`__) to
+       reduce close contacts. ``"linear"`` moves each atom along
+       a straight line. Both take the nearest periodic image of each atom.
+   * - ``neb_through_ts``
+     - Set to ``true`` to start each path through the builder's transition state. It becomes
+       the middle image, or the first of the two middle images for even ``N_neb``. It moves
+       during optimization. This option requires ``N_neb`` of at least 3 and defaults to ``false``.
+   * - ``Escut``, ``Fscut``, ``acquisition``
+     - By default, an image qualifies if the energy spread exceeds ``Escut`` (eV), the
+       mean force spread exceeds ``Fscut`` (eV/Å) or the maximum force spread exceeds
+       ``3 * Fscut``. The largest ratio of spread to cutoff sets the rank. See
+       :doc:`acquisition` for other eligibility and ranking options. Only ``first_trigger``
+       selection is supported. Omit ``acquisition.force_atoms`` and ``Fmmult``.
+   * - ``distcut``
+     - Optional minimum interatomic distance in Å. With this setting, ALF rejects images
+       with a closer pair and stops the path if it rejects every image in a round.
+       Set ``acquisition.distcut_frames`` to ``"label"`` to make close contacts eligible
+       even below the uncertainty cutoffs. By default there is no distance cutoff.
+
+**Batch size.** A full batch contains ``batching.batch_size * (N_neb + 2)`` images, 88 in
+the configuration above. Reduce ``batching.batch_size`` to save memory without changing
+the path resolution. Reactions can differ in size and composition. If the evaluator fixes
+``charge`` and ``spin`` for the batch, a conflicting state in the molecule metadata or
+the reactant's ``atoms.info`` stops the task.
+
+**Differences from** ``reactive_sampling``. TorchSim optimizes with FIRE, while the ASE sampler
+uses BFGS, so the same ``neb_steps`` relaxes a path by a different amount. The ASE sampler returns
+the first image over a cutoff, counted from the reactant. There is no dimer search, so
+remove ``reactive_sampling_method`` values that ask for one. Both keep the cell fixed, hold atoms
+under ``FixAtoms`` in place and label images without constraints.
+
+**Outcomes.** Check ``trajectory_outcome`` for each path. An ``"eligible"`` path returns an
+image. A ``"completed"`` path reached convergence or the round limit without selecting one.
+A ``"rejected"`` path had a round in which every image failed the distance check. A
+``"failed"`` path records the reason in ``sampling_error`` and the other paths continue.
+If every path fails, the task reports the first path's error.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Metadata
+     - Meaning
+   * - ``neb_image``
+     - Index of the selected image, or ``None`` if none qualified. The reactant is 0 and
+       the product is ``N_neb + 1``.
+   * - ``neb_rounds``
+     - Rounds the path ran.
+   * - ``neb_converged``
+     - Whether the path had converged when it stopped.
+   * - ``neb_energies_eV``
+     - The ensemble's mean energy of every image in the last round, from the reactant to
+       the product. For a converged path, the highest minus the first estimates the barrier.
 
 Related Examples
 ----------------
@@ -902,7 +1008,8 @@ Related Examples
        :doc:`samplers_lammps`.
    * - ``examples/reactive_sampling``
      - ``alframework.samplers.reactive_sampler.reactive_sampling``
-     - NEB/dimer-style reaction-pathway sampling.
+     - NEB/dimer-style reaction-pathway sampling. ``master_config_batched.json`` uses
+       ``alframework.samplers.batched_reactive.batched_reactive_task``.
 
 Sampler API Links
 -----------------
@@ -915,6 +1022,7 @@ paths still import and emit a warning with the new path.
 * :doc:`MLMD sampling module <../api_documentation/alframework.samplers.mlmd_sampling>`
 * :doc:`Multi-trajectory MLMD module <../api_documentation/alframework.samplers.batched_mlmd>`
 * :doc:`UDD sampling module <../api_documentation/alframework.samplers.udd_sampling>`
+* :doc:`Batched reactive module <../api_documentation/alframework.samplers.batched_reactive>`
 * :doc:`Acquisition module <../api_documentation/alframework.samplers.acquisition>`
 * :doc:`Engine factory module <../api_documentation/alframework.samplers.engines.factory>`
 * :doc:`ASE engine module <../api_documentation/alframework.samplers.engines.ase>`

@@ -1,9 +1,10 @@
 """Fine-tune copies of an existing model in ALF's loop, so ALF selects the samples that adapt it.
 
-Each round trains ``n_models`` copies of the original checkpoint on every stored label, each with
-its own seed and validation split. Their disagreement drives sampling and selection exactly as a
-trained ensemble's does, and ``__main__.py`` doesn't change: the bootstrap labels the first
-round, and each later store starts another round from the original checkpoint.
+Each round trains ``n_models`` copies of the original checkpoint, each with its own seed and validation
+split. By default each copy uses its whole training split. An adapter that declares
+``training_selection`` can limit that split using the ML configuration.
+The copies' disagreement drives sampling and acquisition. The bootstrap labels the first round,
+and each later store starts another round from the original checkpoint.
 
 A model family plugs in through an adapter class, named by ``fine_tune.adapter``. It is
 constructed with the validated settings and provides:
@@ -33,6 +34,7 @@ import time
 from pathlib import Path
 
 from alframework.tools import ensemble_training
+from alframework.tools.capabilities import supports
 from alframework.tools.config import finite_float, integer, load_module_from_string
 from alframework.tools.gpu import HIDDEN_MASKS, mask_entries
 from alframework.tools.files import cached_sha256, resolve_path, write_json_atomic
@@ -43,7 +45,9 @@ DEVICES = ('cpu', 'cuda')
 ENERGY_KEY, FORCES_KEY, STRESS_KEY = 'REF_energy', 'REF_forces', 'REF_stress'
 LINEAGE = 'fine_tune_lineage.json'
 # The rows each training frame adds to a fine-tuned copy's NTK basis, and so each adaptive pick adds too.
-NTK_ROWS = ('energy', 'forces')
+NTK_ROWS = ('energy', 'forces', 'hessian')
+#: Rows fitted when ``fine_tune.ntk`` omits ``rows``.
+NTK_DEFAULT_ROWS = ('energy', 'forces')
 #: A fine-tuned copy's record of its training split and NTK settings, and its fitted NTK basis.
 SPLIT_FILE, BASIS_FILE = 'training_split.json', 'ntk_basis.npz'
 #: ``fine_tune.ntk`` defaults every family shares: scales in eV and eV/Å, sketch size, seed and ridge factor.
@@ -77,7 +81,8 @@ def fine_tune_settings(ML_config, master_directory=None):
     settings['foundation_model'] = str(resolve_path(settings['foundation_model'], master_directory))
     # Other local files an adapter reads, such as a replay set, are resolved the same way, except the names an
     # adapter declares in MODEL_FILES, which name files inside the foundation model's directory.
-    model_files = getattr(load_module_from_string(settings['adapter']), 'MODEL_FILES', ())
+    adapter = load_module_from_string(settings['adapter'])
+    model_files = getattr(adapter, 'MODEL_FILES', ())
     for key, value in list(settings.items()):
         if key.endswith('_file') and key not in model_files and isinstance(value, str) and value:
             settings[key] = str(resolve_path(value, master_directory))
@@ -92,33 +97,52 @@ def fine_tune_settings(ML_config, master_directory=None):
     from alframework.tools.h5_parallel import read_budget_setting, read_workers_setting
     settings['h5_read_workers'] = read_workers_setting((ML_config or {}).get('h5_read_workers'))
     settings['h5_read_max_inflight_bytes'] = read_budget_setting((ML_config or {}).get('h5_read_max_inflight_bytes'))
+    if 'training_selection' in block:
+        raise ValueError('Move fine_tune.training_selection to training_selection beside fine_tune in the ML config.')
+    if 'training_selection' in ML_config:
+        from alframework.ml_interfaces.training_selection import validate_training_selection
+
+        if not supports(adapter, 'training_selection'):
+            raise ValueError(f"fine_tune.adapter {settings['adapter']!r} does not support training_selection. "
+                             "Remove training_selection or choose an adapter that applies it.")
+        settings['training_selection'] = validate_training_selection(ML_config)
     return settings
 
 
-def ntk_settings(ntk, defaults):
+def ntk_settings(ntk, defaults, *, hessian=False):
     """Validate ``fine_tune.ntk`` against a fine-tuner's defaults, the same way for every fine-tuner.
 
-    ``rows`` chooses what each training frame adds to the basis: ``["energy", "forces"]`` (the default), or
-    ``["energy"]``, the AdaptNTK basis. Without force rows, ``force_scale`` is ``None``.
+    ``rows`` chooses what each training frame adds to the basis: ``["energy", "forces"]`` (the default),
+    ``["energy"]``, the AdaptNTK basis, or ``["energy", "forces", "hessian"]`` for a fine-tuner that trains on
+    Hessian labels (``hessian``), with ``hessian_scale`` in eV/Å². A scale for rows the basis lacks is ``None``.
     """
-    allowed = set(defaults) | {'rows'}
+    allowed = set(defaults) | {'rows', 'hessian_scale'}
     if not isinstance(ntk, dict) or set(ntk) - allowed:
         raise ValueError(f'fine_tune.ntk takes settings from {sorted(allowed)}.')
-    rows = ntk.get('rows', ['energy', 'forces'])
+    rows = ntk.get('rows', NTK_DEFAULT_ROWS)
     if not isinstance(rows, (list, tuple)) or not all(isinstance(kind, str) for kind in rows) \
             or len(set(rows)) != len(rows):
         raise ValueError('fine_tune.ntk.rows must be a list of distinct row kinds.')
     if set(rows) - set(NTK_ROWS) or 'energy' not in rows:
-        raise ValueError(f'fine_tune.ntk.rows must be ["energy"] or ["energy", "forces"], not {rows!r}.')
+        raise ValueError(f'fine_tune.ntk.rows must be ["energy"], ["energy", "forces"], or ["energy", "forces", '
+                         f'"hessian"], not {rows!r}.')
+    if 'hessian' in rows:
+        if not hessian:
+            raise ValueError("fine_tune.ntk.rows includes 'hessian', but this fine-tuning doesn't train on Hessian "
+                             "labels; HIPPYNN does, with hessian_key or hvp_key.")
+        if 'forces' not in rows:
+            raise ValueError("fine_tune.ntk.rows with 'hessian' needs 'forces' too: the model trains on both.")
     # None is the recorded form of an unused scale, validated again in workers.
-    if 'forces' not in rows and ntk.get('force_scale') is not None:
-        raise ValueError('fine_tune.ntk.force_scale applies only when fine_tune.ntk.rows includes "forces".')
     merged = {**defaults, **ntk, 'rows': [kind for kind in NTK_ROWS if kind in rows]}
-    if 'forces' not in rows:
-        merged['force_scale'] = None
-    for key in ('energy_scale', 'force_scale', 'ridge_factor'):
-        if key != 'force_scale' or 'forces' in rows:
-            finite_float(merged[key], f'fine_tune.ntk.{key}', positive=True)
+    for kind, key in (('forces', 'force_scale'), ('hessian', 'hessian_scale')):
+        if kind in rows:
+            finite_float(merged.get(key), f'fine_tune.ntk.{key}', positive=True)
+        elif ntk.get(key) is not None:
+            raise ValueError(f'fine_tune.ntk.{key} applies only when fine_tune.ntk.rows includes "{kind}".')
+        elif key in merged:
+            merged[key] = None
+    for key in ('energy_scale', 'ridge_factor'):
+        finite_float(merged[key], f'fine_tune.ntk.{key}', positive=True)
     integer(merged['sketch_dim'], 'fine_tune.ntk.sketch_dim', minimum=1)
     if type(merged['seed']) is not int or merged['seed'] < 0:
         raise ValueError('fine_tune.ntk.seed must be a nonnegative integer.')
@@ -208,14 +232,22 @@ def _training_shards(settings, h5_dir, h5_path, current_h5_id):
                                              required=ev_units(energy, force, stress))
 
 
-def split_frames(frames, fraction, seed):
+def split_frames(frames, fraction, seed, *, selection=None, member_dir=None):
     """Training and validation frames, split with a copy's seed by :func:`alframework.tools.splits.random_split`, with
-    every element in training."""
+    every element in training. With ``selection``, read frames with ``include_frame_ids=True`` and supply the
+    copy's ``member_dir`` for the selection manifest. Validation frames are held out before selection."""
     from alframework.tools.splits import keep_elements_in_training, random_split
     if len(frames) < 2:
         raise ValueError(f'Fine-tuning with a recorded split needs at least 2 labeled structures, not {len(frames)}.')
     parts = random_split(len(frames), test_size=0, valid_size=fraction, seed=seed)
     train, valid, _ = keep_elements_in_training(parts, [atoms.numbers for atoms in frames])
+    if selection is not None:
+        from alframework.ml_interfaces.training_selection import GEOMETRY_METHODS, select_rows
+
+        structures = (frames[i] for i in train) if selection.get('method') in GEOMETRY_METHODS else None
+        rows = select_rows(selection, [frames[i].info['alf_frame'] for i in train],
+                           [frames[i].numbers for i in train], member_dir, split_seed=seed, structures=structures)
+        train = train[rows]
     return [frames[i] for i in train], [frames[i] for i in valid]
 
 
@@ -395,7 +427,8 @@ def fine_tune_ensemble(ML_config, h5_dir, model_path, current_training_id, gpus_
     return completed, int(current_training_id)
 
 
-@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes'), validate_config=validate_fine_tune_config)
+@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
+          validate_config=validate_fine_tune_config)
 def fine_tune_ensemble_task(ML_config, h5_dir, model_path, current_training_id, gpus_per_node=None,
                             h5_path=None, current_h5_id=None, master_directory=None):
     """Fine-tune ``fine_tune.n_models`` copies of the foundation model on one node.
@@ -429,7 +462,7 @@ def _fine_tune_member_layout(ML_config):
     return (ML_config.get('fine_tune') or {}).get('device', 'cuda'), 1, 1
 
 
-@alf_join_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes'),
+@alf_join_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
                validate_config=validate_fine_tune_config, member_layout=_fine_tune_member_layout)
 def fine_tune_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id, gpus_per_node=None,
                                       master_directory=None, member_retries=1, h5_path=None, current_h5_id=None):

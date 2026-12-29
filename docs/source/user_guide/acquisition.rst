@@ -398,6 +398,19 @@ observation scale, as the training frames were:
        force rows, which together estimate the frame's force information. This
        is the ``fine_tune.ntk`` default. Adding force rows to each choice extends
        AdaptNTK, which uses energy rows only.
+   * - Energy, force and Hessian rows
+     - The energy and force rows above, plus ``pick_hessian_probes`` (default 8) Gaussian projections
+       uᵀHw of the Hessian, scaled to the frame's :ref:`Hessian labels
+       <qm-hessian-labels>`. For HIPPYNN fine-tuning, set ``fine_tune.ntk.rows``
+       to ``["energy", "forces", "hessian"]`` and supply ``hessian_scale`` in eV/Å².
+
+**Matching the labels to the update.** For ``adaptive_ntk``, the sampler
+worker checks the loaded basis against the QM settings before dynamics.
+If the basis includes Hessian rows, ``properties_list`` must request the
+same label form. For projected labels, ``QM_config.hessian_probes.count``
+must also match the number of products per training frame. If QM supplies
+only energies and forces, fit the basis with just those rows. You can still
+rank frames by curvature uncertainty.
 
 For force rows, omit ``fine_tune.ntk.force_scale`` to use 0.1 eV/Å or supply a
 finite positive value in eV/Å. An explicit ``null`` is invalid with force rows.
@@ -426,6 +439,13 @@ observation scales.
    * - ``"forces"``
      - The mean posterior variance of one force component, from the force
        projections, in eV²/Å². It requires a basis with force rows.
+   * - ``"hessian"``
+     - The mean posterior variance of a Hessian element, in eV²/Å⁴.
+       Before the first choice this is ``ntk_hessian`` squared.
+   * - ``"hvp_rms"``
+     - The mean posterior variance of one component of the product H·w along
+       a Gaussian direction w, in eV²/Å⁴. Before the first choice this is
+       ``ntk_hvp_rms`` squared.
    * - ``"information_gain"``
      - The log-determinant of the information that all of the frame's rows would
        add, relative to the basis and the cohort's earlier choices. It is twice
@@ -433,17 +453,56 @@ observation scales.
        model's parameters; the factor of two doesn't change which frames rank
        highest.
 
-Each choice uses up to as many dimensions of the basis's random sketch of the
-parameters as it adds rows: 1, plus ``pick_force_probes`` for a basis with
-force rows. Once a cohort's choices fill
-the sketch, the remaining scores no longer separate candidates. AdaptNTK used a
-sketch width of 512 and found widths from 128 to 2048 similar. For adaptive
+**Ranking by curvature.** A high score indicates uncertainty about the
+curvature. It gives neither its sign nor the location of a saddle point. The two
+:ref:`curvature scores <ntk-curvature-scores>` agree in rank at fixed atom
+count and can differ across sizes.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Quantity
+     - Eligibility signal (eV/Å²)
+     - ``selection.ntk_score``
+   * - One Hessian element
+     - ``ntk_hessian``
+     - ``"hessian"``
+   * - One component of a Hessian-vector product
+     - ``ntk_hvp_rms``
+     - ``"hvp_rms"``
+
+Set ``hessian_probes`` in ``batched_calculator_options`` to a positive integer
+to report both signals and rank with the same projections. This works with
+the ground-state NTK loaders for HIPPYNN, MACE and UMA. For an example
+with a cutoff, see :ref:`water-curvature-score`.
+
+**Updating after a pick.** A HIPPYNN basis fitted with Hessian rows uses
+``pick_hessian_probes`` projections for each update. Equal scoring and update
+counts reuse projections. Different positive counts compute both sets in
+one derivative pass. With ``hessian_probes`` set to zero, this basis can still
+rank by the update projections, but neither curvature signal is available
+for eligibility. See :ref:`water-hessian-updates` for screening on forces
+and ranking by curvature.
+
+**Replaying a selection.** Pass the sampler's ``hessian_probes`` and
+``pick_hessian_probes`` to ``candidate_rows``. For a basis with force rows,
+set its ``force_probes`` argument to the sampler's ``pick_force_probes``.
+This reproduces the force projections used for updates. The sampler's
+``force_probes`` controls force scoring separately.
+
+**Choosing the sketch width.** Each choice adds one energy row. Add
+``pick_force_probes`` rows if the basis includes forces and
+``pick_hessian_probes`` more if it includes Hessians. A narrow sketch can
+make candidates harder to distinguish as the cohort fills. AdaptNTK used
+a sketch width of 512 and found widths from 128 to 2048 similar. For adaptive
 selection, set ``fine_tune.ntk.sketch_dim`` to at least 128, and well above ``k``
 times the rows each choice adds.
 
 The fine-tuned loaders ``load_mace_ntk`` and ``load_uma_ntk`` and the prepared
 ``load_hippynn_ground_state_ntk`` work as the sampler's ``batched_calculator``.
-Set ``pick_force_probes`` (default 8) in ``batched_calculator_options``. ALF asks
+Set ``pick_force_probes`` (default 8), ``pick_hessian_probes`` (default 8) and
+``hessian_probes`` (default 0) in ``batched_calculator_options``. ALF asks
 the evaluator for each frame's rows only when the selector is ``adaptive_ntk``,
 and computes them in the same derivative pass as the force score. For example,
 a fine-tuned MACE copy can screen frames on the projected force score and then
@@ -493,14 +552,15 @@ to deploy. The graph contract and precision defaults are those of the NTK
 estimator in :doc:`uncertainty_sources`.
 
 A cohort uses one immutable basis. Use a ground-state packed sampler with
-TorchSim (CUDA or ROCm) or ALCHEMI (NVIDIA CUDA). ALF first applies the
+TorchSim (CPU, CUDA or ROCm) or ALCHEMI (NVIDIA CUDA). ALF first applies the
 configured eligibility checks. Workers keep up to the explicit cap per
 trajectory, ranked by the initial score. The coordinator fills the budget from
 the retained pool. A higher cap gives it more alternatives and uses more memory.
-Each selected frame's sampling metadata includes ``cohort_candidates_pruned`` and
-an ``adaptive_ntk`` record with the basis ID, the score name, the rows each
-choice added, the initial score, the score at selection, and the zero-based
-selection order. The scalar signal ``ntk_energy`` is the square root of the
+The coordinator adds ``cohort_candidates_pruned`` and an ``adaptive_ntk`` record
+to each selected frame's metadata before handing it to the labeler. This
+record gives the basis ID, score name, rows added, initial score, score at
+selection and zero-based selection order. Workers write the trajectory
+files before this step. The scalar signal ``ntk_energy`` is the square root of the
 initial energy score, in eV.
 
 A choice's rows are scaled like the training rows, so with an energy basis the

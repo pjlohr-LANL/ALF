@@ -24,12 +24,15 @@ Uncertainty As A Stand-In For Error
 During sampling there is no reference value to compare against, so ALF uses an estimate of the
 model's uncertainty instead.
 
-* **Ensemble disagreement.** Several models are trained on the same data from different random
-  starts and data splits. Where the data is dense, they agree; away from it, their predictions
-  drift apart. The spread of their energies and forces is the uncertainty.
+* **Ensemble disagreement.** Each model trains from the same pool of labels, with its own
+  random seed and data split. ALF measures how much the models disagree about a structure's
+  energy and forces. A large spread can flag a structure unlike those seen in training.
 * **One model's own estimate.** A single model can score how far a structure is from its training
-  data, for example with a neural tangent kernel (NTK) estimate. This avoids training an ensemble,
-  which matters when fine-tuning a large foundation model. See :doc:`../user_guide/uncertainty_sources`.
+  data. A neural tangent kernel (NTK) estimates uncertainty without the
+  cost of fine-tuning an ensemble.
+  For example, a model trained on energies and forces can
+  :ref:`score curvature uncertainty <water-curvature-score>`. See
+  :doc:`../user_guide/uncertainty_sources`.
 
 Either way, uncertainty is a stand-in, not the error itself. It ranks structures well enough to
 decide what to label, but an ensemble can agree on a wrong answer, especially far from all of its
@@ -91,6 +94,16 @@ already handles well. A practical way to set them:
 
 Prefer force cutoffs for structures of different sizes: the energy spread is for the whole
 structure, so it grows with the number of atoms.
+
+Choosing What To Train On
+-------------------------
+
+Acquisition decides which structures to label. Once the labels are stored, each model
+can use a different subset for training. By default, ALF uses the full training split.
+If fitting every frame becomes too expensive, :ref:`training selection <training-selection>`
+can limit the number of structures or atoms per member. For example, you can favor
+distinct geometries when many frames are similar. The remaining labels stay available
+for later rounds and still count toward the run's label budget.
 
 Knowing When A Run Is Done
 --------------------------

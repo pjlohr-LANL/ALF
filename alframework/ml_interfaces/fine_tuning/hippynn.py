@@ -1,7 +1,7 @@
 """Fine-tune a pretrained HIPPYNN model on ALF's labels, through ``fine_tuning.fine_tune_ensemble_task``.
 
 Each copy loads the pretrained graph and weights (``restart_db=False``), trains them with a fresh
-optimizer on every stored shard, and is written in HIPPYNN's usual layout, so every ALF loader for
+optimizer on its training split, and is written in HIPPYNN's usual layout, so every ALF loader for
 HIPPYNN ensembles reads it unchanged. The source is one model directory, which every copy starts
 from, or an ensemble directory of ``model-*`` members, where copy ``i`` starts from member ``i``.
 
@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from alframework.ml_interfaces.fine_tuning import NTK_DEFAULTS, run_ntk_fit
+from alframework.tools.capabilities import declares
 from alframework.tools.config import finite_float, integer
 
 E0_CHOICES = ('foundation', 'average')
@@ -26,11 +27,14 @@ DEFAULTS = dict(learning_rate=1e-4, scheduler_options={}, controller_options={},
                 remove_high_energy_cut=None, remove_high_energy_std=None, remove_high_forces_cut=None,
                 remove_high_forces_std=None, structure_file='experiment_structure.pt',
                 checkpoint_file='best_checkpoint.pt', lora=False, lora_rank=4, lora_alpha=1.0, lora_targets=None,
-                record_ntk_training_split=False, ntk=None)
+                record_ntk_training_split=False, ntk=None, hessian_key=None, hvp_key=None, hvp_probe_key=None,
+                # Omitted weights inherit the source loss or use the scratch defaults for a new loss.
+                hessian_random_probes=1, hvp_mae_loss_weight=None, hvp_rmse_loss_weight=None)
 CONTROLLER_DEFAULTS = dict(batch_size=32, eval_batch_size=64, max_epochs=200, termination_patience=51)
 SCHEDULER_DEFAULTS = dict(max_batch_size=64, patience=20, factor=0.5)
 
 
+@declares('training_selection')
 class HippynnFineTuner:
     """Fine-tune a pretrained HIPPYNN model or ensemble. Settings come from ``fine_tune``.
 
@@ -71,6 +75,11 @@ class HippynnFineTuner:
                                   0 if settings['h5_test_dir'] is not None else settings['test_size'])
         except (TypeError, ValueError) as error:
             raise ValueError(f'fine_tune: {error}') from None
+        if settings.get('training_selection') is not None:
+            from alframework.ml_interfaces.hippynn.training_selection import check_selection_capacity
+
+            check_selection_capacity(settings['training_selection'],
+                                     settings['controller_options'].get('fraction_train_eval', 0.1))
         freeze = settings['freeze']
         if not isinstance(freeze, list) or not all(isinstance(entry, str) and entry for entry in freeze):
             raise ValueError('fine_tune.freeze must be a list of node names or parameter-name prefixes.')
@@ -81,13 +90,19 @@ class HippynnFineTuner:
         targets = settings['lora_targets']
         if targets is not None and (not isinstance(targets, list) or not all(isinstance(t, str) and t for t in targets)):
             raise ValueError('fine_tune.lora_targets must be a list of node names, or null for every network node.')
+        from alframework.ml_interfaces.hippynn.hessian import hessian_training
+        try:
+            hessian = hessian_training(settings)
+        except ValueError as error:
+            raise ValueError(f'fine_tune: {error}') from None
         if type(settings['record_ntk_training_split']) is not bool:
             raise ValueError('fine_tune.record_ntk_training_split must be a boolean.')
         ntk = settings['ntk']
         if ntk is not None:
             from alframework.ml_interfaces.fine_tuning import ntk_settings
 
-            settings.update(ntk=ntk_settings(ntk, NTK_DEFAULTS), record_ntk_training_split=True)
+            settings.update(ntk=ntk_settings(ntk, NTK_DEFAULTS, hessian=hessian is not None),
+                            record_ntk_training_split=True)
         if settings['record_ntk_training_split'] and not settings['force_key']:
             raise ValueError('Recording a force NTK split requires fine_tune.force_key.')
         self.settings = settings
@@ -115,7 +130,7 @@ class HippynnFineTuner:
     def validate(self, master_config):
         self.sources()
         names = {spec[0] for spec in (master_config.get('properties_list') or {}).values()}
-        for key in ('energy_key', 'force_key'):
+        for key in ('energy_key', 'force_key', 'hessian_key', 'hvp_key', 'hvp_probe_key'):
             dataset = self.settings[key]
             if names and dataset is not None and dataset not in names:
                 raise ValueError(f"fine_tune.{key} is {dataset!r}, which properties_list doesn't store.")
@@ -133,6 +148,8 @@ class HippynnFineTuner:
                                     self.settings['stress_key'])
         if test_dir is not None and master_config.get('h5_dir') is not None:
             check_external_test_set(master_config['h5_dir'], test_dir)
+        from alframework.ml_interfaces.hippynn.hessian import check_checkpoint, validate_targets
+        training, count = validate_targets(self.settings, master_config, test_dir)
         # Whether a source trained on stress decides fine_tune.stress_key; read each one, as a copy will, before any
         # copy starts. (load_checkpoint would also reset this process's random state.)
         from alframework.ml_interfaces.hippynn.compat import load_saved_tensors
@@ -146,6 +163,7 @@ class HippynnFineTuner:
                                  f'checkpoint_file): {type(exc).__name__}: {exc}') from exc
             check_stress_key(modules.model, self.settings)
             bind_reference_targets(modules, self.settings)
+            check_checkpoint(modules, training, count, force_key=self.settings['force_key'])
 
     def fingerprint(self):
         from alframework.tools.files import cached_sha256
@@ -285,7 +303,7 @@ def check_stress_key(model, settings):
                          f'training targets; set fine_tune.stress_key to {trained!r}, not {requested!r}.')
 
 
-def clean_arrays(database, db_info, settings, cell_key=None):
+def clean_arrays(database, db_info, settings, cell_key=None, prepare=None):
     """Give the shards the form the model trains on, as ALF's HIPPYNN trainer does."""
     import torch
     arrays = database.arr_dict
@@ -300,6 +318,8 @@ def clean_arrays(database, db_info, settings, cell_key=None):
     for key, value in list(arrays.items()):
         if value.dtype == torch.float64:
             arrays[key] = value.to(torch.float32)
+    if prepare is not None:
+        prepare(arrays)
     database.inputs, database.targets = db_info['inputs'], db_info['targets']
     missing = [key for key in set(db_info['inputs']) | set(db_info['targets']) if key not in arrays]
     if missing:
@@ -374,6 +394,8 @@ def fine_tune_hippynn_member(arguments):
 
     settings, seed = arguments['settings'], int(arguments['seed'])
     record_split = settings.get('record_ntk_training_split', False)
+    selection = settings.get('training_selection')
+    record_groups = record_split or selection is not None
     source, member_dir = Path(arguments['source']), str(Path(arguments['member_dir']).resolve())
     device = 'cuda:0' if arguments['device'] == 'cuda' else 'cpu'
     torch.manual_seed(seed)
@@ -388,6 +410,19 @@ def fine_tune_hippynn_member(arguments):
                                      restart_db=False, map_location='cpu')
             training_modules = bundle['training_modules']
             bind_reference_targets(training_modules, settings)
+            from alframework.ml_interfaces.hippynn import hessian as hessian_labels
+            hessian_training = hessian_labels.hessian_training(settings)
+            data_files = [Path(arguments['data']['directory']) / name for name in arguments['data']['files']]
+            probe_count = hessian_labels.check_shards(hessian_training, data_files, settings['h5_test_dir'],
+                                                       settings['coordinates_key'])
+            if hessian_training is None:
+                hessian_labels.check_checkpoint(training_modules, None, None)
+            else:
+                training_modules, _ = hessian_labels.with_hessian_losses(training_modules, hessian_training,
+                                                                         probe_count, settings['force_key'])
+
+            def prepare(arrays):
+                hessian_labels.prepare_arrays(arrays, hessian_training, probe_count, dtype=torch.float32)
             db_info = training_modules.evaluator.db_info
             check_stress_key(training_modules.model, settings)
             cell_key = next((node.db_name for node in training_modules.model.input_nodes
@@ -400,6 +435,7 @@ def fine_tune_hippynn_member(arguments):
                 raise ValueError(f'stopping_key {stopping_key!r} is not one of the model\'s validation losses, {losses}.')
 
             schema = dict(species_key=settings['species_key'], coordinates_key=settings['coordinates_key'],
+                          property_axes=hessian_labels.target_axes(hessian_training),
                           atom_keys=(settings['coordinates_key'], settings['force_key']),
                           read_workers=settings.get('h5_read_workers'),
                           max_inflight_bytes=settings.get('h5_read_max_inflight_bytes'),
@@ -407,10 +443,10 @@ def fine_tune_hippynn_member(arguments):
             data = arguments['data']
             database = ALFPyAniDirectoryDB(directory=data['directory'], files=data['files'], allow_unfound=True,
                                            quiet=False, seed=seed, inputs=None, targets=None,
-                                           record_frame_groups=record_split, **schema)
-            if record_split:
+                                           record_frame_groups=record_groups, **schema)
+            if record_groups:
                 original_indices = database.arr_dict['indices'].cpu().numpy().copy()
-            clean_arrays(database, db_info, settings, cell_key)
+            clean_arrays(database, db_info, settings, cell_key, prepare)
             print('Array Shapes After Cleaning')
             print_arrays(database.arr_dict)
             separate_test = settings['h5_test_dir'] is not None
@@ -423,16 +459,25 @@ def fine_tune_hippynn_member(arguments):
             if separate_test:
                 use_separate_test_set(database, settings['h5_test_dir'], db_info, schema, settings['species_key'],
                                       settings['energy_key'], settings['quadrupole_key'], settings['stress_key'],
-                                      cell_key)
+                                      cell_key, hessian_training=hessian_training, probe_count=probe_count)
             else:
                 database.split_the_rest('train')
 
+            if selection is not None:
+                from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection
+
+                apply_training_selection(database, selection, original_indices, settings['species_key'], seed,
+                                         h5_test_dir=settings['h5_test_dir'], energy_key=settings['energy_key'],
+                                         quadrupole_key=settings['quadrupole_key'], hessian_training=hessian_training,
+                                         probe_count=probe_count)
             if record_split:
                 from alframework.ml_interfaces.hippynn.ntk_basis import capture_training_split, write_training_split
 
                 split = capture_training_split(database, original_indices, species_key=settings['species_key'],
                                                coordinates_key=settings['coordinates_key'], cell_key=cell_key,
-                                               energy_key=settings['energy_key'], force_key=settings['force_key'])
+                                               energy_key=settings['energy_key'], force_key=settings['force_key'],
+                                               hessian_key=settings['hessian_key'],
+                                               hvp_probe_key=settings['hvp_probe_key'])
 
             if settings['E0s'] == 'average':
                 shift = refit_e0s(training_modules.model, database, settings, device)

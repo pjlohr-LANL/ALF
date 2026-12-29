@@ -16,7 +16,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from alframework.ml_interfaces.fine_tuning import BASIS_FILE, NTK_DEFAULTS, SPLIT_FILE, run_ntk_fit
+from alframework.ml_interfaces.fine_tuning import (BASIS_FILE, NTK_DEFAULTS, SPLIT_FILE, run_ntk_fit,
+                                                   split_frames as split)
+from alframework.tools.capabilities import declares
 from alframework.tools.config import finite_float, integer
 
 TASKS = ('omol', 'omat', 'odac', 'oc20', 'oc25', 'omc')
@@ -35,6 +37,7 @@ DEFAULTS = dict(epochs=1, steps=None, batch_size=2, lr=4e-4, weight_decay=1e-3, 
 DEVICE_TYPES = {'cpu': 'CPU', 'cuda': 'CUDA'}
 
 
+@declares('training_selection')
 class UmaFineTuner:
     """Fine-tune one UMA task of a local checkpoint. Settings come from ``fine_tune``.
 
@@ -147,12 +150,6 @@ class UmaFineTuner:
         if self.settings['ntk'] is not None:
             files.extend((SPLIT_FILE, BASIS_FILE))
         return all((Path(member_dir) / name).is_file() for name in files)
-
-
-def split(frames, fraction, seed):
-    """Training and validation frames, split with this copy's seed. Each gets at least one."""
-    from alframework.ml_interfaces.fine_tuning import split_frames
-    return split_frames(frames, fraction, seed)
 
 
 def ema_decay(settings, training_frames):
@@ -359,11 +356,13 @@ def fine_tune_uma_member(arguments):
     from alframework.tools.files import cached_sha256, write_json_atomic
 
     settings, seed, member_dir = arguments['settings'], int(arguments['seed']), Path(arguments['member_dir'])
+    selection = settings.get('training_selection')
     record = settings.get('freeze_backbone') or settings.get('lora') or settings.get('ntk') is not None
     frames = shard_atoms(arguments['shards'], settings['energy_dataset'], settings['forces_dataset'],
                          settings.get('h5_read_workers'), max_inflight_bytes=settings.get('h5_read_max_inflight_bytes'),
-                         include_frame_ids=record, stress_dataset=settings.get('stress_dataset'))
-    train, valid = split(frames, settings['valid_fraction'], seed)
+                         include_frame_ids=record or selection is not None,
+                         stress_dataset=settings.get('stress_dataset'))
+    train, valid = split(frames, settings['valid_fraction'], seed, selection=selection, member_dir=member_dir)
     molecular_ntk = settings.get('ntk') is not None and settings['task'] == 'omol'
     if molecular_ntk:
         # omol reads charge and spin, so one NTK basis covers one charge and spin multiplicity.

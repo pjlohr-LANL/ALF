@@ -10,7 +10,7 @@ or from one model's own estimate.
 ALF coordinates four kinds of task:
 
 * **Builders** make starting structures.
-* **Samplers** run ML-driven dynamics and pick frames to label.
+* **Samplers** run molecular dynamics or search reaction paths and pick structures to label.
 * **QM interfaces** compute reference energies, forces, and other properties.
 * **ML interfaces** train or fine-tune one model or an ensemble.
 
@@ -29,28 +29,26 @@ ALF coordinates four kinds of task:
 What ALF Can Do
 ---------------
 
-Beyond the basic loop:
-
-* **Build starting structures:** molecules from SMILES, condensed phases, crystals with defects,
-  surface slabs with adsorbates, and ligand-capped quantum dots; preview them with
-  ``--test_builder`` before a run; see :doc:`../user_guide/builders`.
-* **Choose what to label:** uncertainty thresholds, ranking, per-trajectory policies, and
-  selection across groups of trajectories, from ensemble disagreement or from one model's NTK
-  or local-environment scores; see :doc:`../user_guide/acquisition` and
-  :doc:`../user_guide/uncertainty_sources`.
-* **Steer sampling:** uncertainty-driven dynamics, confining potentials, gap-seeking for excited
-  states, and sampling windows that switch methods as the dataset grows; see
-  :doc:`../user_guide/samplers`.
-* **Excited states:** multi-state models with energy gaps, trained on TDDFT or semi-empirical
-  labels, which can also store nonadiabatic coupling vectors; see :doc:`../user_guide/excited_states`.
-* **Start from existing models:** fine-tune HIPPYNN ensembles or foundation models such as MACE and
-  UMA, or label with a foundation model as a teacher; see :doc:`../user_guide/fine_tuning` and
-  :doc:`../user_guide/teacher_student`.
-* **Run on GPUs in bulk:** batched dynamics engines that advance many trajectories per GPU, and
-  batched QM labeling; see :doc:`../user_guide/batching`.
-* **Run at HPC scale:** Parsl executors on Slurm or Globus Compute, ensembles spread across nodes,
-  members trained on several GPUs, restarts after a crash, and node-local environments; see
-  :doc:`../user_guide/parsl` and :doc:`../user_guide/running_at_scale`.
+* **Build starting structures.** Preview molecules, :ref:`metal complexes <builders-metal-complex>`,
+  condensed phases, crystals with defects, surfaces with adsorbates and ligand-capped quantum dots
+  with ``--test_builder``. See :doc:`../user_guide/builders`.
+* **Steer sampling.** Use uncertainty-driven dynamics, confining potentials or gap-seeking.
+  Switch methods as the dataset grows with :ref:`sampling windows <samplers-sampling-windows>`.
+  For reactions, :ref:`optimize several paths together <samplers-batched-reactive>`.
+* **Choose what to label.** Set thresholds or rank frames within a trajectory or across
+  trajectories. See :doc:`../user_guide/acquisition` and :doc:`../user_guide/uncertainty_sources`.
+* **Compute reference labels.** Choose a :doc:`QM interface <../user_guide/qm_interfaces>`,
+  including :ref:`ADF and BAND through AMS <qm-ams>`, or use a foundation model as a
+  :doc:`teacher <../user_guide/teacher_student>`.
+* **Choose what to train on.** Use the full training split or :ref:`select a subset <training-selection>`
+  for each ensemble member while keeping all stored labels.
+* **Start from existing models.** :doc:`Fine-tune <../user_guide/fine_tuning>` a HIPPYNN
+  ensemble or a foundation model such as MACE or UMA.
+* **Model excited states.** Train multi-state models on TDDFT or semi-empirical labels.
+  See :doc:`../user_guide/excited_states` for energy gaps and nonadiabatic coupling vectors.
+* **Run at scale.** :doc:`Batch trajectories and QM calculations <../user_guide/batching>`,
+  distribute ensemble members across nodes or train a member on several GPUs.
+  See :doc:`../user_guide/parsl` and :doc:`../user_guide/running_at_scale`.
 
 .. figure:: ../_static/alf.png
    :alt: Core ALF workflow from initial sampling (bootstrapping) to production-ready MLIP.

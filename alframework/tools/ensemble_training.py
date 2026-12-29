@@ -186,6 +186,15 @@ def archive_failed_member(ensemble_dir, member, attempt):
         directory.rename(directory.parent / f'failed-{directory.name}-attempt-{attempt}')
 
 
+def previous_member_file(directory, name):
+    """Find a file left by a previous attempt of this member, even if a later one failed before writing it."""
+    directory = Path(directory).resolve()
+    prefix = f'failed-{directory.name}-attempt-'
+    attempts = [path for path in directory.parent.glob(f'{prefix}*/{name}')
+                if path.parent.name.removeprefix(prefix).isdigit()]
+    return max(attempts, key=lambda path: int(path.parent.name.removeprefix(prefix)), default=None)
+
+
 @contextmanager
 def member_placement(model_dir, attempt, device):
     """Record where a member ran, beside its directory so that a lost node still leaves a record.

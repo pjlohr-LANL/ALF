@@ -7,6 +7,7 @@ from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 
+from alframework.qm_interfaces.hessian_labels import hessian_form, probe_settings, resolve_task as resolve_hessian_task
 from alframework.samplers.acquisition import SINGLE_MEMBER, uses_spread
 from alframework.tools import config, config_keys, label_settings, memory
 from alframework.tools.batching import StartupSettings
@@ -136,7 +137,7 @@ STARTUP_SETTINGS = (
     'status_path', 'h5_path', 'model_path', 'held_labels_dir', 'maximum_stored_labels', 'label_storage_batch_size',
     'label_h5_layout', 'data_by_reference', 'sizing', 'parsl_data_serializer', 'trajectory_summary_path',
     'coordinator_loop_path', 'coordinator_memory_sample', 'coordinator_memory_path', 'coordinator_trim_after_snapshot',
-    'disable_transparent_huge_pages', 'write_status_on_change',
+    'disable_transparent_huge_pages', 'write_status_on_change', 'species_tracking',
 )
 
 
@@ -196,16 +197,47 @@ def check_loop_settings(master, *, starting=False):
                         unit='of loop passes')
 
 
+def _check_training_selection(ml, master, ml_config):
+    if 'training_selection' in master:
+        raise ValueError(f"Move training_selection {master['training_selection']!r} from the master configuration "
+                         "to the ML configuration.")
+    if 'training_selection' in ml_config:
+        require(ml, master['ML_task'], 'training_selection')
+
+
+def _sampler_master(master, ml_config):
+    """Tell the sampler's validation hook which rows fine-tuning will fit before a basis exists."""
+    fine_tune = ml_config.get('fine_tune')
+    ntk = fine_tune.get('ntk') if isinstance(fine_tune, dict) else None
+    if isinstance(ntk, dict):
+        from alframework.ml_interfaces.fine_tuning import NTK_DEFAULT_ROWS
+        return dict(master, ntk_rows=ntk.get('rows', NTK_DEFAULT_ROWS))
+    return master
+
+
+def _training_master(master, qm_config):
+    """Give the trainer the projected label schema even before a bootstrap has written any shards.
+
+    Only the validation hook sees this copy. The QM configuration owns the probe settings.
+    """
+    properties = master.get('properties_list')
+    if hessian_form(properties) == 'projected':
+        return dict(master, hessian_probes=probe_settings(qm_config, properties))
+    return master
+
+
 def check_reloaded_stages(configs, builder, sampler, qm, ml, status):
     """Refuse reloaded ``configs`` that a stage's task would refuse at startup, or that no longer give it an argument
     it requires. A task's own check can read files, so call this only after an edit."""
-    for task, stage_config, given in (
-        (builder, configs.builder, ('moleculeid', 'moleculeids', 'builder_config')),
-        (sampler, configs.sampler, ('molecule_object', 'molecule_objects', 'sampler_config')),
-        (qm, configs.QM, ('molecule_object', 'molecule_objects', 'QM_config')),
-        (ml, configs.ML, ('ML_config',)),
+    _check_training_selection(ml, configs.master, configs.ML)
+    for task, stage_config, master, given in (
+        (builder, configs.builder, configs.master, ('moleculeid', 'moleculeids', 'builder_config')),
+        (sampler, configs.sampler, _sampler_master(configs.master, configs.ML),
+         ('molecule_object', 'molecule_objects', 'sampler_config')),
+        (qm, configs.QM, configs.master, ('molecule_object', 'molecule_objects', 'QM_config')),
+        (ml, configs.ML, _training_master(configs.master, configs.QM), ('ML_config',)),
     ):
-        validate_task_config(task, stage_config, configs.master)
+        validate_task_config(task, stage_config, master)
         config.build_input_dict(task.func, [dict.fromkeys(given), *configs.as_list(), status], raise_on_fail=True)
 
 
@@ -246,9 +278,24 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
     executors = {executor.label: executor for executor in parsl_config.executors}
     builder, sampler, qm, ml = (bind_task(master[key], executors)
                                 for key in ('builder_task', 'sampler_task', 'QM_task', 'ML_task'))
+    qm_path = resolve_hessian_task(master['QM_task'], qm_config, master['properties_list'], report=True)
+    if qm_path != master['QM_task']:
+        # A finite-difference calculation runs on the configured force task's executors, including standby.
+        wrapper = copy(config.load_module_from_string(qm_path))
+        wrapper.executors = qm.executors
+        qm = wrapper
     validate_task_config(builder, builder_config, master)
-    validate_task_config(sampler, sampler_config, master)
-    for line in config_keys.unread_key_warnings(written, dict(builder=builder, sampler=sampler, QM=qm, ML=ml), master):
+    validate_task_config(sampler, sampler_config, _sampler_master(master, ml_config))
+    readers = []
+    if isinstance(qm_config.get('inner_task'), str):
+        # A wrapping labeler, such as finite_difference_hessian_task, passes the rest to the labeler it names. ALF may
+        # have chosen the wrapper itself, so the keys as written don't always name that labeler.
+        try:
+            readers.append(config.load_module_from_string(qm_config['inner_task']))
+        except (ImportError, AttributeError, ValueError):
+            pass  # The wrapper's own validation names the problem.
+    for line in config_keys.unread_key_warnings(written, dict(builder=builder, sampler=sampler, QM=qm, ML=ml), master,
+                                                readers=readers):
         print('Warning: ' + line, flush=True)
 
     sizing, derived = resolve_sizing(master, sampler_config, qm_config, executors, builder, sampler, ml_config, ml)
@@ -282,7 +329,7 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
         handoff = dict(directory=str(incoming_directory(Path(master['h5_path'].format(0)).resolve())),
                        properties=master['properties_list'], schema=json.dumps(master['properties_list'], sort_keys=True),
                        h5_options=h5_options, label_units=label_units)
-    labeling = LabelingCoordinator(qm, master['QM_task'], qm_config, master,
+    labeling = LabelingCoordinator(qm, qm_path, qm_config, master,
                                    sampled_frame_handoff=sampling.spool_root is not None, label_handoff=handoff)
     if not debug:
         label_settings.check_task(master, qm, qm_config)
@@ -299,7 +346,8 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
         if ml_config.get(key) is not None:
             require(ml, master['ML_task'], key)
             check(ml_config[key])
-    validate_task_config(ml, ml_config, master)
+    _check_training_selection(ml, master, ml_config)
+    validate_task_config(ml, ml_config, _training_master(master, qm_config))
     if sampling.multi_trajectory:
         check_trained_models(sampler_config, ml_config)
 

@@ -1,20 +1,17 @@
 Reactive Sampling
 =================
 
-The reactive sampling example demonstrates an ALF workflow for reaction-pathway
-sampling. It is intended for systems where reactant, transition-state, and
-product structures are used to guide sampling toward chemically relevant
-configurations.
-
-The files needed to run the example are located in
-``examples/reactive_sampling``.
+Use the files in ``examples/reactive_sampling`` to select reaction-path structures
+for ORCA labeling. The default sampler runs a nudged elastic band (NEB) search
+for one reaction at a time and can follow it with a dimer search. To run several
+NEB paths together on one GPU, see `Batched Paths`_.
 
 Before You Run
 --------------
 
-This example is more specialized than the water and molten-salt examples. It
-assumes you already have reactant, transition-state, and product structures for
-the reaction family you want to explore.
+The example includes four reactions. For each reaction, the frames at the same
+index in ``r.xyz``, ``ts.xyz`` and ``p.xyz`` contain its reactant, transition state
+and product. Keep the atoms in the same order across all three frames.
 
 * Edit ``parsl_configs.py`` for the target cluster. Reactive sampling and ML
   model loading should run on ``alf_sampler_executor``; ORCA labeling should
@@ -22,15 +19,15 @@ the reaction family you want to explore.
 * Edit ``orca_config.json`` so ``QM_run_command`` points to the local ORCA
   executable and the requested output includes the properties in
   ``properties_list``.
-* Edit ``builder_config.json`` if you replace the included ``r.xyz``,
-  ``ts.xyz``, and ``p.xyz`` structures with a larger reaction library.
-* Edit ``react_sampler_config.json`` to choose the reactive search method,
-  number of NEB images, optimization limits, and uncertainty thresholds.
+* If you replace the reaction library, update the file names and set
+  ``N_reactions`` in ``builder_config.json`` to the number of frames in each file.
+* Set the image count, optimization limits and uncertainty thresholds in
+  ``react_sampler_config.json`` or, for batched paths, ``react_sampler_config_batched.json``.
 
 Workflow Pattern
 ----------------
 
-This example uses:
+The default ``master_config.json`` connects these tasks.
 
 .. list-table::
    :header-rows: 1
@@ -47,14 +44,14 @@ This example uses:
    * - ML
      - ``alframework.ml_interfaces.hippynn.train_HIPPYNN_ensemble_task``
 
-The builder reads ``builder_config.json`` and loads reaction metadata from the
-fragment library. The provided example contains one reactant file, one
-transition-state file, and one product file.
+The builder draws a reaction at random, slightly displaces the atoms in all
+three structures and passes them to the sampler in the molecule's metadata.
 
-The sampler reads ``react_sampler_config.json``. The provided configuration
-uses ``NEB_DIMER``, builds 20 NEB images, allows 20 outer iterations, and uses
-energy and force uncertainty thresholds to decide which structures should be
-sent to QM.
+With ``NEB_DIMER``, the sampler starts with 20 intermediate images between
+the reactant and product. It runs up to 20 rounds with at most 50 optimizer
+steps per round. After each round it scans the 22 images from reactant to
+product and returns the first to exceed an uncertainty threshold. If NEB
+selects nothing, the sampler starts a dimer search from the transition state.
 
 The QM and ML stages follow the same ORCA + HIPPYNN pattern as the simple water
 example. See :doc:`../user_guide/qm_interfaces` and
@@ -96,6 +93,30 @@ Expected Outputs
    * - ``status_plots/``
      - Optional progress plots.
 
+.. _reactive-tracking-example:
+
+Track New Species
+-----------------
+
+To look for possible intermediates, add this block to ``master_config.json``.
+The builder draws one reaction at a time. Listing both endpoint files under ``known``
+lets ALF check all four reactions for known species before sampling begins.
+
+.. code-block:: json
+
+   {
+     "species_tracking": {
+       "directory": "species",
+       "known": ["fragment_library/r.xyz", "fragment_library/p.xyz"]
+     }
+   }
+
+Only molecules with clear connectivity count as known. For example, in the fourth
+structure in ``r.xyz``, a 2.04 Å carbon–carbon distance falls between the default
+bond thresholds, so ALF leaves that group unnamed. Check the structures in
+``species/common_species.xyz`` against the endpoints before interpreting them as
+intermediates. See :ref:`monitoring-new-species` for the counts and other output files.
+
 Configuration Files
 -------------------
 
@@ -114,6 +135,11 @@ Configuration Files
    * - ``react_sampler_config.json``
      - Defines the reactive sampling method, NEB image count, iteration limits,
        and uncertainty thresholds.
+   * - ``master_config_batched.json``
+     - The same run with batched NEB paths. See `Batched Paths`_.
+   * - ``react_sampler_config_batched.json``
+     - Defines the batch size, NEB image count, iteration limits and uncertainty thresholds of the batched
+       sampler.
    * - ``orca_config.json``
      - Defines the ORCA command and input blocks.
    * - ``hippynn_config.json``
@@ -133,6 +159,26 @@ Use this example when the active-learning target is a reaction coordinate or a
 set of related reaction pathways rather than broad molecular dynamics sampling.
 For broader sampling around a stable phase, start with
 :doc:`simple_water` or :doc:`molten_salt` instead.
+
+Batched Paths
+-------------
+
+``master_config_batched.json`` uses the :ref:`batched reactive sampler <samplers-batched-reactive>`
+to optimize up to eight paths on one GPU. The builder can draw the same reaction more
+than once. With ``neb_through_ts`` enabled, the transition state starts at image 10 of
+the 20 intermediate images and moves during optimization. Each path returns the
+highest-ranked eligible image from the first round with a match. There is no dimer search.
+
+Install the ``neb`` extra on the sampler workers. If the coordinator also has TorchSim,
+check its revision too (see :ref:`batched reaction paths <neb-install>`). The two master
+configurations share the same status, label and model paths. To compare independent
+runs, use separate copies of ``examples/reactive_sampling`` and start each in a clean
+directory. Run these commands from the copy for batched paths.
+
+.. code-block:: bash
+
+   python -m alframework --master master_config_batched.json --check_config
+   python -m alframework --master master_config_batched.json
 
 ASE Labeling Configuration
 --------------------------
@@ -192,9 +238,10 @@ maps onto ALF settings:
    * - Exploratory DFT ensemble: four HIP-NN-TS models
      - Stage 1 with ``hippynn_config.json``: ``"hipnn_order": "vector"`` and ``"n_models": 4``.
    * - Exploratory coupled cluster ensemble, retrained on the coupled cluster data as it grows
-     - Stage 2: ``fine_tune_ensemble_task`` with ``HippynnFineTuner``. Each round, copy *i* starts again from
-       DFT member *i* and trains on every coupled cluster label so far, with ``"E0s": "average"`` refitting the
-       atomic energies; the copies' disagreement guides the sampler. See
+     - Stage 2 uses ``fine_tune_ensemble_task`` with ``HippynnFineTuner``. Each round, copy *i* starts
+       from DFT member *i* and trains on its split of the accumulated coupled cluster labels.
+       The setting ``"E0s": "average"`` refits the atomic energies. The copies' disagreement guides
+       the sampler. See
        :doc:`../user_guide/fine_tuning_hippynn`.
    * - Final model: eight HIP-HOP-NN models, fit to DFT, then fine-tuned on the 3,119 coupled cluster
        structures

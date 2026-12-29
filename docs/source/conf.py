@@ -5,6 +5,7 @@
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
 import os
+from importlib import metadata
 from uuid import uuid4
 
 import parsl
@@ -18,7 +19,7 @@ copyright = '2023, ALF Team'
 author = 'ALF Team'
 
 # The full version, including alpha/beta/rc tags
-release = '0.1.0'
+release = metadata.version('alf')
 
 
 # -- General configuration ---------------------------------------------------

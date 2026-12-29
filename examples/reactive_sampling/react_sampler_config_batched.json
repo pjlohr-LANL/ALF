@@ -1,0 +1,11 @@
+{
+    "batched_calculator":"alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+    "driver":{"strategy":"batched","engine":"torchsim"},
+    "batching":{"batch_size":8,"partial_policy":"timeout","max_wait_seconds":5.0},
+    "neb_through_ts":true,
+    "N_neb":20,
+    "max_iter":20,
+    "neb_steps":50,
+    "Escut":20,
+    "Fscut":0.3
+}

@@ -104,3 +104,10 @@ def orca_command(tmp_path, *, normal=True, energy="-2.5", dipole=True, gradient=
                       "assert Path(sys.argv[1]).exists()\n"
                       + (f'Path("orca.engrad").write_text({gradient_text!r})\n' if gradient else "")
                       + f"print({text!r})\nsys.exit({exit_code})\n")
+
+
+def translation_invariant(matrix):
+    """The part of a symmetric ``[3N, 3N]`` matrix that gives a rigid translation no force, as in a real molecule."""
+    n = len(matrix) // 3
+    keep = np.eye(3 * n) - np.kron(np.full((n, n), 1 / n), np.eye(3))
+    return keep @ matrix @ keep

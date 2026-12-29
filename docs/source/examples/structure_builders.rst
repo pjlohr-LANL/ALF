@@ -39,17 +39,45 @@ The task paths start with ``alframework.builders``. The modules are ``nanotube_b
 Preview Structures
 ------------------
 
-From the example directory, with ALF installed:
+Install ALF with the ``topology`` extra for the polymers and decorated nanotube.
+For the :ref:`metal complexes <builders-metal-complex>`, follow the
+:ref:`Architector installation instructions <architector-install>`. If Architector runs in
+a separate environment, set ``architector_python`` in ``metal_complex_builder.json`` to
+that environment's Python executable.
+
+Run the following command from ``examples/structure_builders``.
 
 .. code-block:: bash
 
    python preview.py
 
 The script writes three structures per configuration to a neighboring ``.extxyz`` file.
-The polymer builder and the decorated nanotube need RDKit (the ``topology`` extra).
-For metal complexes, set ``architector_python`` in ``metal_complex_builder.json`` if Architector
-uses a separate environment. See :ref:`Architector installation <architector-install>`. The script skips configurations
-with missing optional imports and includes ``charge`` and ``mult`` in each frame that has them.
+It skips configurations whose optional packages cannot be imported.
+
+Open ``metal_complex_builder.extxyz`` to compare the two octahedral complexes in the
+:ref:`builder gallery <builders-metal-complex>`. Each bipyridine ligand binds iron through
+two nitrogen atoms (``"coordList": [0, 11]``). Each ammonia ligand binds cobalt through
+one (``"coordList": [0]``). Both metals have six nitrogen neighbors. The example sets
+``metal_ox`` to 2 for iron and 3 for cobalt, with ``metal_spin`` set to 0 for both.
+Each entry requests one conformer to keep the preview short.
+
+Check ``charge`` and ``mult`` in the output or the comment line of each frame.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Complex
+     - Atoms
+     - ``charge``
+     - ``mult``
+   * - Iron(II) with three bipyridine ligands
+     - 61
+     - 2
+     - 1
+   * - Cobalt(III) with six ammonia ligands
+     - 25
+     - 3
+     - 1
 
 Use In An ALF Run
 -----------------
@@ -67,8 +95,7 @@ sampler and labeler for the structures:
 * **Polymer clusters** are finite, like finite nanotubes. Keep them together during sampling with a well potential
   (``well_params``), and leave ``end_dens`` null.
 * **Metal complexes** are nonperiodic. Leave ``end_dens`` null and use a labeler
-  that reads the charge and multiplicity, such as :ref:`ORCA <qm-ase-orca-qchem>`.
-  Check the preview for charges +2 and +3 and multiplicity 1.
-  Each entry requests a single result to limit preview cost. See :ref:`builders-metal-complex`.
+  that reads each structure's charge and multiplicity, such as :ref:`ORCA <qm-ase-orca-qchem>`
+  or :ref:`ADF <qm-ams>`.
 
 For full polymer campaigns, see :doc:`polymer_clusters` and :doc:`periodic_polymer_lammps`.

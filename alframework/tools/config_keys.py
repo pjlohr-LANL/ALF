@@ -129,11 +129,12 @@ def unread_keys(configs, names):
     return found
 
 
-def unread_key_warnings(configs, tasks, master=None):
+def unread_key_warnings(configs, tasks, master=None, *, readers=()):
     """The warning lines of :func:`describe` for ``configs`` (role to configuration), whose stages run ``tasks``
     (role to task), including the settings a wrapping task passes on (``wrapped_settings`` in
-    :func:`alframework.tools.tasks.alf_task`)."""
-    configs, reading = dict(configs), list(tasks.values())
+    :func:`alframework.tools.tasks.alf_task`). ``readers`` are further tasks that read these configurations, such as
+    the force labeler behind a finite-difference wrapper."""
+    configs, reading = dict(configs), [*tasks.values(), *readers]
     for role, task in tasks.items():
         wrapped_settings = getattr(getattr(task, 'func', task), 'wrapped_settings', None)
         if wrapped_settings is not None:

@@ -1,5 +1,5 @@
-"""Contract checks for ALF plug-ins: run them in your own tests to learn that a builder, labeler, evaluator or
-dynamics engine of yours fits ALF before a run finds out.
+"""Contract checks for ALF plug-ins: run them in your own tests to learn that a builder, labeler, evaluator,
+training selector or dynamics engine of yours fits ALF before a run finds out.
 
 Each check calls your code in the test's own process, the way the coordinator or a worker would, and raises
 :class:`ContractError` naming what doesn't fit. It returns what your code produced, for further checks of your own::
@@ -41,6 +41,20 @@ def _call(task, *sources):
     if isinstance(output, RemoteExceptionWrapper):
         output.reraise()
     return output
+
+
+def check_training_selector(selection, frames, *, split_seed=0, structures=None):
+    """Check a selection block against eligible TrainingFrame objects without writing a manifest.
+
+    For ``fps`` and ``environments``, supply a matching iterable of ASE Atoms as ``structures`` in training order.
+    """
+    from alframework.ml_interfaces.training_selection import training_positions, validate_training_selection
+
+    try:
+        options = validate_training_selection({'training_selection': selection})
+        return training_positions(options, tuple(frames), split_seed, structures=structures)[0]
+    except ValueError as exc:
+        raise ContractError(str(exc)) from exc
 
 
 def check_builder_task(task, *, builder_config, count=2, **inputs):

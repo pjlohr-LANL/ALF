@@ -37,6 +37,13 @@ have, and the checks that tell you, in your own tests, that a piece fits.
      - ``ML_task`` (master)
      - Takes ``ML_config``, ``h5_dir``, ``model_path`` and ``current_training_id``; returns
        ``(completed, current_training_id)``. See :ref:`extending-models`.
+   * - Training selector
+     - ``training_selection.method`` (ML)
+     - Chooses which frames in a member's training split to fit. See :ref:`extending-training-selectors`.
+   * - Features and distances for training selection
+     - ``training_selection.features.method`` and ``training_selection.metric`` (ML)
+     - Represent a structure and compare it with others. See :ref:`extending-training-fps`. To represent each
+       atom, see :ref:`extending-training-environments`.
    * - Model for sampling
      - ``ase_calculator`` or ``batched_calculator`` (sampler)
      - A loader for the trained model; see :ref:`extending-models`.
@@ -101,9 +108,9 @@ that doesn't declare it reads them, at startup, rather than letting a task ignor
 
 The settings that need a declaration are the sampler's ``returned_metadata``, ``returned_momenta``,
 ``metadata_files`` and ``frame_spool`` (for ``data_by_reference``), and the trainer's ``shared_training_data``,
-``stream_final_evaluation``, ``h5_read_workers`` and ``h5_read_max_inflight_bytes``. ``alf_join_task`` takes
-``declares`` as well. A task that wraps a built-in one with ``functools.wraps``
-inherits its declarations.
+``stream_final_evaluation``, ``training_selection``, ``h5_read_workers`` and ``h5_read_max_inflight_bytes``.
+``alf_join_task`` takes ``declares`` as well. A task that wraps a built-in one with ``functools.wraps`` inherits
+its declarations.
 
 **Where your code runs.** The coordinator imports every task's module, and an engine's, to read its signature and
 declarations, so import GPU libraries such as PyTorch inside functions. A task's body runs on the workers of its
@@ -130,6 +137,26 @@ Labelers
 --------
 
 An engine that ASE supports needs no code; see :ref:`qm-ase-calculators`. Otherwise write a labeler task.
+
+**Hessian capabilities.** A force labeler can use ALF's :ref:`finite differences <qm-hessian-labels>`
+without implementing derivatives. To expose native calculations, pass a function as
+``@alf_task("QM", hessian_methods=available_derivatives)``. It takes ``(QM_config, properties_list)``
+and returns a set containing ``"native"`` for full matrices, ``"native_hvp"`` for direct products,
+both or neither. Inspect the configuration without starting the solver. Raise an error for invalid
+settings. Return an empty set only for a valid configuration without native derivatives.
+
+With an explicit ``hessian`` block, preflight passes the selected native method to the task in
+``QM_config["hessian"]["method"]`` or wraps the force task for displacements. The
+:ref:`finite-difference wrapper <qm-hessian-finite-differences>` takes one structure at a time.
+It calls a force task that accepts ``molecule_objects`` once with the center and all displacements,
+or a task that accepts ``molecule_object`` once per geometry. It removes the derivative settings
+and properties and can forward ``QM_scratch_dir``, ``sampler_config``, ``gpus_per_node``
+and ``master_directory``.
+
+Use ``alframework.qm_interfaces.hessian_labels`` for reproducible probes,
+projection and storage. For direct calls outside the coordinator, use its ``resolve_task`` with the
+task path, a copy of the QM configuration and the properties. Load the returned path and pass that
+updated configuration to ``check_labeler_task``.
 
 **Custom parser route.** Use this path when ASE does not support the engine or when ALF needs
 backend-specific parsing and convergence checks. Define a Parsl task with
@@ -327,9 +354,191 @@ with the ``fine_tune`` settings, and it provides:
 * optionally ``SETTINGS``, a class attribute with the names of the ``fine_tune`` settings the adapter reads beyond
   those every family takes. ALF then checks the block's names at startup.
 
+If the adapter applies :ref:`training_selection <training-selection>`, decorate the
+class with ``@declares("training_selection")`` from ``alframework.tools.capabilities``
+and read ``settings.get("training_selection")``. For ASE frames, use
+``shard_atoms(..., include_frame_ids=True)`` and pass ``selection`` and ``member_dir``
+to :func:`~alframework.ml_interfaces.fine_tuning.split_frames`.
+
 Sampling also needs a loader for the copies; see :doc:`ml_interfaces`. :doc:`fine_tuning` describes
 what a round does around the adapter. Follow the family's own
 fine-tuning advice for its defaults, and say where they come from.
+
+.. _extending-training-selectors:
+
+Training Selectors
+------------------
+
+To choose a subset of each member's training split, set
+:ref:`training_selection.method <training-selection>` to a function that the coordinator
+and ML workers can import. For example, cap the number of frames **per composition**
+by defining this function in ``my_package/selection.py``.
+
+.. code-block:: python
+
+   from alframework.tools.config import integer
+
+   def per_composition(frames, *, rng, settings):
+       limit = integer(settings.get("limit"), "training_selection.settings.limit", minimum=1)
+       groups = {}
+       for i, frame in enumerate(frames):
+           groups.setdefault(tuple(sorted(frame.numbers)), []).append(i)
+       selected = []
+       for group in groups.values():
+           selected.extend(rng.choice(group, size=min(limit, len(group)), replace=False))
+       return selected
+
+In the ML configuration, put the function's options in ``settings`` (default
+``{}``). Here each composition contributes up to 100 frames.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "my_package.selection.per_composition",
+       "settings": {"limit": 100}
+     }
+   }
+
+``frames`` is a tuple of immutable ``TrainingFrame`` records. Each gives the absolute
+HDF5 file name (``shard``), the group path (``group``), the row within that group
+(``row``) and the atomic numbers without padding (``numbers``). Use the supplied NumPy
+generator ``rng`` for random draws. Return distinct zero-based positions in
+``frames``. A position indexes the whole tuple, whereas ``row`` starts over in
+each HDF5 group. ALF uses the selected frames in input order.
+
+The subset must be nonempty and cover every element in the training split.
+For a custom selector, ``max_structures`` and ``max_atoms`` are optional and
+mutually exclusive. If you set one, ALF checks the returned subset against
+it and rejects a result over budget. Only options inside ``settings`` reach
+the function as configuration arguments.
+
+Check the function on small inputs without reading a shard or training a model.
+
+.. code-block:: python
+
+   from alframework.testing import check_training_selector
+   from alframework.ml_interfaces.training_selection import TrainingFrame
+
+   frames = [TrainingFrame("data.h5", "/group", i, numbers)
+             for i, numbers in enumerate([(1, 8), (8, 1), (1, 1, 8)])]
+   selection = {"method": "my_package.selection.per_composition", "settings": {"limit": 1}}
+   positions = check_training_selector(selection, frames)
+   assert len(positions) == 2 and positions[0] in (0, 1) and positions[1] == 2
+
+.. _extending-training-fps:
+
+Features And Distances For Farthest-Point Sampling
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To customize :ref:`training-fps`, set ``features.method``, ``metric`` or both
+to functions the coordinator and ML workers can import by dotted path.
+For example, define these functions in ``my_package/selection.py`` to compare
+mean neighbor counts by element using Manhattan distance.
+
+.. code-block:: python
+
+   import numpy as np
+   from ase.neighborlist import neighbor_list
+
+   def neighbor_counts(atoms, *, species, settings):
+       centers = neighbor_list("i", atoms, settings["cutoff"])
+       return np.bincount(centers, minlength=len(atoms))[:, None]
+
+   def manhattan(features, reference):
+       return np.abs(features - reference).sum(axis=1)
+
+The featurizer receives one ASE ``Atoms`` object with geometry only, ``species``
+(a sorted tuple of distinct atomic numbers in the training split) and
+``settings`` (the ``features.settings`` object, default ``{}``). Return finite
+real values with the same positive width for every frame.
+
+* With ``"pooling": "none"`` (default for a custom function), return a
+  one-dimensional vector for the whole structure.
+* With ``"pooling": "element_mean"``, return a matrix with one row per atom in
+  input order. ALF averages the rows for each element and concatenates the
+  results in ``species`` order, filling absent elements with zeros.
+
+The distance function receives a batch of feature vectors as rows of a matrix
+and one reference vector of the same width. The reference can be the centroid.
+Treat both inputs as read-only. Compute each distance independently of other
+rows in the batch and return a one-dimensional array of finite, nonnegative
+distances, one per row.
+
+Pass the ``training_selection`` block to ``check_training_selector`` with
+``structures`` in the same order as ``frames``. Here a cutoff of 2 Å gives
+mean neighbor counts of 2, 4/3 and 0. FPS starts at the middle frame and adds
+the last, which is farther from it than the first.
+
+.. code-block:: python
+
+   from ase import Atoms
+   from alframework.testing import check_training_selector
+   from alframework.ml_interfaces.training_selection import TrainingFrame
+
+   selection = {
+       "method": "fps",
+       "max_structures": 2,
+       "features": {
+           "method": "my_package.selection.neighbor_counts",
+           "pooling": "element_mean",
+           "settings": {"cutoff": 2.0},
+       },
+       "metric": "my_package.selection.manhattan",
+   }
+   numbers = (1, 1, 1)
+   structures = [Atoms(numbers=numbers, positions=[(0, 0, 0), (d, 0, 0), (2 * d, 0, 0)])
+                 for d in (0.75, 1.5, 3.0)]
+   frames = [TrainingFrame("data.h5", "/group", i, numbers) for i in range(3)]
+   positions = check_training_selector(selection, frames, structures=structures)
+   assert positions.tolist() == [1, 2]
+
+.. _extending-training-environments:
+
+Descriptors For Local Environments
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To customize :ref:`training-environments`, set ``features.method`` to a function
+with the same arguments as the :ref:`FPS featurizer <extending-training-fps>`.
+Return a matrix of finite real values with one row per atom in input order and
+the same width for every frame. Omit ``pooling`` and ``metric``. ALF compares
+rows of the same element by Euclidean distance.
+
+For example, SOAP vectors from `DScribe <https://singroup.github.io/dscribe/>`_ also
+describe angles between neighbors. They have many more entries than radial vectors and take
+longer to compute. Install DScribe in the environment of the ML workers and of the coordinator.
+Scaling each vector to unit length keeps every distance between 0 and √2.
+
+.. code-block:: python
+
+   from functools import lru_cache
+
+   import numpy as np
+   from dscribe.descriptors import SOAP
+
+   @lru_cache
+   def _soap(species, periodic, cutoff, n_max, l_max):
+       return SOAP(species=species, periodic=periodic, r_cut=cutoff, n_max=n_max, l_max=l_max)
+
+   def soap(atoms, *, species, settings):
+       vectors = _soap(species, bool(atoms.pbc.any()), **settings).create(atoms)
+       return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+
+Choose a tolerance for the new vectors. A value for radial vectors does not carry over.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "environments",
+       "max_structures": 10000,
+       "features": {
+         "method": "my_package.selection.soap",
+         "settings": {"cutoff": 5.0, "n_max": 8, "l_max": 6}
+       },
+       "tolerance": 0.05
+     }
+   }
 
 Checking A Piece In Your Own Tests
 ----------------------------------
@@ -348,6 +557,7 @@ Checking A Piece In Your Own Tests
        check_evaluator(load_my_model("models/model-0000", device="cpu"), [atoms for atoms in my_structures])
        check_engine("my_package.engines.MyEngine", my_structures, my_model)
 
-The checks cover what ALF relies on: IDs and periodicity, labels it can store and failures that say why, the
-evaluator's layout and finite values, and the engine's methods and step counts. They don't check the science.
+The checks cover IDs and periodicity, labels ALF can store and failures that say why, the evaluator's layout
+and finite values, the engine's methods and step counts, and the selector's frame positions and element coverage.
+They don't check the science.
 ALF's own tests run them on its built-in pieces.

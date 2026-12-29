@@ -1,15 +1,13 @@
 Builders
 ========
 
-Builders construct the initial structures that enter an ALF active-learning
-loop. A builder task typically returns a ``MoleculesObject`` containing an
-``ase.Atoms`` object, a molecule id, and any metadata the sampler needs later.
+Builders supply starting structures for the bootstrap and for sampling. A task returns
+one ``MoleculesObject`` or a list of them. Each object contains an ``ase.Atoms`` structure,
+a molecule ID and any metadata the sampler needs.
 
-A builder task returns one ``MoleculesObject`` or a list of them. The bootstrap, active
-learning and ``--test_builder`` check this the same way: anything else, such as an older
-``[id, atoms, results]`` record or a tuple, stops the coordinator with an error naming the
-builder. A builder may return an empty list during a run, but ``--test_builder`` needs a
-structure to test.
+Returning a tuple or a legacy ``[id, atoms, results]`` record stops the coordinator
+with an error naming the builder. A builder may return an empty list during a run,
+but ``--test_builder`` needs a structure to test.
 
 In a master configuration, the selected builder is specified with the
 ``builder_task`` import string:
@@ -25,10 +23,9 @@ Builder tasks run on the ``alf_sampler_executor`` Parsl executor because
 they feed candidate structures into the sampler queue. To write one of your own, see
 :doc:`extending`; ``alframework.testing.check_builder_task`` checks it in your tests.
 
-The surface, quantum dot, nanotube and molten salt builders check their
-configuration when a run starts and under ``--check_config``. A setting they
-can't use, or a structure file they can't read, stops the run before any
-structure is built, with an error that names the setting.
+The surface, quantum dot, nanotube, molten salt, reactive, external geometry and
+metal complex builders validate their settings at startup and with ``--check_config``.
+Use ``--test_builder`` to check the resulting structures.
 
 Supported Builder Tasks
 -----------------------
@@ -134,7 +131,7 @@ Use ``simple_cfg_loader_task`` when useful initial structures already exist as
 Use ``load_reactive_task`` for reaction-path workflows. It loads one reactant,
 transition-state, and product triplet, chooses one structure as the current
 configuration, and stores the rest of the reaction context in metadata for the
-reactive sampler.
+reactive samplers.
 
 Use ``rdkit_condensed_phase_builder_task`` only when RDKit is installed and
 SMILES strings are the desired source of molecular fragments. It is optional
@@ -152,10 +149,9 @@ after ten attempts the build fails with the reason. Give such a molecule as a
 geometry file with a file-based builder instead. :doc:`../examples/carbonate_electrolyte`
 builds salt-in-solvent boxes this way.
 
-Use ``external_geometry_builder_task`` when you already have the starting
-structures and want each one labeled again from scratch. It copies the
-geometry, and from an ALF shard the charge and multiplicity each label was made
-in, so it never inherits results or calculator settings from the source file.
+Use ``external_geometry_builder_task`` to relabel existing structures. It copies the
+geometry and, by default, any charge and multiplicity stored in the ALF shard or
+extended XYZ frame. It discards the source results and calculator settings.
 
 Use ``surface_builder_task`` to generate new surface geometries during a run.
 It uses ASE and SciPy for geometry generation and returns one candidate per task.
@@ -1649,21 +1645,37 @@ Metal Complex Builder
 
 Use ``alframework.builders.metal_complex_builder.metal_complex_builder_task`` to build one
 nonperiodic coordination complex per molecule ID. `Architector <https://github.com/lanl/Architector>`__
-assembles the ligands around the metal and evaluates possible geometries. Install it on the builder
-workers and wherever you run local previews. See :ref:`Architector installation <architector-install>`.
+places ligands around the metal and evaluates candidate geometries. Install it on the builder
+workers and wherever you run local previews (see :ref:`Architector installation <architector-install>`).
 
-For a linear complex with two monodentate ligands, replace the placeholders below with
-a metal symbol and two Architector ligand names.
+The two :doc:`example complexes <../examples/structure_builders>` each have six donor atoms
+(blue) around the central metal. The number of ligands depends on how many sites each one occupies.
+
+.. list-table::
+   :class: builder-gallery
+   :widths: 50 50
+
+   * - .. image:: ../_static/builders/metal_complex_bidentate.png
+          :alt: Each of three ligands has two rings and binds the orange metal through two blue donor atoms.
+     - .. image:: ../_static/builders/metal_complex_monodentate.png
+          :alt: Six separate ligands each bind to the pink metal center through a single blue donor atom.
+   * - Three bidentate ligands each occupy two sites.
+     - Six monodentate ligands each occupy one site.
+
+The second example uses a metal in oxidation state +3 with no unpaired electrons.
+To build a complex with that geometry and state, replace ``<metal symbol>`` with a suitable
+metal and each ``<ligand>`` with the Architector name of a neutral monodentate ligand.
+Adjust ``metal_ox`` and ``metal_spin`` for other states.
 
 .. code-block:: json
 
    {
      "complexes": [
        {
-         "name": "linear",
-         "core": {"metal": "<metal symbol>", "coreType": "linear"},
-         "ligands": ["<first ligand>", "<second ligand>"],
-         "parameters": {"crest_sampling": false}
+         "name": "octahedral",
+         "core": {"metal": "<metal symbol>", "coreType": "octahedral"},
+         "ligands": ["<ligand>", "<ligand>", "<ligand>", "<ligand>", "<ligand>", "<ligand>"],
+         "parameters": {"metal_ox": 3, "metal_spin": 0, "return_only_1": true}
        }
      ],
      "conformer": "lowest",
@@ -1671,36 +1683,47 @@ a metal symbol and two Architector ligand names.
      "seed": 0
    }
 
-**Choose the inputs.** Each entry in ``complexes`` supplies an Architector ``core`` with
-``metal`` or ``smiles``, an optional list of ``ligands`` and optional ``parameters``. A ligand can be
-a library name or a dictionary with ``smiles`` and ``coordList``. The latter gives zero-based
-donor atom indices or pairs of donor and core site indices. Architector can fill unused sites,
-so specify the full coordination sphere when composition matters. Give entries an optional
-``name`` and a positive ``weight`` (default 1). ALF draws one entry in proportion to its weight.
+Choosing A Complex And Conformer
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Choose a conformer.** The default ``"lowest"`` takes the lowest finite energy among
-successful conformers. ``"random"`` draws uniformly from the same set. An initial geometry left
-by a failed optimization is ineligible. If none qualify, the build fails. Architector evaluates
-the candidates before ALF selects one. Setting ``parameters.return_only_1`` to ``true`` reduces
-that work and limits selection to the first result. Omit ``parameters.crest_sampling`` or
-set it to the JSON boolean ``false``. CREST can update the energies without updating the
-ASE coordinates. ALF rejects any other value at startup.
+ALF makes two choices for each molecule ID.
 
-**Check the state.** The molecule carries Architector's total ``charge`` and ``mult``, one plus
-the number of unpaired electrons for the full complex. These can differ from the state xTB
-used during construction. Set ``parameters.full_charge`` and ``parameters.full_spin`` to require
-a specific total charge and number of unpaired electrons. The builder rejects a different
-returned state. ``metal_spin`` refers to the metal alone. Use a labeler that reads the state,
-such as :ref:`ORCA or Q-Chem <qm-ase-orca-qchem>`. A model that sees only elements and
-positions cannot distinguish electronic states of the same geometry.
+1. **Draw an entry from** ``complexes``. Give each entry a ``core`` with ``metal`` or ``smiles``.
+   You can also supply ``ligands``, native Architector ``parameters``, a ``name`` and a positive
+   ``weight`` (default 1). An entry with twice the weight is twice as likely to be drawn.
+2. **Select a conformer** from the geometries Architector returns for that entry.
+   ALF excludes initial geometries from failed optimizations and candidates with nonfinite
+   energies. The default ``conformer`` setting, ``"lowest"``, picks the remaining candidate
+   with the lowest energy. ``"random"`` draws uniformly from the same candidates.
+   If none qualify, the build fails.
 
-**Preview and repeat.** ``vacuum_A`` is the total gap in Å between images along each cell
-axis (default 10). A value of 0 leaves the molecule without a cell. The integer ``seed``
-(default 0) and molecule ID control ALF's draws and supply Architector's seed unless
-``parameters.seed`` is given. Open Babel can still produce different coordinates. Save the
-structures to reuse the same coordinates. The ``metal_complex_builder`` metadata records the
-entry index, name, requested ligands, oxidation state, seed, selected conformer and candidate count.
-See :doc:`../examples/structure_builders` for a preview with multiple inputs.
+Specify each ligand by its library name or by a dictionary with ``smiles`` and ``coordList``.
+Use zero-based donor atom indices in ``coordList``, or pairs of donor atom and core site
+indices. Architector can fill unused sites, so specify all ligands when composition matters.
+
+For a faster preview, set ``parameters.return_only_1`` to ``true``. This limits Architector
+to one result, leaving no choice of conformer. Omit ``parameters.crest_sampling`` or set it
+to ``false``. ALF rejects other values because CREST can update energies without updating
+the ASE coordinates.
+
+Checking The Result
+~~~~~~~~~~~~~~~~~~~
+
+* **Electronic state.** ALF records the total ``charge`` and spin multiplicity ``mult`` of the
+  complex. The multiplicity is one plus the number of unpaired electrons Architector reports.
+  This state can differ from the one xTB used during construction. Set ``parameters.full_charge``
+  and ``parameters.full_spin`` to require a particular charge and number of unpaired electrons.
+  A mismatch fails the build. ``parameters.metal_spin`` applies only to the metal.
+* **Labeling.** Use a labeler that reads the state, such as :ref:`ORCA or Q-Chem <qm-ase-orca-qchem>`
+  or :ref:`ADF <qm-ams>`. A model that sees only elements and positions cannot distinguish
+  different electronic states of the same geometry.
+* **Cell.** ``vacuum_A`` sets the total gap along each axis in Å (default 10). ALF places
+  half the gap on each side. Set it to 0 to leave the molecule without a cell.
+* **Reproducibility.** The integer ``seed`` (default 0) and molecule ID control ALF's draws.
+  They also determine Architector's seed unless you set ``parameters.seed``. Open Babel can
+  still produce different coordinates. Save the structures for exact reuse. The
+  ``metal_complex_builder`` metadata records the entry index, name, requested ligands,
+  oxidation state, seed, selected conformer and number of eligible conformers.
 
 Related Examples
 ----------------

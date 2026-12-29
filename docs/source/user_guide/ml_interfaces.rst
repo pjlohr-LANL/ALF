@@ -182,6 +182,245 @@ Training inventory
    so a shard that appears during the round is left for the next one. Fine-tuning
    does the same.
 
+.. _training-selection:
+
+Selecting Training Data
+-----------------------
+
+To limit the work per epoch as labels accumulate, add ``training_selection`` to the
+ML configuration. This example keeps up to 10,000 structures per ensemble member,
+roughly in proportion to how often each composition occurs in its training split.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "stratified",
+       "group_by": "composition",
+       "max_structures": 10000,
+       "seed": 42
+     }
+   }
+
+Ground- and excited-state HIPPYNN training and :doc:`fine_tuning` with HIPPYNN, MACE
+or UMA support selection on one or several nodes. For fine-tuning, put the block
+alongside ``fine_tune``. Omit ``training_selection`` to use the full training split.
+NeuroChem does not support selection.
+
+Each member reads the full set of shards, applies its filters and sets aside
+validation and test frames before selection. The selector sees only the training
+split. Holdouts can still differ between members and rounds. ALF keeps every
+stored label, so the next round can use a frame skipped this time. Skipped
+labels still count toward ``maximum_stored_labels``. Selection leaves the
+:ref:`retraining trigger <batching-retraining>` and any MACE ``fine_tune.replay_file``
+unchanged.
+
+Choosing A Method And Limit
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* ``"method": "random"`` draws frames without replacement.
+* ``"method": "stratified"`` balances draws across groups of frames.
+* ``"method": "fps"`` uses :ref:`training-fps` to cover a range of geometries.
+* ``"method": "environments"`` prioritizes frames that add distinct
+  :ref:`local environments <training-environments>`.
+* For a rule of your own, set ``method`` to a Python function's import path.
+  See :ref:`extending-training-selectors`.
+
+Set one positive integer limit for a built-in method. ``max_structures`` caps the
+number of frames per member. ``max_atoms`` caps the total number of atoms across
+those frames. ALF skips whole frames that do not fit, so some of the atom budget
+can go unused. Every built-in method keeps the full training split if it fits.
+
+For ``stratified``, ALF shuffles the frames within each group. Two settings
+control how it draws from the groups.
+
+* ``group_by`` takes ``"composition"`` (default, the count of each element),
+  ``"elements"`` (the set of elements present, regardless of their counts) or
+  ``"shard"`` (the source HDF5 file).
+* ``share`` sets the target number of frames per group, even with ``max_atoms``.
+  ``"proportional"`` (default) draws in proportion to group size, so a small
+  group may go unrepresented. ``"equal"`` draws from each group in turn until
+  the group runs out of frames. The remaining groups divide the rest.
+
+When mixture ratios vary, grouping by composition can put every frame in its
+own group. Use ``"group_by": "elements"`` to keep different ratios of the same
+elements together. For groups of 1,000, 6,000 and 8,000 frames, the following
+settings select 1,000, 4,500 and 4,500 frames respectively.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "stratified",
+       "group_by": "elements",
+       "share": "equal",
+       "max_structures": 10000
+     }
+   }
+
+Every subset must include every element in the training split. If a built-in
+method misses an element, ALF reserves frames for the elements, rarest first.
+FPS restarts from those frames. Other built-in methods fill the remaining
+space in the original draw order. This can change the group shares or miss a
+feasible combination. If ALF cannot fit all elements, increase the limit or
+supply a custom selector. For a small HIPPYNN subset, also check
+``controller_options.fraction_train_eval`` below.
+
+ALF combines ``training_selection.seed`` (a nonnegative integer, default 0) with
+the member's split seed. With selection enabled, ground-state HIPPYNN training
+from scratch uses a repeatable split seed for each member. For methods that draw
+randomly, change the selection seed to redraw from the same split for the same data.
+
+Each member's ``training_selection.json`` records the settings, split seed,
+eligible and selected frame counts, selected atom count, source file fingerprints
+and selected HDF5 groups and rows. A member retry checks the settings and inputs
+before reusing a saved selection. A new training round makes a new selection.
+
+For HIPPYNN with :ref:`Hessian labels <qm-hessian-labels>`, each selected frame keeps its full
+matrix or all of its products and probe directions. Reloading the checkpoint reconstructs those
+targets for the training and held-out frames, including an external test set. An NTK training
+manifest records only the frames that contributed to training.
+
+.. _training-fps:
+
+Farthest-Point Sampling
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Use FPS when many training frames look alike and you want to retain distinct
+geometries. ALF represents each training frame by a vector. Among frames that
+fit the remaining budget, it picks the one farthest from its **nearest** selected
+neighbor. This can favor outliers, so apply any quality filters before selection.
+
+This ML configuration uses local environments to compare frames of different
+sizes, including periodic cells. The atom budget counts all atoms in the subset.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "fps",
+       "max_atoms": 50000,
+       "features": {"method": "radial", "cutoff": 5.0, "radial_bins": 12},
+       "metric": "euclidean",
+       "start": "centroid"
+     }
+   }
+
+Choose a representation in ``features`` (required). Both built-ins use geometry
+alone and need no extra packages.
+
+* ``{"method": "radial"}`` works across compositions. For each atom, ALF sums
+  contributions from neighbors by element and distance, including periodic
+  images within ``cutoff`` (positive, default 5 Å). It uses ``radial_bins``
+  Gaussian functions (default 12, minimum 2) evenly spaced from zero through
+  the cutoff, with a smooth cosine taper. ``pooling`` is fixed at
+  ``"element_mean"``. ALF averages the vectors separately for centers of each
+  element, using zeros for missing elements. For *S* elements in the training
+  split, each vector has *S* × *S* × ``radial_bins`` entries. Averaging can
+  hide a rare local environment. To compare individual atoms instead, see
+  :ref:`training-environments`.
+* ``{"method": "pair_distances"}`` requires nonperiodic structures of the same
+  composition with at least two atoms. ALF sorts distances in Å within each
+  element pair, so reordering atoms leaves the vector unchanged. Its length
+  grows quadratically with the number of atoms.
+
+``metric`` defaults to ``"euclidean"``. Choose ``"cosine"`` to compare directions
+independently of vector length. Cosine distance requires nonzero vectors. For
+example, a radial vector is zero if no atom has a neighbor within the cutoff.
+For other representations or distances, see :ref:`extending-training-fps`.
+
+``start`` defaults to ``"centroid"``. ALF chooses the frame that fits the budget
+and lies closest to the arithmetic mean of all training vectors. With cosine
+distance and a zero mean, ALF starts with the first eligible frame.
+Set ``"start": "random"`` to draw the first frame using the selection seed and
+split seed. Ties go to the first eligible frame in training order. Training
+receives the selected frames in their original order.
+
+For each new selection, ALF computes the *N* × *D* feature matrix in memory
+for all *N* training frames with *D* features each. If all frames fit, ALF
+skips the search. Otherwise it updates the nearest distances in batches,
+without storing all pairwise frame distances. For the built-in metrics, the
+search cost scales as *N* × *K* × *D* for *K* selected frames.
+
+.. _training-environments:
+
+Covering Local Environments
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``"method": "environments"`` to capture local features such as a defect in a
+large cell or an uncommon neighbor in a mixture. ALF describes each atom by a
+vector and groups atoms of the same element whose vectors are close. Each group
+represents one local environment.
+
+ALF ranks frames one at a time. At each step, it picks the frame that adds
+the most new environments, or the most per atom with ``max_atoms``. It breaks
+ties at random. Once the list covers all environments, ALF appends the
+remaining frames in random order. It then works down the list, skipping
+frames that exceed the remaining budget. **The selected frames may cover
+only some of the environments.**
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "environments",
+       "max_structures": 10000,
+       "features": {"method": "radial", "cutoff": 5.0, "radial_bins": 12},
+       "tolerance": 0.4
+     }
+   }
+
+* ``features`` (required) takes ``{"method": "radial"}``, with the ``cutoff`` and
+  ``radial_bins`` of :ref:`training-fps` but no ``pooling``, or
+  :ref:`a function of your own <extending-training-environments>`. The radial vector
+  summarizes neighbor distances by element and contains no angles. A ``cutoff`` just
+  beyond the bonded neighbors emphasizes local bonding. A larger cutoff also
+  captures differences in conformation and packing.
+* ``tolerance`` (positive, required) is the largest Euclidean distance from an atom's
+  vector to the center of its group, in the units of the vector. Radial vectors have no
+  units.
+* By default, ALF ranks all training frames together. Set ``group_by`` to rank
+  frames separately within each group. With ``group_by`` set, ``share`` works
+  as for ``stratified``.
+
+Two vectors in the same group can be up to **twice** the tolerance apart
+because both are within the tolerance of the same center. For example, adding
+one neighbor at half the cutoff changes a radial vector by about 0.67 with
+the default 12 bins. At a tolerance of 0.4, both vectors can share a group
+if its center lies near their midpoint. A tolerance of 0.3 guarantees
+separate groups. Smaller tolerances can also separate thermal fluctuations
+and increase the number of frames needed for full coverage.
+
+Check ``environments`` in the member's ``training_selection.json``. ALF reports
+how many environments it found (``found``) and kept (``selected``). If
+``selected`` is smaller, increase the budget for more coverage or increase
+``tolerance`` to group more atoms together. ``element_sets`` gives the same
+counts for each set of elements. ``found_only_here`` counts environments unique
+to that set. ALF skips this report when all frames fit.
+
+For mixtures, this block gives each set of elements an equal share of the
+frame budget and prioritizes new environments within each set.
+
+.. code-block:: json
+
+   {
+     "training_selection": {
+       "method": "environments",
+       "group_by": "elements",
+       "share": "equal",
+       "max_structures": 10000,
+       "features": {"method": "radial"},
+       "tolerance": 0.4
+     }
+   }
+
+Each member computes descriptors in one CPU process. The cost of comparing
+vectors grows with the number of atoms times the number of environments.
+ALF processes atoms in blocks and retains one vector per environment. If it
+finds more than 50,000 environments, it stops with an error. Increase
+``tolerance`` to reduce the number of groups. If all frames fit the limit,
+ALF checks the descriptor on the first frame only.
+
 HIPPYNN Interface
 -----------------
 
@@ -245,9 +484,9 @@ Important HIPPYNN configuration fields include:
        frame is periodic, since the model would fit its labels to an isolated cluster of the same atoms. ALF's shards
        mark a periodic frame by its ``cell``; a ``pbc`` dataset, where a shard has one, decides instead.
    * - ``stress_key``
-     - Optional. The HDF5 dataset holding the stress (see :ref:`qm-stress-labels`), which turns on stress
-       training; the default, ``null``, trains on energies and forces only. It needs ``cell_key``, every
-       training frame must be a fully periodic cell with a stress, and ALF checks at startup that
+     - The HDF5 dataset holding stress in eV/Å³ (see :ref:`qm-stress-labels`). The default,
+       ``null``, disables the stress loss. To train on stress, set ``cell_key`` and supply stress
+       for every frame in a fully periodic cell. ALF checks at startup that
        ``properties_list`` stores the stress under this name. The model predicts the stress as the strain
        derivative of its energy divided by the cell volume. Forces are the negative energy gradient
        with respect to atomic positions. Every cell must be
@@ -320,6 +559,68 @@ Important HIPPYNN configuration fields include:
    * - ``record_ntk_training_split``
      - Optional. ``true`` records each member's training rows, so that an NTK basis
        can be prepared after training; see :ref:`prepared-ground-state-hippynn-force-ntk`.
+   * - ``hvp_key`` and ``hvp_probe_key``, or ``hessian_key``
+     - Optional ground-state targets. See :ref:`hippynn-hessian-training`.
+
+.. _hippynn-hessian-training:
+
+Training HIPPYNN On Hessians
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For ground-state training, set ``force_key`` and choose one form of
+:ref:`Hessian labels <qm-hessian-labels>`. Use the HIPPYNN revision installed
+by ALF's ``full`` extra. See :ref:`water-hessian-training` for a worked example.
+
+Both forms train on Hessian-vector products (HVPs). HIPPYNN predicts H·v as
+the negative directional derivative of the forces along v. With full matrices,
+ALF computes the target products during training. With projected labels, it
+reads the products and directions from the training shards.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 36 44
+
+   * - Stored form
+     - ML settings
+     - Directions used for training
+   * - Projected
+     - Set ``hvp_key`` to the dataset for ``hvp`` and ``hvp_probe_key`` to the dataset for ``hvp_probes``.
+     - Reuse every stored direction. Keep the same probe count across all shards, including any external test set.
+   * - Full
+     - Set ``hessian_key`` to the dataset for ``hessian``.
+     - Draw ``hessian_random_probes`` new directions per frame at each evaluation (default 1).
+
+ALF draws Gaussian directions with unit variance per component. With a full
+matrix, using more directions reduces the variation in validation loss from
+redrawing probes. Each direction costs another derivative calculation and
+increases training memory use. The :ref:`sampler's probe settings
+<hessian-probe-settings>` are independent of the training count.
+
+**Loss weights.** For each direction, ALF computes the mean absolute error
+(``HVPMAE``) and root mean squared error (``HVPRMSE``) over the product
+components of real atoms. It averages each metric over directions. Both
+metrics use eV/Å². A direction with zero error contributes zero gradient.
+
+- ``hvp_mae_loss_weight`` weights ``HVPMAE`` (default 0.1).
+- ``hvp_rmse_loss_weight`` weights ``HVPRMSE`` (default 0.1).
+
+Both weights must be nonnegative and at least one must be positive. A zero weight excludes a term
+from the loss while keeping its metric in the validation report. The weighted errors contribute to
+``Loss-Error``, which selects the checkpoint.
+See :ref:`hippynn-hessian-fine-tuning` for how a checkpoint carries these weights into fine-tuning.
+
+**Data checks.** Use the HDF5 dataset names from ``properties_list``. Matrices and products are in eV/Å².
+Probes are dimensionless and each direction must be nonzero. For projected labels, reserve the names
+ALF creates by appending ``_0``, ``_1`` and so on to each product and probe dataset name.
+
+ALF checks shapes and numeric types at startup. Training and fine-tuning convert real derivative labels
+and probes to float32 and check that the converted values are finite. For imported training or test shards
+without the ``alf_label_properties`` attribute, the configured dataset keys identify which axes to pad
+when frames have different atom counts. ALF pads both atom axes of a full Hessian and the single atom
+axis of each product and probe.
+
+Loading HIPPYNN Models For Sampling
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``HIPNN_ASE_load_ensemble(model_dir, device="cuda:0")`` loads each
 ``model-*`` subdirectory under the current model directory and returns a list
@@ -445,6 +746,9 @@ ML Interface API Links
 You can link from this guide directly to API pages:
 
 * :doc:`ML interfaces package API <../api_documentation/alframework.ml_interfaces>`
+* :doc:`Training selection module <../api_documentation/alframework.ml_interfaces.training_selection>`
+* :doc:`Structure features <../api_documentation/alframework.tools.structure_features>`
+* :doc:`Farthest-point sampling <../api_documentation/alframework.tools.farthest_point>`
 * :doc:`HIPPYNN interface module <../api_documentation/alframework.ml_interfaces.hippynn.interface>`
 * :doc:`NeuroChem interface module <../api_documentation/alframework.ml_interfaces.neurochem_interface>`
 * :doc:`Fine-tuning module <../api_documentation/alframework.ml_interfaces.fine_tuning>`, with its

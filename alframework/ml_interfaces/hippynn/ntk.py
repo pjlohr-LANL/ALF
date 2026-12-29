@@ -259,16 +259,17 @@ def _energy_graph(model, keys):
 
     A basis stores its parameters in that order, and the digest checks it. HIPPYNN sorts the nodes by name and leaves
     those that share one, such as the two ``HIPNN`` networks of a model with charges, in the order of their memory
-    addresses. Here they keep the order they were saved in, which ``names_dict`` records.
+    addresses. Here they keep the order they were saved in, which ``names_dict`` records. The graph takes only the
+    inputs the energies need, not the probe directions of a model trained on Hessian labels.
     """
     from hippynn.graphs import GraphModule, compute_evaluation_order, get_subgraph
 
-    from alframework.ml_interfaces.hippynn.interface import _target
+    from alframework.ml_interfaces.hippynn.interface import _target, required_inputs
 
     outputs = [_target(model, key) for key in keys]
     saved = {node: index for index, node in enumerate([*model.input_nodes, *model.names_dict])}
     order = compute_evaluation_order(sorted(get_subgraph(outputs), key=saved.__getitem__))
-    return GraphModule.from_evaluation_order(model.input_nodes, outputs, order)
+    return GraphModule.from_evaluation_order(required_inputs(model, outputs), outputs, order)
 
 
 def excited_state_ntk_adapter(member_directory, properties_list, *, device="cpu", dtype=None, parameters="trainable"):

@@ -17,7 +17,8 @@
 | One trajectory per task, ASE dynamics | `alframework.samplers.mlmd_sampling.simple_mlmd_sampling_task` |
 | Bias the dynamics toward model disagreement | `alframework.samplers.udd_sampling.simple_udd_sampling_task` |
 | Many trajectories per task, a choice of engine, frame ranking | `alframework.samplers.batched_mlmd.mlmd_trajectories_task` |
-| Reaction paths | `alframework.samplers.reactive_sampler.reactive_sampling` |
+| Reaction paths, one reaction per task, NEB or dimer | `alframework.samplers.reactive_sampler.reactive_sampling` |
+| NEB for many reactions per task (needs the `neb` extra) | `alframework.samplers.batched_reactive.batched_reactive_task` |
 
 The docs call the first the single-structure sampler and `mlmd_trajectories_task` the multi-trajectory sampler.
 
@@ -47,3 +48,7 @@ The docs call the first the single-structure sampler and `mlmd_trajectories_task
 
 `--test_sampler` runs the builder once and one sampler task with the current model, which must already exist. Look
 at the sampler metadata it writes, and compare the recorded uncertainties with the cutoffs.
+
+In reactive sampling, set `species_tracking` in the master configuration to record molecules that form and are in none
+of the input structures ([New Species](https://lanl.github.io/ALF/dev/user_guide/monitoring.html#new-species)). Look at
+`common_species.xyz` first. Each species is a lead to check, since the model that formed it may be wrong.
