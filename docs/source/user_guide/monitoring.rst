@@ -32,7 +32,9 @@ ensemble members failed. ALF prints which, and sampling continues with the older
 With :ref:`builders-adaptive`, ``builder_arm_probabilities`` holds how likely each arm is to be built
 next. Its ``builder_arm_counts`` entry gives frames selected for QM and trials, discounted at each
 model change according to ``adaptation.memory``. With factors, both fields hold ``{factor: {level: ...}}``.
-When a choice yields few labels, check the trajectory summary for rejections and failures.
+When a choice yields few labels, check the trajectory summary for rejections and failures. Structures
+that a choice fails to build also count as trials. The coordinator reports the first one for each choice
+unless the whole builder task fails, which counts in ``lifetime_failed_builder_tasks``.
 
 Beside the status file, ``alf_versions.jsonl`` gets one line each time the coordinator starts the run: the
 time, ALF's version and, from a git checkout, its commit and whether tracked files had uncommitted

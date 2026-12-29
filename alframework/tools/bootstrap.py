@@ -45,12 +45,6 @@ def bootstrap_spare_count(master_config):
     return spares
 
 
-def lost_with_worker(task):
-    """Whether Parsl lost a failed ``task`` with its worker or its allocation, not through an error of its own."""
-    from parsl.executors.high_throughput.errors import ManagerLost, WorkerLost
-    return isinstance(task.exception(), (ManagerLost, WorkerLost))
-
-
 def harvest_bootstrap_builders(queue, minimum_QM, finite=False):
     """Whether the bootstrap should collect its finished builder tasks now.
 

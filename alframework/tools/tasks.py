@@ -131,30 +131,34 @@ def role_app(function, executors):
     return parsl.python_app(executors=list(executors))(function)
 
 
-def _annotate(function, declares, validate_config, label_settings=None):
+def _annotate(function, declares, validate_config, label_settings=None, wrapped_settings=None):
     if declares:
         function = _declares(*declares)(function)
     if validate_config is not None:
         function.validate_config = validate_config
     if label_settings is not None:
         function.label_settings = label_settings
+    if wrapped_settings is not None:
+        function.wrapped_settings = wrapped_settings
     return function
 
 
-def alf_task(name, *, declares=(), validate_config=None, label_settings=None):
+def alf_task(name, *, declares=(), validate_config=None, label_settings=None, wrapped_settings=None):
     """Make the decorated function a Parsl app of role ``name`` (see the module description).
 
     ``declares`` names the settings the task reads (:func:`alframework.tools.capabilities.declares`), and
     ``validate_config(config, master_config)`` checks its configuration at startup. A labeler's
     ``label_settings(config)`` returns the settings that change what its labels mean, which ALF records with the
-    run's labels (:mod:`alframework.tools.label_settings`).
+    run's labels (:mod:`alframework.tools.label_settings`). For a task that runs another, ``wrapped_settings(config)``
+    returns that task and the settings it passes on, so ALF can warn about keys nothing reads among them too
+    (:mod:`alframework.tools.config_keys`).
     """
     current = role(name)
 
     def decorate(function):
         import parsl  # Looked up when decorating, so that the docs build can replace python_app.
         task = _annotate(timed(current.stage)(releases_memory_on_failure(function)), declares, validate_config,
-                         label_settings)
+                         label_settings, wrapped_settings)
         return parsl.python_app(executors=[current.executor])(task)
     return decorate
 

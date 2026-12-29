@@ -15,7 +15,9 @@ from alframework.builders.adaptive_builder import (LevelDraw, adaptive_builder_t
 from alframework.testing import check_builder_task
 from alframework.tools.builder_arms import BuilderArms, arm_probabilities
 from alframework.tools.molecules import MoleculesObject
-from tests.helpers.driver import fixed_label, restart_tasks, run_alf_driver
+from alframework.tools.parsl_tasks import ParslTaskQueue
+from tests.helpers.driver import fixed_label, restart_tasks, run_alf_driver, stored_ids
+from tests.helpers.fakes import FakeTask
 
 CONFIG = {"builder": "tests.helpers.fakes.dimer_builder_task", "base": {"bond": 1.2},
           "arms": {"stretched": {"settings": {"bond": 2.0}}, "relaxed": {"weight": 3.0}},
@@ -74,6 +76,40 @@ def test_adaptive_builder_task_calls_a_batch_builder_once_per_arm(monkeypatch):
     assert len(built) == 12 and sorted(bond for _, bond in calls) == [1.2, 2.0]
 
 
+def fail_stretched_builds(monkeypatch):
+    """Make the wrapped builder stand-ins raise for the ``stretched`` arm's bond length."""
+    from tests.helpers import fakes
+
+    batch = fakes.dimer_batch_builder
+
+    def dimer(moleculeid, bond, element="H"):
+        return dimers([moleculeid], {}, bond)[0]
+
+    def dimers(moleculeids, builder_config, bond):
+        if bond > 1.5:
+            raise RuntimeError("no room for a stretched dimer")
+        return batch(moleculeids, builder_config, bond)
+
+    monkeypatch.setattr(fakes, "dimer_builder_task", dimer)
+    monkeypatch.setattr(fakes, "dimer_batch_builder", dimers)
+
+
+@pytest.mark.parametrize("builder", ["dimer_builder_task", "dimer_batch_builder"])
+def test_adaptive_builder_task_keeps_what_the_other_arms_built_when_one_fails(monkeypatch, builder):
+    fail_stretched_builds(monkeypatch)
+    config = dict(CONFIG, builder=f"tests.helpers.fakes.{builder}")
+    probabilities = {"stretched": 0.5, "relaxed": 0.5}
+    ids = [f"mol-0000-{n:010d}" for n in range(12)]
+    arms = {identifier: draw_arm(identifier, probabilities, seed=4) for identifier in ids}
+    kept = [identifier for identifier in ids if arms[identifier] == "relaxed"]
+    assert 0 < len(kept) < len(ids)
+    assert [m.get_moleculeid() for m in build(ids, probabilities, config)] == kept
+    # With nothing built, the task fails with the wrapped builder's own error.
+    failure = build([identifier for identifier in ids if identifier not in kept], probabilities, config)
+    with pytest.raises(RuntimeError, match="no room for a stretched dimer"):
+        failure.reraise()
+
+
 def test_adaptive_builder_task_resolves_directory_settings_against_the_master_directory():
     config = {"builder": "tests.helpers.fakes.library_dimer_builder_task", "base": {"library_dir": "fragments/"},
               "arms": {"shared": {}, "own": {"settings": {"library_path": "own_fragments/set.xyz"}}},
@@ -128,7 +164,7 @@ def test_builder_arms_draw_arms_that_yield_labels_more_often():
     failed = [result("relaxed", "failed", atoms=False), result("other"), MoleculesObject(Atoms("H"), "plain")]
     arms.observe(stretched + relaxed + failed, stretched)
     arms.update(status, CONFIG)
-    assert status["builder_arm_counts"] == {"stretched": [6.0, 6.0], "relaxed": [0.0, 9.0]}
+    assert status["builder_arm_counts"] == {"stretched": [6.0, 6.0], "relaxed": [0.0, 10.0]}
     probabilities = status["builder_arm_probabilities"]
     assert probabilities["stretched"] > 0.25 and sum(probabilities.values()) == pytest.approx(1.0)
     # However few labels an arm yields, it keeps its share of the exploration.
@@ -150,6 +186,70 @@ def test_builder_arms_discount_older_models_and_carry_on_after_a_restart():
     edited = dict(CONFIG, arms={"stretched": {"settings": {"bond": 2.0}}, "wide": {"settings": {"bond": 3.0}}})
     restored.update(status, edited)
     assert status["builder_arm_counts"] == {"stretched": [1.0, 2.0], "wide": [0.0, 0.0]}
+
+
+def finished_queue(task, inputs=()):
+    """A queue whose one ``task`` has been harvested."""
+    queue = ParslTaskQueue()
+    queue.add_task(task, inputs=inputs)
+    queue.get_task_results()
+    return queue
+
+
+def failed_task(expired):
+    from parsl.executors.high_throughput.errors import ManagerLost
+
+    return FakeTask("failed", exception=ManagerLost(b"expired", "worker") if expired else RuntimeError("diverged"))
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["own_error", "lost_worker"])
+def test_builder_arms_count_a_lost_sampler_task_as_trials_unless_its_worker_ended(expired):
+    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, {})
+    members = [result("stretched"), result("relaxed"), result("stretched")]
+    arms.observe([], [], failed=finished_queue(failed_task(expired), members).failed_inputs_by_cause()[0])
+    assert arms.counts == ({"stretched": [0, 0], "relaxed": [0, 0]} if expired
+                           else {"stretched": [0, 2], "relaxed": [0, 1]})
+
+
+def test_builder_arms_count_a_cohorts_lost_members_when_it_closes():
+    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, {})
+    member = result("stretched")
+    member.update_metadata({"cohort_id": "first"})
+    arms.observe([], [], {"open": [{"cohort_id": "first"}]}, failed=[member])
+    assert arms.counts["stretched"] == [0, 0]
+    arms.observe([], [], {"open": []})
+    assert arms.counts["stretched"] == [0, 1]
+
+
+@pytest.mark.parametrize("fate,counted,unbuilt", [("partly_built", True, 2), ("own_error", True, 0),
+                                                 ("lost_worker", False, 0)])
+def test_builder_arms_count_structures_that_were_not_built_as_trials(fate, counted, unbuilt, capsys):
+    status = {}
+    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, status)
+    ids = [f"mol-0000-{n:010d}" for n in range(8)]
+    # The draws this task makes, not those of the probabilities in force when it is harvested.
+    drawn = [draw_arm(identifier, status["builder_arm_probabilities"], seed=4) for identifier in ids]
+    built = build(ids[2:], status["builder_arm_probabilities"])
+    task = FakeTask("exec_done", built) if fate == "partly_built" else failed_task(fate == "lost_worker")
+    missing = drawn[:2] if fate == "partly_built" else drawn
+    arms.submitted(task, ids, CONFIG)
+    arms.observe([result("stretched", "eligible")] * 20, [result("stretched", "eligible")] * 20)
+    arms.update(status, CONFIG)
+    before = arms.counts
+    assert arms.finish_builds(finished_queue(task), [built] if fate == "partly_built" else []) == unbuilt
+    added = {arm: arms.counts[arm][1] - before[arm][1] for arm in before}
+    assert added == {arm: missing.count(arm) if counted else 0 for arm in before}
+    assert {arm: pair[0] for arm, pair in arms.counts.items()} == {arm: pair[0] for arm, pair in before.items()}
+    # A failed task is already logged; one that returned the rest is reported once for each arm.
+    assert capsys.readouterr().out.count("built nothing for") == (len(set(missing)) if fate == "partly_built" else 0)
+
+
+def test_builder_arms_wait_for_builder_tasks_that_are_still_running():
+    arms = BuilderArms.for_run(adaptive_builder_task, CONFIG, {})
+    queue, task = ParslTaskQueue(), FakeTask("running", done=False)
+    queue.add_task(task)
+    arms.submitted(task, ["mol-0000-0000000001"], CONFIG)
+    assert arms.finish_builds(queue, []) == 0 and sum(pair[1] for pair in arms.counts.values()) == 0
 
 
 def test_builder_arms_are_only_for_builders_that_declare_them():
@@ -296,8 +396,8 @@ def test_builder_arms_credit_every_level_a_structure_was_built_from():
     failed = [sampled({"bond": "relaxed", "element": "Li"}, "failed"), sampled("stretched")]
     arms.observe(eligible + quiet + failed, eligible)
     arms.update(status, FACTORS)
-    assert status["builder_arm_counts"] == {"bond": {"stretched": [4.0, 4.0], "relaxed": [0.0, 6.0]},
-                                            "element": {"H": [0.0, 6.0], "He": [4.0, 4.0], "Li": [0.0, 0.0]}}
+    assert status["builder_arm_counts"] == {"bond": {"stretched": [4.0, 4.0], "relaxed": [0.0, 7.0]},
+                                            "element": {"H": [0.0, 6.0], "He": [4.0, 4.0], "Li": [0.0, 1.0]}}
     probabilities = status["builder_arm_probabilities"]
     for factor in ("bond", "element"):
         assert sum(probabilities[factor].values()) == pytest.approx(1.0)
@@ -380,6 +480,70 @@ def test_adaptive_builder_steers_a_run_toward_settings_that_yield_labels(tmp_pat
         assert set(labeled) <= {"stretched", "relaxed"} and "stretched" in labeled
     assert counts["relaxed"][0] == 0 and counts["stretched"][0] > 0
     assert probabilities["stretched"] > 0.6 and probabilities["relaxed"] >= 0.1 - 1e-9
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize("stage", ["builder", "single_sampler", "batched_sampler"])
+def test_adaptive_builder_steers_a_run_away_from_an_arm_that_fails(tmp_path, monkeypatch, stage):
+    """The working arm sends one structure in three to QM, so an arm whose failures went uncounted would look better."""
+    if stage == "builder":
+        fail_stretched_builds(monkeypatch)
+    sampled = []
+
+    def sample(molecule_object):
+        if molecule_object.get_atoms().get_distance(0, 1) > 1.5:
+            raise RuntimeError("the trajectory diverged")
+        sampled.append(molecule_object.get_moleculeid())
+        if len(sampled) % 3:
+            molecule_object.update_atoms(None)
+        return molecule_object
+
+    @python_app(executors=["alf_sampler_executor"])
+    def single_sampler(molecule_object):
+        return sample(molecule_object)
+
+    @python_app(executors=["alf_sampler_executor"])
+    def batched_sampler(molecule_objects):
+        return [sample(molecule) for molecule in molecule_objects]
+
+    @python_app(executors=["alf_QM_executor"])
+    def qm(molecule_object):
+        return fixed_label(molecule_object)
+
+    config = dict(CONFIG, arms={"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}},
+                  adaptation={"exploration": 0.2, "memory": 1.0})
+    tasks = dict(restart_tasks(tmp_path, []), builder=adaptive_builder_task, qm=qm,
+                 sampler=batched_sampler if stage == "batched_sampler" else single_sampler)
+    run = run_alf_driver(
+        tmp_path, monkeypatch, **tasks, builder_config=config, bootstrap_set=2, parallel_samplers=4,
+        sampler_config={"Escut": 1.0, "Fscut": 1.0}, target_queued_QM=4, maximum_builder_structures=2,
+        retraining={"after": 4, "counts": "labels"},
+        gpus_per_node=0, poll_interval=0.1, stop_when=lambda status: status["current_model_id"] >= 3)
+    counts, probabilities = run.status["builder_arm_counts"], run.status["builder_arm_probabilities"]
+    assert counts["stretched"][0] == 0 and counts["stretched"][1] > 0 and counts["relaxed"][0] > 0
+    assert probabilities["stretched"] < 0.5 < probabilities["relaxed"]
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_adaptive_builder_replaces_bootstrap_seeds_one_arm_fails_to_build(tmp_path, monkeypatch):
+    """Only the failed seeds use spares, and the bootstrap leaves the arms at their configured weights."""
+    fail_stretched_builds(monkeypatch)
+    config = dict(CONFIG, arms={"stretched": {"settings": {"bond": 2.0}}, "relaxed": {}})
+    arms = [draw_arm(f"mol-boot-{n:010d}", {"stretched": 0.5, "relaxed": 0.5}, seed=4) for n in range(40)]
+    needed = next(n for n in range(41) if arms[:n].count("relaxed") == 6)  # seeds that give six structures
+    failures = arms[:needed].count("stretched")
+    # Some builder task draws both arms.
+    assert any(set(arms[n:n + 3]) == {"stretched", "relaxed"} for n in range(0, needed, 3))
+    tasks = dict(restart_tasks(tmp_path, []), builder=adaptive_builder_task)
+    run = run_alf_driver(
+        tmp_path, monkeypatch, **tasks, builder_config=config, bootstrap_set=6, finite_bootstrap=True,
+        bootstrap_spares=failures, parallel_samplers=3, target_queued_QM=20, maximum_builder_structures=3,
+        retraining={"after": 1000, "counts": "labels"}, gpus_per_node=0, poll_interval=0.1,
+        stop_when=lambda status: status["current_model_id"] >= 0)
+    assert sorted(stored_ids(tmp_path / "h5")) == [f"mol-boot-{n:010d}" for n in range(needed) if arms[n] == "relaxed"]
+    assert run.status["builder_arm_counts"] == {"stretched": [0, 0], "relaxed": [0, 0]}
 
 
 def test_builder_contract_preserves_requested_ids_in_order_across_draws():

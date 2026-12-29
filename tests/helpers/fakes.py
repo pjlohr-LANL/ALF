@@ -77,6 +77,9 @@ class FakeTask:
             raise self._exception
         return self._result
 
+    def exception(self):
+        return self._exception
+
 
 def fake_training_pool(member_log=lambda index: "Training complete\n", result=lambda params: None):
     """Build a ``multiprocessing.Pool`` stand-in that writes member logs instead of training.

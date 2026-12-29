@@ -4,8 +4,14 @@ For a task that declares ``builder_arms``, such as
 :func:`alframework.builders.adaptive_builder.adaptive_builder_task`, the coordinator tracks two counts per
 arm or per level of each factor.
 
-- **trials**: structures whose sampling came back, except those whose sampler task failed;
+- **trials**: structures drawn for it whose outcome is known: their trajectory came back, however it ended, or their
+  builder or sampler task failed;
 - **labels**: frames selected for QM, whether a trajectory's first uncertain frame or a cohort's selection.
+
+Failures count because an arm that fails gives no labels for its draws: left out, it would keep the rate of an arm
+never tried and be drawn more often than the arms that work. A task lost with its worker or allocation says nothing
+about its arms and isn't counted. Neither is the bootstrap, whose draws keep the configured weights so that a
+restarted finite bootstrap builds the same structures.
 
 A structure built from several factors' levels counts for each of them. Arm *i* (or a factor's level *i*) with
 weight *w_i* is then drawn with probability::
@@ -24,10 +30,13 @@ probabilities live in the status file, as ``builder_arm_counts`` (``{arm: [label
 import math
 
 from alframework.builders.adaptive_builder import (
-    ARMS, BUILDER_ARMS, adaptation_settings, base_probabilities, check_frame_handoff, factor_settings,
+    ARMS, BUILDER_ARMS, adaptation_settings, base_probabilities, check_frame_handoff, current_draw, factor_settings,
+    recorded_arm,
 )
+from alframework.tools.builder_outputs import builder_outputs
 from alframework.tools.capabilities import declared
 from alframework.tools.molecules import MoleculesObject
+from alframework.tools.parsl_tasks import lost_with_worker
 
 #: Accepted frame and trial counts in the run status.
 COUNTS = 'builder_arm_counts'
@@ -72,6 +81,8 @@ class BuilderArms:
         self._model = None
         self._held = counts
         self._pending = {}
+        self._builds = {}  # builder task -> the IDs, configuration and probabilities it was given
+        self._reported = set()  # arms already reported as failing to build in this process
 
     @property
     def counts(self):
@@ -105,17 +116,54 @@ class BuilderArms:
             if isinstance(level, str) and level in self.levels.get(factor, {}):
                 self.levels[factor][level][index] += 1
 
-    def observe(self, sampler_results, labeled_frames, cohort_status=None):
+    def submitted(self, task, moleculeids, builder_config):
+        """Keep what a builder ``task`` draws from, to tell the arms of the structures it doesn't build."""
+        self._builds[task] = (list(moleculeids), builder_config, self.probabilities)
+
+    def finish_builds(self, queue, results, count=True):
+        """Count the structures that the builder tasks just harvested from ``queue`` didn't build as trials, unless
+        ``count`` is false.
+
+        ``results`` are the harvested outputs. Returns how many structures are missing from the tasks that returned,
+        and reports the first of them for each arm: ``queue`` already logs and counts the tasks that failed.
+        """
+        built = {structure.get_moleculeid() for result in results
+                 for structure in builder_outputs(result, 'adaptive_builder_task')}
+        waiting = {id(task) for task in queue.task_list}
+        failed = {id(task): lost_with_worker(task) for task in queue.last_failed}
+        unbuilt = 0
+        for task in [task for task in self._builds if id(task) not in waiting]:
+            moleculeids, builder_config, probabilities = self._builds.pop(task)
+            missing = [moleculeid for moleculeid in moleculeids if moleculeid not in built]
+            if not missing or failed.get(id(task), False):
+                continue
+            draw = current_draw(builder_config, probabilities)
+            for moleculeid in missing:
+                arm = recorded_arm(draw(moleculeid)[0])
+                if count:
+                    self._credit(arm, 1)
+                if id(task) not in failed:
+                    unbuilt += 1
+                    self._report_unbuilt(moleculeid, arm)
+        return unbuilt
+
+    def _report_unbuilt(self, moleculeid, arm):
+        if repr(arm) not in self._reported:
+            self._reported.add(repr(arm))
+            print(f'The adaptive builder built nothing for {moleculeid}, which drew {arm!r}. The builder worker\'s log '
+                  'gives any error. Later failures of this choice only lower its probability.', flush=True)
+
+    def observe(self, sampler_results, labeled_frames, cohort_status=None, failed=()):
         """Credit each cohort's trials and selections together when it closes.
+
+        ``failed`` are the structures of sampler tasks that failed through their own error.
 
         A new model can be promoted before the last trajectory finishes. Keep only the arm names of pending
         trials so that a promotion never discounts the denominator before the numerator arrives.
         """
         pending = {entry['cohort_id'] for entry in cohort_status['open']} if cohort_status is not None else set()
-        for result in sampler_results:
+        for result in (*sampler_results, *failed):
             metadata = result.get_metadata() if isinstance(result, MoleculesObject) else {}
-            if metadata.get('trajectory_outcome') == 'failed':
-                continue
             cohort = metadata.get('cohort_id')
             if cohort in pending:
                 self._pending.setdefault(cohort, []).append(metadata.get('builder_arm'))

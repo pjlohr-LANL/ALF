@@ -30,7 +30,8 @@ import parsl
 from alframework.tools.config import build_input_dict, coordinator_poll_interval, load_module_from_string, load_workflow_configs
 from alframework.tools.data_shards import store_current_data
 from alframework.tools.parsl_tasks import (
-    ParslTaskQueue, interrupts_deferred, release_allocations_at_exit, save_at_exit, stop_if_executor_failed,
+    ParslTaskQueue, interrupts_deferred, lost_with_worker, release_allocations_at_exit, save_at_exit,
+    stop_if_executor_failed,
 )
 from alframework.tools.serialization import use_data_serializer
 from alframework.tools.files import hold_lock
@@ -39,7 +40,7 @@ from alframework.tools.memory import coordinator_huge_pages
 from alframework.tools.progress_plots import ProgressPlots
 from alframework.tools.h5_parallel import read_shard
 from alframework.tools.molecules import MoleculesObject
-from alframework.tools.bootstrap import harvest_bootstrap_builders, lost_with_worker, next_bootstrap_ids
+from alframework.tools.bootstrap import harvest_bootstrap_builders, next_bootstrap_ids
 from alframework.tools.restarts import (
     STORED_AT_BUDGET_STOP, StatusFile, describe_shard, find_empty_directory, open_held_labels, reconcile_status,
     write_status,
@@ -262,6 +263,8 @@ def submit_builder(moleculeids):
                                   raise_on_fail=True)
     task = builder_task(**task_input)
     builder_task_queue.add_task(task)
+    if builder_arms is not None:
+        builder_arms.submitted(task, moleculeids, builder_config)
     return task
 
 
@@ -481,6 +484,9 @@ if status['current_h5_id'] == 0 and status['current_model_id'] < 0:
                 lost_builder_seeds += sum(bootstrap_builder_seeds.get(task, 0) for task in builder_task_queue.last_failed)
                 expired_builder_seeds += sum(bootstrap_builder_seeds.get(task, 0)
                                              for task in builder_task_queue.last_failed if lost_with_worker(task))
+                if builder_arms is not None:
+                    # An adaptive builder returns what its other choices built when one fails.
+                    lost_builder_seeds += builder_arms.finish_builds(builder_task_queue, builder_results, count=False)
                 bootstrap_builder_seeds = {task: seeds for task, seeds in bootstrap_builder_seeds.items()
                                            if any(task is running for running in builder_task_queue.task_list)}
                 for result in builder_results:
@@ -618,6 +624,8 @@ while True:
         if admitting and builder_task_queue.get_completed_number() > 0:
             structure_list, failed = builder_task_queue.get_task_results()
             status['lifetime_failed_builder_tasks'] = status['lifetime_failed_builder_tasks'] + failed
+            if builder_arms is not None:
+                builder_arms.finish_builds(builder_task_queue, structure_list)
             # Douple loop to facilitate possiblitiy of multiple sctructures returned by builder
             for result in structure_list:
                 for structure in builder_outputs(result, master_config['builder_task']):
@@ -646,7 +654,8 @@ while True:
             # Without cohort selection this is every result whose atoms is set, as before.
             frames = sampling.harvest(sampler_results)
             if builder_arms is not None:
-                builder_arms.observe(sampler_results, frames, sampling.status())
+                builder_arms.observe(sampler_results, frames, sampling.status(),
+                                     failed=sampler_task_queue.failed_inputs_by_cause()[0])
             # Structures whose sampling ended without a frame to label, for retraining that counts them.
             status[SAMPLED_WITHOUT_LABEL] = status.get(SAMPLED_WITHOUT_LABEL, 0) + sampling.take_without_label(lost)
             if sampling.pool is not None and trajectories.register(frames):

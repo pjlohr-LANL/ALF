@@ -535,12 +535,22 @@ Cell lengths are in Å. Supply a fragment file in the indicated directory.
 ALF draws one arm per molecule ID. The bootstrap uses the configured weights.
 During sampling, the coordinator updates two counts for each arm.
 
-* **Trials** count returned trajectories, including those rejected by a
-  screen. Failed sampler tasks and trajectories marked failed are excluded.
+* **Trials** count the structures drawn for the arm whose outcome is known.
+  This includes trajectories that finish, that a screen rejects and that
+  fail, and structures whose builder or sampler task fails. ALF leaves out
+  tasks that Parsl loses with their worker or allocation.
 * **Labels** count frames selected for QM, including those selected from a
   cohort. A single trajectory can supply more than one frame. This count
   measures demand for QM. It cannot tell you how many calculations converge
   or how much the model improves.
+
+An arm that keeps failing is therefore drawn less often, down to its
+exploration share. When the wrapped builder raises an error for one arm, the
+task still returns the structures of the others, and the builder worker's log
+holds the error. ``--test_builder`` lists the IDs that gave no structure.
+
+Bootstrap outcomes aren't counted. A finite bootstrap treats a structure that
+wasn't built as a failed seed, which ``bootstrap_spares`` can replace.
 
 For cohort selection, ALF credits trials and selected frames together when
 the cohort closes. A model change while a cohort is open affects earlier

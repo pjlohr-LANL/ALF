@@ -248,8 +248,7 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
                                 for key in ('builder_task', 'sampler_task', 'QM_task', 'ML_task'))
     validate_task_config(builder, builder_config, master)
     validate_task_config(sampler, sampler_config, master)
-    for line in config_keys.describe(config_keys.unread_keys(written, config_keys.read_names((builder, sampler, qm, ml))),
-                                     master):
+    for line in config_keys.unread_key_warnings(written, dict(builder=builder, sampler=sampler, QM=qm, ML=ml), master):
         print('Warning: ' + line, flush=True)
 
     sizing, derived = resolve_sizing(master, sampler_config, qm_config, executors, builder, sampler, ml_config, ml)

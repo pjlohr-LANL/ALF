@@ -12,11 +12,13 @@ combinations. An arm or level overrides the base builder's settings.
 
 An ID's choices follow from the ID, ``seed`` and the current probabilities, so they don't depend on how IDs were
 grouped into tasks. Each structure records ``builder_arm`` (the arm's name, or ``{factor: level}``) and
-``builder_arm_probability``, the probability of drawing it.
+``builder_arm_probability``, the probability of drawing it. When the wrapped builder raises for one choice, the task
+still returns what the others built, and the coordinator draws the missing IDs' choices again to count them.
 """
 
 import inspect
 import itertools
+import logging
 import math
 import os
 from bisect import bisect_right
@@ -29,6 +31,8 @@ from alframework.tools.capabilities import declared, validate_task_config
 from alframework.tools.config import (build_input_dict, finite_float, integer, load_module_from_config,
                                      resolve_directory_keys)
 from alframework.tools.tasks import alf_task
+
+logger = logging.getLogger(__name__)
 
 #: Capability that turns on feedback in the coordinator.
 BUILDER_ARMS = 'builder_arms'
@@ -271,6 +275,18 @@ def current_probabilities(factors, probabilities):
     return current
 
 
+def current_draw(builder_config, probabilities):
+    """The :class:`LevelDraw` of a builder task given ``probabilities`` (see :func:`current_probabilities`)."""
+    factors = factor_settings(builder_config)
+    return LevelDraw(current_probabilities(factors, probabilities), exclusion_settings(builder_config, factors),
+                     adaptation_settings(builder_config)['seed'])
+
+
+def recorded_arm(drawn):
+    """How ``builder_arm`` records the ``drawn`` levels: an arm's name, or ``{factor: level}``."""
+    return drawn[ARMS] if ARMS in drawn else dict(drawn)
+
+
 def inner_builder(builder_config):
     """The wrapped builder task."""
     if not isinstance((builder_config or {}).get('builder'), str):
@@ -284,6 +300,15 @@ def inner_builder(builder_config):
     if not {'moleculeid', 'moleculeids'}.intersection(parameters):
         raise ValueError(f"builder {builder_config['builder']!r} must accept moleculeid or moleculeids.")
     return task
+
+
+def wrapped_settings(builder_config):
+    """The wrapped builder task, and every setting that the base and the choices give it."""
+    settings = dict(builder_config.get('base') or {})
+    for levels in factor_settings(builder_config).values():
+        for level in levels.values():
+            settings.update(level['settings'])
+    return inner_builder(builder_config), settings
 
 
 def _describe(drawn):
@@ -368,19 +393,20 @@ def validate_adaptive_builder_config(builder_config, master_config=None):
                     raise ValueError(f'Adaptive builder {_describe(drawn)} failed validation. {exc}') from exc
 
 
-@alf_task('builder', declares=(BUILDER_ARMS,), validate_config=validate_adaptive_builder_config)
+@alf_task('builder', declares=(BUILDER_ARMS,), validate_config=validate_adaptive_builder_config,
+          wrapped_settings=wrapped_settings)
 def adaptive_builder_task(moleculeid=None, moleculeids=None, builder_config=None, builder_arm_probabilities=None,
                           master_directory=None, current_model_id=None, h5_path=None, current_h5_id=0,
                           earlier_molecule_ids=0):
     """Build each molecule ID with the arm, or the level of every factor, it draws, through the wrapped builder.
 
-    ``builder_arm_probabilities`` comes from the coordinator's status; without it, the weights apply.
+    ``builder_arm_probabilities`` comes from the coordinator's status; without it, the weights apply. An error in the
+    wrapped builder costs only the structures of that call, and is raised when no other call built any.
     """
     plural = moleculeids is not None
     ids = list(moleculeids) if plural else [moleculeid]
     factors = factor_settings(builder_config)
-    draw = LevelDraw(current_probabilities(factors, builder_arm_probabilities),
-                     exclusion_settings(builder_config, factors), adaptation_settings(builder_config)['seed'])
+    draw = current_draw(builder_config, builder_arm_probabilities)
     inner = inner_builder(builder_config)
     function = getattr(inner, 'func', inner)
     batches = builds_batches(inner)
@@ -390,7 +416,7 @@ def adaptive_builder_task(moleculeid=None, moleculeids=None, builder_config=None
     for identifier in ids:
         drawn, probability = draw(identifier)
         groups.setdefault(tuple(sorted(drawn.items())), (probability, []))[1].append(identifier)
-    built = {}
+    built, failure = {}, None
     for key in sorted(groups):
         probability, members = groups[key]
         drawn = dict(key)
@@ -399,18 +425,25 @@ def adaptive_builder_task(moleculeid=None, moleculeids=None, builder_config=None
         for group in calls:
             given = {'moleculeid': group[0], 'moleculeids': group, 'builder_config': config}
             inputs = build_input_dict(function, [given, config, context], raise_on_fail=True)
-            output = function(**inputs)
-            if isinstance(output, RemoteExceptionWrapper):
-                output.reraise()
+            try:
+                output = function(**inputs)
+                if isinstance(output, RemoteExceptionWrapper):
+                    output.reraise()
+            except Exception as error:
+                logger.warning('Adaptive builder %s could not build %s', _describe(drawn), group, exc_info=True)
+                failure = failure or error
+                continue
             requested = set(group)
             for structure in builder_outputs(output, builder_config['builder']):
                 identifier = structure.get_moleculeid()
                 if identifier not in requested or identifier in built:
                     raise ValueError(f"builder {builder_config['builder']!r} returned an unexpected or duplicate "
                                      f"ID {identifier!r}. Keep the requested molecule IDs.")
-                structure.update_metadata({'builder_arm': drawn[ARMS] if ARMS in drawn else dict(drawn),
+                structure.update_metadata({'builder_arm': recorded_arm(drawn),
                                            'builder_arm_probability': probability})
                 built[identifier] = structure
+    if failure is not None and not built:
+        raise failure
     # Grouping by choices must not reorder the coordinator's inputs to the sampler.
     structures = [built[identifier] for identifier in ids if identifier in built]
     return structures if plural or not structures else structures[0]
