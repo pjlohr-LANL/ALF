@@ -33,6 +33,30 @@ Beside the status file, ``alf_versions.jsonl`` gets one line each time the coord
 time, ALF's version and, from a git checkout, its commit and whether tracked files had uncommitted
 changes. A run restarted on newer code lists every version it used, and the run report includes them.
 
+.. _monitoring-adaptive:
+
+Adaptive Builder Choices
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+For the :ref:`adaptive builder <builders-adaptive>`, two status fields explain
+why some recipes appear more often than others.
+
+* ``adaptive_recipe_probabilities`` gives each recipe's draw probability.
+* ``adaptive_recipe_counts`` gives ``[labels, trials]``. Labels count
+  frames selected for QM. Both counts can be fractional because ALF
+  multiplies them by ``adaptive_memory`` when it promotes a model.
+
+With factors, both fields use ``{factor: {level: ...}}``. The probabilities
+apply to individual levels before exclusions. A structure's metadata
+records the selected combination in ``adaptive_recipe`` and its probability
+after exclusions in ``adaptive_recipe_probability``.
+
+If a recipe yields few labels, check for failed builds as well as rejected
+or failed trajectories. ALF reports the first missing structure for each
+choice. A whole builder task failure increments ``lifetime_failed_builder_tasks``.
+The trajectory summary shows overall outcomes. To identify a particular
+recipe, check ``adaptive_recipe`` in the sampler result's metadata.
+
 Sampling
 --------
 

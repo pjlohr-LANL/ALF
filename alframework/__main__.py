@@ -31,7 +31,8 @@ from alframework.qm_interfaces.hessian_labels import resolve_task as resolve_hes
 from alframework.tools.config import build_input_dict, coordinator_poll_interval, load_module_from_string, load_workflow_configs
 from alframework.tools.data_shards import store_current_data
 from alframework.tools.parsl_tasks import (
-    ParslTaskQueue, interrupts_deferred, release_allocations_at_exit, save_at_exit, stop_if_executor_failed,
+    ParslTaskQueue, interrupts_deferred, lost_with_worker, release_allocations_at_exit, save_at_exit,
+    stop_if_executor_failed,
 )
 from alframework.tools.serialization import use_data_serializer
 from alframework.tools.files import hold_lock
@@ -40,7 +41,7 @@ from alframework.tools.memory import coordinator_huge_pages
 from alframework.tools.progress_plots import ProgressPlots
 from alframework.tools.h5_parallel import read_shard
 from alframework.tools.molecules import MoleculesObject
-from alframework.tools.bootstrap import harvest_bootstrap_builders, lost_with_worker, next_bootstrap_ids
+from alframework.tools.bootstrap import harvest_bootstrap_builders, next_bootstrap_ids
 from alframework.tools.restarts import (
     STORED_AT_BUDGET_STOP, StatusFile, describe_shard, find_empty_directory, open_held_labels, reconcile_status,
     write_status,
@@ -55,6 +56,7 @@ from alframework.tools.retraining import (
 )
 from alframework.tools.scaling import SCALING
 from alframework.tools.training_results import collect_trainings, failed_members, newest_training_has_no_model
+from alframework.tools.adaptive_recipes import AdaptiveRecipes
 from alframework.tools.builder_outputs import builder_outputs, builder_width
 from alframework.tools.builder_preview import preview_builder
 from alframework.tools.sampled_frames import SampledFrame
@@ -173,6 +175,7 @@ if restarting:
     for change in reconcile_status(status, master_config, held):
         print('Restart: ' + change)
 
+adaptive_recipes = AdaptiveRecipes.for_run(builder_task, builder_config, status, master_config)
 trajectories = TrajectoryCounts(status, held)
 if sampling.pool is not None:
     QM_task_queue.trajectory_counts = trajectories
@@ -242,6 +245,8 @@ def save_finished_work():
     before, model = held.successful(), status['current_model_id']
     hold_finished_labels(drain=True, drain_seconds=SAVE_SECONDS)
     collect_trainings(ML_task_queue, status)
+    if adaptive_recipes is not None:
+        adaptive_recipes.update(status, builder_config)
     status_file.write(master_config['status_path'], status)
     saved, left = held.successful() - before, QM_task_queue.get_completed_number()
     trained = ' and model {:04d}'.format(status['current_model_id']) if status['current_model_id'] != model else ''
@@ -259,6 +264,8 @@ def submit_builder(moleculeids):
                                   raise_on_fail=True)
     task = builder_task(**task_input)
     builder_task_queue.add_task(task)
+    if adaptive_recipes is not None:
+        adaptive_recipes.submitted(task, moleculeids, builder_config)
     return task
 
 
@@ -480,6 +487,10 @@ if status['current_h5_id'] == 0 and status['current_model_id'] < 0:
                 lost_builder_seeds += sum(bootstrap_builder_seeds.get(task, 0) for task in builder_task_queue.last_failed)
                 expired_builder_seeds += sum(bootstrap_builder_seeds.get(task, 0)
                                              for task in builder_task_queue.last_failed if lost_with_worker(task))
+                if adaptive_recipes is not None:
+                    # An adaptive builder returns what its other choices built when one fails.
+                    lost_builder_seeds += adaptive_recipes.finish_builds(builder_task_queue, builder_results,
+                                                                         count=False)
                 bootstrap_builder_seeds = {task: seeds for task, seeds in bootstrap_builder_seeds.items()
                                            if any(task is running for running in builder_task_queue.task_list)}
                 for result in builder_results:
@@ -592,6 +603,8 @@ while True:
             master_config = reloaded.master
             poll_interval = poll_interval_new
             retraining = retraining_new
+            if adaptive_recipes is not None and reloaded.builder != builder_config:
+                adaptive_recipes.update(status, reloaded.builder)
             builder_config = reloaded.builder
             sampler_config = sampling.apply_window(reloaded.sampler, status.get('lifetime_stored_labels', 0))
             QM_config = reloaded.QM
@@ -621,6 +634,8 @@ while True:
         if admitting and builder_task_queue.get_completed_number() > 0:
             structure_list, failed = builder_task_queue.get_task_results()
             status['lifetime_failed_builder_tasks'] = status['lifetime_failed_builder_tasks'] + failed
+            if adaptive_recipes is not None:
+                adaptive_recipes.finish_builds(builder_task_queue, structure_list)
             # Douple loop to facilitate possiblitiy of multiple sctructures returned by builder
             for result in structure_list:
                 for structure in builder_outputs(result, master_config['builder_task']):
@@ -648,6 +663,9 @@ while True:
                 assert isinstance(structure, (MoleculesObject, SampledFrame)), 'invalid sampled frame'
             # Without cohort selection this is every result whose atoms is set, as before.
             frames = sampling.harvest(sampler_results)
+            if adaptive_recipes is not None:
+                adaptive_recipes.observe(sampler_results, frames, sampling.status(),
+                                         failed=sampler_task_queue.failed_inputs_by_cause()[0])
             # Structures whose sampling ended without a frame to label, for retraining that counts them.
             status[SAMPLED_WITHOUT_LABEL] = status.get(SAMPLED_WITHOUT_LABEL, 0) + sampling.take_without_label(lost)
             if sampling.pool is not None and trajectories.register(frames):
@@ -711,6 +729,9 @@ while True:
         sampler_task_queue.print_status()
         if sampling.status() is not None:
             print("cohorts: " + json.dumps(sampling.status()))
+        if adaptive_recipes is not None:
+            adaptive_recipes.update(status, builder_config)
+            print("adaptive recipes: " + adaptive_recipes.describe())
         print("QM status:")
         QM_task_queue.print_status()
         print("ML status:")

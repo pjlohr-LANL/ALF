@@ -286,15 +286,16 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
         qm = wrapper
     validate_task_config(builder, builder_config, master)
     validate_task_config(sampler, sampler_config, _sampler_master(master, ml_config))
-    readers = [builder, sampler, qm, ml]
+    readers = []
     if isinstance(qm_config.get('inner_task'), str):
-        # A wrapping labeler, such as finite_difference_hessian_task, passes the rest to the labeler it names.
+        # A wrapping labeler, such as finite_difference_hessian_task, passes the rest to the labeler it names. ALF may
+        # have chosen the wrapper itself, so the keys as written don't always name that labeler.
         try:
             readers.append(config.load_module_from_string(qm_config['inner_task']))
         except (ImportError, AttributeError, ValueError):
             pass  # The wrapper's own validation names the problem.
-    for line in config_keys.describe(config_keys.unread_keys(written, config_keys.read_names(tuple(readers))),
-                                     master):
+    for line in config_keys.unread_key_warnings(written, dict(builder=builder, sampler=sampler, QM=qm, ML=ml), master,
+                                                readers=readers):
         print('Warning: ' + line, flush=True)
 
     sizing, derived = resolve_sizing(master, sampler_config, qm_config, executors, builder, sampler, ml_config, ml)

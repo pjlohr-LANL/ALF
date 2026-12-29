@@ -35,6 +35,12 @@ def is_final_task(task):
     return task.task_status() in FINAL_TASK_STATUSES
 
 
+def lost_with_worker(task):
+    """Whether Parsl lost a failed ``task`` with its worker or its allocation, not through an error of its own."""
+    from parsl.executors.high_throughput.errors import ManagerLost, WorkerLost
+    return isinstance(task.exception(), (ManagerLost, WorkerLost))
+
+
 class ParslTaskQueue:
     """Tasks the coordinator submitted and hasn't harvested yet, with counts by state.
 
@@ -45,8 +51,10 @@ class ParslTaskQueue:
 
     def __init__(self):
         self.task_list = []
-        # The tasks the last get_task_results counted as failed.
+        # The tasks the last get_task_results counted as failed, and what each was given (see add_task).
         self.last_failed = []
+        self.last_failed_inputs = []
+        self._inputs = {}  # id(task) -> what it was given, for tasks not harvested yet
         self.trajectory_counts = None  # QM queues for samplers that can select multiple frames per trajectory.
         self._lock = threading.Lock()
         self._finished = {}  # id(task) -> final state, for tracked tasks not harvested yet
@@ -59,9 +67,11 @@ class ParslTaskQueue:
         """What a task counts as: one task here; the structures it holds in a batched queue."""
         return 1
 
-    def add_task(self,task):
-        """Add a task to the task list
-        """
+    def add_task(self, task, inputs=None):
+        """Add a task to the task list. ``inputs``, such as its structures, are kept until the task is harvested, for
+        callers that need to know what a failed task held."""
+        if inputs is not None:
+            self._inputs[id(task)] = list(inputs)
         self.task_list.append(task)
         self._track(task)
 
@@ -173,8 +183,9 @@ class ParslTaskQueue:
         """
         results_list = []
         failed_number = 0
-        self.last_failed = []
+        self.last_failed, self.last_failed_inputs = [], []
         for task, task_status in self._take_finished(reverse=True, max_items=max_items):
+            inputs = self._inputs.pop(id(task), [])
             if task_status in SUCCESSFUL_TASK_STATUSES:
                 try:
                     results_list.append(task.result())
@@ -182,6 +193,7 @@ class ParslTaskQueue:
                     logger.error("Task marked as done but raised", exc_info=True)
                     failed_number += 1
                     self.last_failed.append(task)
+                    self.last_failed_inputs.append(inputs)
             else: # Handle all others as failure states
                 try:
                     task.result()
@@ -190,8 +202,18 @@ class ParslTaskQueue:
                     logger.warning("Task failed", exc_info=True)
                 failed_number += 1
                 self.last_failed.append(task)
+                self.last_failed_inputs.append(inputs)
 
         return results_list, failed_number
+
+    def failed_inputs_by_cause(self):
+        """What the tasks the last harvest counted as failed were given, as two lists: for tasks that failed through
+        an error of their own, and for tasks lost with their worker or allocation, which say nothing about their
+        inputs."""
+        own, expired = [], []
+        for task, inputs in zip(self.last_failed, self.last_failed_inputs):
+            (expired if lost_with_worker(task) else own).extend(inputs)
+        return own, expired
 
     def get_task_status(self):
         """Get the status of the tasks.

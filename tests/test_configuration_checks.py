@@ -10,7 +10,7 @@ import pytest
 
 from alframework.tools.config import finite_float, integer, value_range
 from alframework.tools.bootstrap import check_bootstrap_settings
-from alframework.tools.config_keys import describe, read_names, unread_keys
+from alframework.tools.config_keys import describe, read_names, unread_key_warnings, unread_keys
 from alframework.tools.preflight import check_run_paths
 
 
@@ -105,6 +105,41 @@ def test_a_feature_a_task_declares_counts_as_read():
         return molecule_objects
 
     assert unread_keys({'sampler': {'qwzx_declared_feature': True}}, read_names([sampler])) == []
+
+
+@pytest.mark.parametrize('choices', [
+    {'recipes': {'near': {'settings': {'qwzx_level_key': 1.0}}, 'far': {}}},
+    {'factors': {'bond': {'near': {'settings': {'qwzx_level_key': 1.0}}, 'far': {}}, 'element': {'H': {}}}},
+], ids=['recipes', 'factors'])
+def test_keys_an_adaptive_builder_passes_to_the_wrapped_builder_are_checked(tmp_path, monkeypatch, choices):
+    from alframework.builders.adaptive_builder import adaptive_builder_task
+
+    custom_task_module(tmp_path, monkeypatch, 'my_dimers', (
+        'def build(moleculeid, builder_config, wobble_amplitude_A=0.1):\n    return moleculeid\n'))
+    config = {'builder_task': 'my_dimers.build', 'builder_config_path': 'dimers.json',
+              'builder_config': {'wobble_amplitude_A': 0.2, 'wobble_amplitud_A': 0.3}, **choices}
+    line, = unread_key_warnings({'builder': config}, {'builder': adaptive_builder_task})
+    assert "'wobble_amplitud_A' (did you mean 'wobble_amplitude_A'?)" in line and "'qwzx_level_key'" in line
+    assert "'wobble_amplitude_A'," not in line and "'recipes'" not in line
+
+
+def test_keys_a_wrapped_labeler_reads_are_checked_with_an_adaptive_builder(tmp_path, monkeypatch):
+    from alframework.builders.adaptive_builder import adaptive_builder_task
+    from alframework.qm_interfaces.finite_difference_hessian import finite_difference_hessian_task
+
+    module = custom_task_module(tmp_path, monkeypatch, 'my_wrapped_tasks', (
+        'def build(moleculeid, builder_config, qwzx_width_A=0.1):\n    return moleculeid\n'
+        'def label(molecule_objects, QM_config, qwzx_charge_model=None):\n    return molecule_objects\n'))
+    configs = {'builder': {'builder_task': 'my_wrapped_tasks.build', 'builder_config_path': 'dimers.json',
+                           'builder_config': {'qwzx_width_A': 0.2, 'qwzx_widht_A': 0.3},
+                           'recipes': {'near': {}, 'far': {}}},
+               'QM': {'qwzx_charge_model': 'fixed', 'qwzx_charge_modle': 'fixed'}}
+    lines = unread_key_warnings(configs, {'builder': adaptive_builder_task, 'QM': finite_difference_hessian_task},
+                                readers=[module.label])
+    text = ' '.join(lines)
+    assert "'qwzx_widht_A' (did you mean 'qwzx_width_A'?)" in text
+    assert "'qwzx_charge_modle' (did you mean 'qwzx_charge_model'?)" in text
+    assert "'qwzx_width_A'," not in text and "'qwzx_charge_model'," not in text
 
 
 def test_integer_settings_take_python_and_numpy_integers_and_nothing_else():

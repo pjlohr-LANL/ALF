@@ -232,7 +232,6 @@ class BatchedTaskQueue(ParslTaskQueue):
         self.failed_structures = 0
         # Inputs of tasks that failed as a whole, for callers that track members.
         self.failed_inputs = []
-        self._inputs = {}
         # What a finished task may return; data_by_reference labels add label receipts.
         self.output_types = (MoleculesObject,)
         # True for a labeler queue, whose tasks return one label (or receipt entry) for each structure they hold.
@@ -243,9 +242,7 @@ class BatchedTaskQueue(ParslTaskQueue):
 
     def add_task(self, task, width=1, inputs=None):
         self.widths.record(task, width)
-        if inputs is not None:
-            self._inputs[id(task)] = list(inputs)
-        super().add_task(task)
+        super().add_task(task, inputs)
 
     def get_waiting_number(self):
         return 0 if self.buffer is None else len(self.buffer)
@@ -263,7 +260,7 @@ class BatchedTaskQueue(ParslTaskQueue):
     def _harvest(self, taken, output_types=(MoleculesObject,), *, on_finished_inputs=None):
         results_list = []
         failed_number = 0
-        self.last_failed = []
+        self.last_failed, self.last_failed_inputs = [], []
         for task, status in taken:
             if status in SUCCESSFUL_TASK_STATUSES:
                 try:
@@ -290,6 +287,7 @@ class BatchedTaskQueue(ParslTaskQueue):
             self.last_failed.append(task)
             self.failed_structures += self.widths.width(task)
             inputs = self._inputs.get(id(task), ())
+            self.last_failed_inputs.append(inputs)
             if on_finished_inputs is None:
                 self.failed_inputs.extend(inputs)
             else:
@@ -500,7 +498,7 @@ class BatchedSubmitter:
             task_input = build_input_dict(self.task.func, [{"molecule_object": molecule_object}, *input_dicts],
                                           raise_on_fail=True)
             task = self.task(**task_input)
-            self.queue.add_task(task)
+            self.queue.add_task(task, inputs=[molecule_object])
             if self.queue.trajectory_counts is not None:
                 self.queue.trajectory_counts.submitted(task, [molecule_object])
         else:

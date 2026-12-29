@@ -607,8 +607,9 @@ that neither ALF nor the configured tasks read, and names the closest setting:
    (sampler configuration), so they have no effect: 'min_tme' (did you mean 'min_time'?).
 
 A key counts as read when ALF's source, a configured task's module, or a Python
-file beside that module names it. Nested blocks, such as a calculator's ``input``,
-aren't checked. The warning never stops a run.
+file beside that module names it. The settings an adaptive builder passes to the
+builder it wraps are checked the same way. Other nested blocks, such as a
+calculator's ``input``, aren't checked. The warning never stops a run.
 
 .. _stage-test-commands:
 
