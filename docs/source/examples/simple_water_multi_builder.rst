@@ -65,7 +65,8 @@ uses three recipes with equal starting shares in ``adaptive_builder_cpu.json``.
 * ``two_waters`` builds a dimer using ``builder_config_cpu.json``.
 * ``three_waters`` uses the same builder with three water molecules and
   a nine-atom limit.
-* ``revisit`` starts from a sampled frame once its label is available
+* ``revisit`` starts from a sampled frame once both models include its
+  label in their training splits
   (:ref:`builders-revisit`). Its settings are in ``revisit_builder_cpu.json``.
 
 .. code-block:: bash

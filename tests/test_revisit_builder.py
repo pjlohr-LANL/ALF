@@ -6,6 +6,7 @@ builder's side draws from them. The full loop runs through the real coordinator 
 
 import json
 import pickle
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,8 +19,10 @@ from alframework.builders.revisit_builder import (draw_weights, revisit_builder_
 from alframework.testing import check_builder_task
 from alframework.tools.adaptive_recipes import AdaptiveRecipes
 from alframework.tools.data_shards import store_current_data
+from alframework.tools.ensemble_training import member_directory
+from alframework.tools.label_hdf5 import frame_ids
 from alframework.tools.molecules import MoleculesObject
-from alframework.tools.revisit_frames import RevisitFrames, check_revisits, published_frames
+from alframework.tools.revisit_frames import RevisitFrames, check_revisits, published_frames, write_revisit_rows
 from alframework.tools.tasks import alf_task
 from tests.helpers.driver import fixed_label, restart_tasks, run_alf_driver, stored_ids
 from tests.helpers.fakes import dimer_builder_task
@@ -50,18 +53,33 @@ def sampled(structure, score=1.5, shift=0.3):
     return structure
 
 
+def record_members(model_path, context, splits=None):
+    """Simulate final train splits in member order. By default keep every row."""
+    ensemble = model_path.format(context["model"])
+    rows = {name: dict(shard=path, group="/" + group, row=row)
+            for path in context["paths"] for (group, row), name in frame_ids(path).items()}
+    for member in range(context["members"]):
+        names = splits[member] if splits is not None else rows
+        directory = Path(member_directory(ensemble, member))
+        directory.mkdir(parents=True, exist_ok=True)
+        if names is not None:
+            write_revisit_rows(directory, context, (rows[name] for name in names))
+
+
 class Run:
     """The files and status of a run whose coordinator calls ``frames``, without its tasks."""
 
     def __init__(self, directory, rounds=2):
-        self.master = {"status_path": str(directory / "status.txt"), "h5_path": str(directory / "h5/data-{:04d}.h5")}
+        self.master = {"status_path": str(directory / "status.txt"), "h5_path": str(directory / "h5/data-{:04d}.h5"),
+                       "model_path": str(directory / "models/model-{:04d}")}
         self.directory, self.rounds = directory / "status.txt.revisit_frames", rounds
         self.status = {"current_model_id": 0, "current_training_id": 1, "current_h5_id": 1}
         (directory / "h5").mkdir()
+        record_members(self.master["model_path"], dict(model=0, shards=1, members=1, paths=[]))
         self.frames = self.restart()
 
     def restart(self):
-        self.frames = RevisitFrames(self.directory, self.master["h5_path"], self.rounds)
+        self.frames = RevisitFrames(self.directory, self.master["h5_path"], self.rounds, self.master["model_path"])
         self.frames.update(self.status)
         return self.frames
 
@@ -76,8 +94,13 @@ class Run:
         store_current_data(self.master["h5_path"].format(self.status["current_h5_id"]), structures, PROPERTIES)
         self.status["current_h5_id"] += 1
 
-    def promote(self):
+    def train(self, splits=None):
+        config = self.frames.training_config({"n_models": len(splits) if splits else 1}, self.status)
+        record_members(self.master["model_path"], config["_revisit"], splits)
+
+    def promote(self, splits=None):
         """Finish a training that started after the last store."""
+        self.train(splits)
         self.status["current_model_id"] = self.status["current_training_id"]
         self.status["current_training_id"] += 1
         self.frames.update(self.status)
@@ -143,16 +166,76 @@ def test_revisit_frames_publish_only_converged_labels_the_model_trained_on(tmp_p
     assert run.published() == ["a"]
     second = run.select(sampled(slab("d")))
     run.store([first[2], *second])
+    run.train()
     run.status["current_training_id"] += 1  # Training on it now, while the older model samples.
     run.frames.update(run.status)
     assert run.published() == ["a"]
-    # A restart without the model's index works out which shards the model trained on.
+    # A restart reads the actual training records even if several retries followed the same store.
     (run.directory / "model-0001.json").unlink()
+    run.status["current_training_id"] += 2
     run.restart()
     assert run.published() == ["a"]
     run.status["current_model_id"] = 2
     run.frames.update(run.status)
     assert run.published() == ["a", "c", "d"] and run.published(rounds=1) == ["c", "d"]
+
+
+def test_revisit_builder_draws_only_the_row_selected_for_training(tmp_path):
+    from alframework.ml_interfaces.training_selection import select_rows
+
+    run = Run(tmp_path)
+    frames = run.select(*(sampled(slab(f"frame-{i}", height=1.8 + i / 10)) for i in range(4)))
+    run.store(frames)
+    path = run.master["h5_path"].format(1)
+    labels = frame_ids(path)
+    inputs = [dict(shard=path, group=group, row=row) for group, row in labels]
+    member = tmp_path / "member"
+    member.mkdir()
+    selected = select_rows({"method": "random", "max_structures": 1}, inputs,
+                           [frame.get_atoms().numbers for frame in frames], member, split_seed=4)
+    trained = [list(labels.values())[i] for i in selected]
+    run.promote([trained])
+    assert len(trained) == 1 and run.published() == trained
+    assert {m.get_metadata()["revisit_source"] for m in run.build([f"mol-{i}" for i in range(40)])} == set(trained)
+
+
+def test_revisit_builder_requires_every_members_train_split(tmp_path):
+    run = Run(tmp_path)
+    run.store(run.select(*(sampled(slab(name)) for name in ("shared", "held-out", "filtered"))))
+    run.promote([["shared", "held-out"], ["shared", "filtered"]])
+    assert run.published() == ["shared"] and run.frames.eligible("shared")
+    run.promote([["shared"], ["filtered"]])
+    assert run.published() == [] and not run.frames.eligible("shared")
+    AdaptiveRecipes.for_run(adaptive_builder_task, CONFIG, run.status, None, run.frames)
+    assert run.status["adaptive_recipe_probabilities"] == {"new": 1.0, "revisit": 0.0}
+
+
+def test_revisit_restart_never_uses_legacy_index_or_incomplete_training_records(tmp_path, capsys):
+    run = Run(tmp_path)
+    run.store(run.select(sampled(slab("held-out"))))
+    run.promote([["held-out"], None])
+    assert run.published() == [] and "model-01" in capsys.readouterr().out
+    path = run.directory / "model-0001.json"
+    path.write_text(json.dumps(dict(format=1, model=1, shards=2, rounds=2, frames=[dict(id="held-out", shard=1)])))
+    assert run.published() == []
+    run.restart()
+    assert run.published() == []
+    assert json.loads(path.read_text())["format"] == 2
+    run.promote([["held-out"], ["held-out"]])
+    assert run.published() == ["held-out"]
+
+
+def test_revisit_requires_all_expected_members_and_ignores_failed_attempts(tmp_path):
+    run = Run(tmp_path)
+    run.store(run.select(sampled(slab("a"))))
+    run.promote([["a"], []])
+    ensemble = Path(run.master["model_path"].format(1))
+    (ensemble / "model-01").rename(ensemble / "failed-model-01-attempt-0")
+    (run.directory / "model-0001.json").unlink()
+    run.restart()
+    assert run.published() == []
+    run.promote([["a"]])
+    assert run.published() == ["a"]
 
 
 def test_revisit_frames_forget_frames_older_than_the_window(tmp_path):
@@ -236,7 +319,7 @@ def test_revisit_builder_task_prefers_uncertain_frames_by_rank(tmp_path):
 
 def test_revisit_builder_task_names_the_model_without_frames(tmp_path):
     run = Run(tmp_path)
-    for model, reason in ((0, "No label that model 0000 trained on"), (3, "model 0003 has no sampled frames")):
+    for model, reason in ((0, "training split for model 0000"), (3, "model 0003 has no sampled frames")):
         run.status["current_model_id"] = model
         failure = run.build()
         with pytest.raises((ValueError, FileNotFoundError), match=reason):
@@ -271,13 +354,27 @@ def plain_sampler_task(molecule_object, sampler_config):
     return molecule_object
 
 
-def test_a_run_that_cannot_revisit_frames_is_refused_at_startup():
-    master = {"builder_task": "the.builder", "sampler_task": "the.sampler"}
+@alf_task("ML", declares=("revisit_frames",))
+def recording_ml_task(ML_config, model_path, current_training_id):
+    if "_revisit" in ML_config:
+        record_members(model_path, ML_config["_revisit"])
+    return [True] * ML_config["n_models"], current_training_id
 
-    def check(builder=adaptive_builder_task, config=CONFIG, sampler=moving_sampler_task, settings={"min_time": 0.1}):
-        check_revisits(builder, config, sampler, settings, master)
+
+def test_a_run_that_cannot_revisit_frames_is_refused_at_startup():
+    master = {"builder_task": "the.builder", "sampler_task": "the.sampler", "ML_task": "the.trainer"}
+
+    def check(builder=adaptive_builder_task, config=CONFIG, sampler=moving_sampler_task, settings={"min_time": 0.1},
+              ml=recording_ml_task, ml_config=None):
+        check_revisits(builder, config, sampler, settings, master, ml, ml_config or {"n_models": 2})
 
     check()
+    with pytest.raises(ValueError, match="the.trainer does not"):
+        check(ml=plain_sampler_task)
+    with pytest.raises(ValueError, match="n_models"):
+        check(ml_config={"n_models": 0})
+    with pytest.raises(ValueError, match="does not"):
+        check(ml_config={"fine_tune": {"adapter": "builtins.object"}})
     with pytest.raises(ValueError, match="the.sampler doesn't declare 'revisit_frames'"):
         check(sampler=plain_sampler_task)
     with pytest.raises(ValueError, match="must set min_time"):
@@ -344,7 +441,8 @@ def test_revisit_builder_contract_builds_the_requested_ids(tmp_path):
 
 
 def coordinator_run(tmp_path, monkeypatch, built, stop_after, config=CONFIG):
-    tasks = dict(restart_tasks(tmp_path, []), builder=adaptive_builder_task, sampler=recording_sampler(built))
+    tasks = dict(restart_tasks(tmp_path, []), builder=adaptive_builder_task, sampler=recording_sampler(built),
+                 ml=recording_ml_task, ml_config={"n_models": 2})
     return run_alf_driver(
         tmp_path, monkeypatch, **tasks, builder_config=config, sampler_config={"min_time": 0.1}, bootstrap_set=2,
         parallel_samplers=4, target_queued_QM=4, maximum_builder_structures=2,
@@ -388,8 +486,7 @@ def test_revisit_builder_starts_trajectories_from_labeled_frames_after_the_first
     for model, sources in offers.items():
         assert sources and sources <= set(stored_ids(tmp_path / f"h5/data-{model:04d}.h5"))
     for model, _, source, depth, length, stale in revisited:
-        # A newer model than the one that offered the frame may run the trajectory.
-        assert any(source in sources for offered, sources in offers.items() if offered <= model)
+        assert source in offers[model]
         assert length == pytest.approx(1.2 + 0.1 * depth, abs=1e-3) and depth >= 1 and not stale
     # A restart offers the same frames, and goes on from them.
     directory = tmp_path / "status.json.revisit_frames"

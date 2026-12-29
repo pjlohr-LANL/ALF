@@ -92,7 +92,7 @@ def require_replay_labels(path):
                          'how to rename them.')
 
 
-@declares('training_selection')
+@declares('training_selection', 'revisit_frames')
 class MaceFineTuner:
     """Fine-tune a MACE foundation model with MACE's own training. Settings come from ``fine_tune``.
 
@@ -194,7 +194,7 @@ class MaceFineTuner:
         # MACE's recommended options, under any the user sets; recorded in full in the lineage.
         settings['mace_options'] = {**recipe['options'], **options}
         self.settings = settings
-        self._record_ids = settings['ntk'] is not None or settings.get('training_selection') is not None
+        self._record_ids = any(settings.get(key) is not None for key in ('ntk', 'training_selection', '_revisit'))
 
     def validate(self, master_config):
         properties = master_config.get('properties_list') or {}
@@ -303,7 +303,8 @@ class MaceFineTuner:
                 raise ValueError(f'{member_dir / FRAMES_FILE} lists {len(ids)} frames for {len(frames)} in {data}.')
             for atoms, frame in zip(frames, ids):
                 atoms.info['alf_frame'] = frame
-        return split_frames(frames, self.settings['valid_fraction'], seed, selection=selection, member_dir=member_dir)
+        return split_frames(frames, self.settings['valid_fraction'], seed, selection=selection, member_dir=member_dir,
+                            revisit=self.settings.get('_revisit'))
 
     def record_split(self, data, member_dir, seed):
         """Split ``data`` with this copy's seed, write both parts, and record which frames each holds."""
@@ -331,7 +332,7 @@ class MaceFineTuner:
         member_dir = Path(member_dir)
         train, valid = self._split_frames(data, member_dir, seed)
         for file, subset in ((TRAIN_SPLIT, train), (VALID_SPLIT, valid)):
-            if self.settings.get('training_selection') is not None:
+            if self._record_ids:
                 for atoms in subset:
                     atoms.info.pop('alf_frame')
             write(str(member_dir / file), subset, format='extxyz')

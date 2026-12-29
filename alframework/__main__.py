@@ -274,7 +274,8 @@ def submit_builder(moleculeids):
 
 def submit_training():
     """Queue one training task under the current training ID and advance the ID. The caller saves status."""
-    task_input = build_input_dict(ml_task.func, [{"ML_config": ML_config}, *all_configs, status], raise_on_fail=True)
+    config = revisit_frames.training_config(ML_config, status) if revisit_frames is not None else ML_config
+    task_input = build_input_dict(ml_task.func, [{"ML_config": config}, *all_configs, status], raise_on_fail=True)
     ML_task_queue.add_task(ml_task(**task_input))
     status['current_training_id'] = status['current_training_id'] + 1
 
@@ -638,9 +639,14 @@ while True:
             # Douple loop to facilitate possiblitiy of multiple sctructures returned by builder
             for result in structure_list:
                 for structure in builder_outputs(result, master_config['builder_task']):
+                    # A promotion or recipe edit can make a queued revisit ineligible before its builder returns.
+                    source = structure.get_metadata().get('revisit_source') if adaptive_recipes is not None else None
+                    if source is not None and (revisit_frames is None or not revisit_frames.eligible(source)):
+                        continue
                     if revisit_frames is not None:
                         revisit_frames.note_builder_metadata(structure)
-                    sampling.submit(structure, [{"sampler_config": sampler_config}, *all_configs, status])
+                    sampling.submit(structure, [{"sampler_config": sampler_config}, *all_configs, status],
+                                    current_model_only=source is not None)
             # This loop runs at module level, so these names would keep the last harvest alive until the next one.
             structure_list = result = structure = None
     with loop_timer.phase('sampler_submit'):

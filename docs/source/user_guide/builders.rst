@@ -111,8 +111,8 @@ Supported Builder Tasks
      - Adjusting the mix of starting structures during a run.
        See :ref:`builders-adaptive`.
    * - ``alframework.builders.revisit_builder.revisit_builder_task``
-     - Starts trajectories from previously sampled frames with recent
-       converged labels.
+     - Starts trajectories from recent sampled frames in every ensemble
+       member's training split.
      - Exploring the neighborhood of a labeled frame. Use it as an
        :ref:`adaptive recipe <builders-revisit>`.
 
@@ -744,18 +744,21 @@ and spin when supplied. ALF discards the old velocities.
 When A Frame Becomes Available
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-When ALF promotes a model, it matches saved frames to converged labels in
-the most recent HDF5 files (shards) available to that model. Until there
-is a match, the revisit recipe has probability zero. In a fresh run, the
-other recipes supply all structures for bootstrap and the first model.
+When ALF promotes a model, it checks saved frames from the most recent
+HDF5 label files (shards). A frame qualifies only if **every ensemble
+member** kept its row in the training split after filtering and
+``training_selection``. If even one member held it out for validation or
+testing, the frame cannot start a trajectory with that model.
 
-.. important::
+The recipe has probability zero until a frame qualifies. Other recipes
+supply all structures during bootstrap and for the first model. They
+also cover rounds when the members have no eligible rows in common.
+ALF skips a queued revisit if a model change makes its source ineligible
+or if the next cohort would run it on an older model.
 
-   A frame can have a converged label even if training selection skipped it
-   or a data split reserved it for validation or testing. ALF can revisit
-   that frame. A close neighbor can then enter training and make test errors
-   look too low. Use an independent test set
-   (``h5_test_dir``, :doc:`ml_interfaces`) to compare models.
+The check applies to the current ensemble's splits. A future split can
+assign close neighbors to different sets. Use an independent test set
+(``h5_test_dir``, :doc:`ml_interfaces`) to compare models.
 
 Configure A Revisit Recipe
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -787,9 +790,10 @@ the starting geometry and still leaves time for checks before ``maxt``.
 
 Use the multi-trajectory sampler (``mlmd_trajectories_task``), the
 single-structure sampler (``simple_mlmd_sampling_task``) or
-``simple_udd_sampling_task``. A custom sampler must declare
-``revisit_frames`` (:doc:`extending`). Reaction-path samplers cannot use
-this builder.
+``simple_udd_sampling_task``. Reaction-path samplers cannot use this
+builder. HIPPYNN training and HIPPYNN, MACE and UMA fine-tuning record
+the required rows automatically. Custom samplers and trainers must
+declare ``revisit_frames`` and follow the :doc:`extension guide <extending>`.
 
 For the defaults, put ``{}`` in ``revisit_builder.json``. To change the
 draws, set any of the following fields in that file.

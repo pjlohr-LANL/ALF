@@ -117,6 +117,15 @@ from the sampler configuration and skip selection before that time.
 Record the frame's ``ranking_score``. Higher scores receive more weight
 when the builder favors uncertain frames.
 
+For a custom trainer, declare ``revisit_frames`` on the ML task and any
+fine-tuning adapter. Set ``n_models`` in the ML configuration or in
+``fine_tune`` for an adapter. When ALF supplies ``ML_config["_revisit"]``,
+pass it to :func:`~alframework.tools.revisit_frames.write_revisit_rows`
+along with the member directory and the rows in that member's final
+training split. Use the directory returned by
+:func:`~alframework.tools.ensemble_training.member_directory`. Exclude
+filtered rows, validation and test splits, and rows skipped by selection.
+
 ``alf_join_task`` takes ``declares`` as well. A task that wraps a built-in one with ``functools.wraps`` inherits
 its declarations.
 

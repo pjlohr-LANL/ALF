@@ -37,7 +37,7 @@ DEFAULTS = dict(epochs=1, steps=None, batch_size=2, lr=4e-4, weight_decay=1e-3, 
 DEVICE_TYPES = {'cpu': 'CPU', 'cuda': 'CUDA'}
 
 
-@declares('training_selection')
+@declares('training_selection', 'revisit_frames')
 class UmaFineTuner:
     """Fine-tune one UMA task of a local checkpoint. Settings come from ``fine_tune``.
 
@@ -357,12 +357,14 @@ def fine_tune_uma_member(arguments):
 
     settings, seed, member_dir = arguments['settings'], int(arguments['seed']), Path(arguments['member_dir'])
     selection = settings.get('training_selection')
+    revisit = settings.get('_revisit')
     record = settings.get('freeze_backbone') or settings.get('lora') or settings.get('ntk') is not None
     frames = shard_atoms(arguments['shards'], settings['energy_dataset'], settings['forces_dataset'],
                          settings.get('h5_read_workers'), max_inflight_bytes=settings.get('h5_read_max_inflight_bytes'),
-                         include_frame_ids=record or selection is not None,
+                         include_frame_ids=record or selection is not None or revisit is not None,
                          stress_dataset=settings.get('stress_dataset'))
-    train, valid = split(frames, settings['valid_fraction'], seed, selection=selection, member_dir=member_dir)
+    train, valid = split(frames, settings['valid_fraction'], seed, selection=selection, member_dir=member_dir,
+                         revisit=revisit)
     molecular_ntk = settings.get('ntk') is not None and settings['task'] == 'omol'
     if molecular_ntk:
         # omol reads charge and spin, so one NTK basis covers one charge and spin multiplicity.

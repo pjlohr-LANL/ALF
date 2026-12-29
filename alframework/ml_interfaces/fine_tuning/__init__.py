@@ -41,6 +41,8 @@ from alframework.tools.files import cached_sha256, resolve_path, write_json_atom
 from alframework.tools.tasks import alf_task, alf_join_task, configured_executor
 
 DEVICES = ('cpu', 'cuda')
+#: Number of fine-tuned copies when the ML configuration omits n_models.
+DEFAULT_N_MODELS = 4
 # Where shard_atoms puts each frame's labels, as MACE's extended XYZ names them.
 ENERGY_KEY, FORCES_KEY, STRESS_KEY = 'REF_energy', 'REF_forces', 'REF_stress'
 LINEAGE = 'fine_tune_lineage.json'
@@ -84,7 +86,7 @@ def fine_tune_settings(ML_config, master_directory=None):
     for key, value in list(settings.items()):
         if key.endswith('_file') and key not in model_files and isinstance(value, str) and value:
             settings[key] = str(resolve_path(value, master_directory))
-    n_models = settings.setdefault('n_models', 4)
+    n_models = settings.setdefault('n_models', DEFAULT_N_MODELS)
     # One copy suits a run that chooses frames by the model's own uncertainty; the coordinator refuses one for a run
     # whose acquisition reads the copies' disagreement (alframework.samplers.acquisition.uses_spread).
     integer(n_models, 'fine_tune.n_models', minimum=1)
@@ -104,6 +106,8 @@ def fine_tune_settings(ML_config, master_directory=None):
             raise ValueError(f"fine_tune.adapter {settings['adapter']!r} does not support training_selection. "
                              "Remove training_selection or choose an adapter that applies it.")
         settings['training_selection'] = validate_training_selection(ML_config)
+    if '_revisit' in ML_config:
+        settings['_revisit'] = ML_config['_revisit']
     return settings
 
 
@@ -220,10 +224,10 @@ def _training_shards(settings, h5_dir, h5_path, current_h5_id):
                                              required=ev_units(energy, force, stress))
 
 
-def split_frames(frames, fraction, seed, *, selection=None, member_dir=None):
+def split_frames(frames, fraction, seed, *, selection=None, member_dir=None, revisit=None):
     """Training and validation frames, split with a copy's seed by :func:`alframework.tools.splits.random_split`, with
-    every element in training. With ``selection``, read frames with ``include_frame_ids=True`` and supply the
-    copy's ``member_dir`` for the selection manifest. Validation frames are held out before selection."""
+    every element in training. With ``selection`` or ``revisit``, read frames with ``include_frame_ids=True``
+    and supply the copy's ``member_dir``. Validation frames are held out before selection."""
     from alframework.tools.splits import keep_elements_in_training, random_split
     if len(frames) < 2:
         raise ValueError(f'Fine-tuning with a recorded split needs at least 2 labeled structures, not {len(frames)}.')
@@ -236,6 +240,10 @@ def split_frames(frames, fraction, seed, *, selection=None, member_dir=None):
         rows = select_rows(selection, [frames[i].info['alf_frame'] for i in train],
                            [frames[i].numbers for i in train], member_dir, split_seed=seed, structures=structures)
         train = train[rows]
+    if revisit is not None:
+        from alframework.tools.revisit_frames import write_revisit_rows
+
+        write_revisit_rows(member_dir, revisit, (frames[i].info['alf_frame'] for i in train))
     return [frames[i] for i in train], [frames[i] for i in valid]
 
 
@@ -363,7 +371,7 @@ def write_lineage(ensemble_dir, settings, shards, completed=None):
         adapter=settings['adapter'], **adapter.identity(),
         # The adapter's settings include its defaults, so the record says exactly what ran.
         settings={key: value for key, value in getattr(adapter, 'settings', settings).items()
-                  if key not in ('adapter', 'foundation_model')},
+                  if key not in ('adapter', 'foundation_model', '_revisit')},
         shards=[os.path.basename(shard) for shard in shards],
         seeds=[member_seed(settings, member) for member in range(settings['n_models'])],
         completed=completed, written=time.time())
@@ -415,7 +423,7 @@ def fine_tune_ensemble(ML_config, h5_dir, model_path, current_training_id, gpus_
     return completed, int(current_training_id)
 
 
-@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
+@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection', 'revisit_frames'),
           validate_config=validate_fine_tune_config)
 def fine_tune_ensemble_task(ML_config, h5_dir, model_path, current_training_id, gpus_per_node=None,
                             h5_path=None, current_h5_id=None, master_directory=None):
@@ -450,7 +458,7 @@ def _fine_tune_member_layout(ML_config):
     return (ML_config.get('fine_tune') or {}).get('device', 'cuda'), 1, 1
 
 
-@alf_join_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection'),
+@alf_join_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection', 'revisit_frames'),
                validate_config=validate_fine_tune_config, member_layout=_fine_tune_member_layout)
 def fine_tune_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id, gpus_per_node=None,
                                       master_directory=None, member_retries=1, h5_path=None, current_h5_id=None):

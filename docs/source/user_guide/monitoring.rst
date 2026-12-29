@@ -71,7 +71,13 @@ file when you move a run. For ``status.txt``, the directory is
 * ``selected-<shard>-<number>.pkl`` holds the sampled structures and
   builder metadata needed to start new trajectories.
 
-ALF removes older files as it promotes models. Increasing ``recent_rounds``
+Each ensemble member stores ``revisit_rows.json`` in its model directory.
+ALF uses these records to build the index. It ignores older indexes that
+included held-out frames. If it cannot verify all members' splits when
+building an index, the other recipes supply the structures until a later
+model has eligible frames.
+
+ALF removes older saved frames as it promotes models. Increasing ``recent_rounds``
 cannot restore discarded frames. Enabling revisits partway through a run
 only makes subsequently saved frames available. The label files alone
 lack the information needed to reconstruct them.

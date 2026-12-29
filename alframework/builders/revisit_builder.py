@@ -1,8 +1,8 @@
 """Start new trajectories from frames that sampling already sent to QM.
 
 ``revisit_builder_task`` returns one such frame per molecule ID. When ALF promotes a model, the coordinator
-lists saved frames with converged labels in recent shards (:mod:`alframework.tools.revisit_frames`).
-These can include frames held out of training. Use the task as a recipe of
+lists recent saved frames in every member's final training split (:mod:`alframework.tools.revisit_frames`).
+Use the task as a recipe of
 :func:`alframework.builders.adaptive_builder.adaptive_builder_task` alongside a recipe that can build new
 structures before any sampled frames are available.
 
@@ -62,13 +62,12 @@ def revisit_builder_task(moleculeids, builder_config, status_path, current_model
             shards, default 2), ``shake`` (standard deviation of each displacement in Å, default 0) and
             ``seed`` (default 0). Displacements respect the constraints on the atoms.
         status_path (str): The run's status file; the frames are beside it.
-        current_model_id (int): The model that will run the trajectories.
+        current_model_id (int): The model whose training rows determine which frames are eligible.
     """
     frames = published_frames(status_path, current_model_id, recent_rounds(builder_config))
     if not frames:
-        raise ValueError(f'No label that model {current_model_id:04d} trained on in the last '
-                         f'{recent_rounds(builder_config)} rounds came from sampling, so there is no frame to start '
-                         'from.')
+        raise ValueError(f'No saved frame in the last {recent_rounds(builder_config)} shards belongs to every '
+                         f'training split for model {current_model_id:04d}. Use another recipe until one qualifies.')
     weights = draw_weights([frame['score'] for frame in frames], builder_config.get('prefer_uncertain', True))
     structures = []
     for moleculeid in moleculeids:

@@ -317,13 +317,16 @@ class SamplerCoordinator(BatchedSubmitter):
             self._window = number
         return windowed_config(sampler_config, self._windows, number)
 
-    def submit(self, molecule_object, input_dicts):
-        """Submit (or buffer) one structure; in cohort mode, admit it to a cohort first."""
+    def submit(self, molecule_object, input_dicts, *, current_model_only=False):
+        """Submit or buffer one structure. With ``current_model_only``, skip it if a cohort needs an older model."""
         if self._states is not None:
             resolve_selected_state(molecule_object, self._states, self._admission_ordinal)
             self._admission_ordinal += 1
         if self.pool is not None:
             model_id = _lookup("current_model_id", input_dicts)
+            # A revisit source was checked against the current model. An older cohort may have held it out.
+            if current_model_only and self.pool.would_use_older_model(molecule_object, model_id):
+                return
             molecule_object.update_metadata({"sampling_model_id": self.pool.admit(molecule_object, model_id)})
         elif self.multi_trajectory:
             molecule_object.update_metadata({"sampling_model_id": _lookup("current_model_id", input_dicts)})

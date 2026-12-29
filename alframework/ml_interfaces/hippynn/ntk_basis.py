@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from alframework.ml_interfaces.hippynn.training_selection import source_positions, training_groups
 from alframework.tools.config import finite_float, integer
 from alframework.tools.files import cached_sha256, write_json_atomic
 from alframework.tools.label_hdf5 import shard_fingerprint
@@ -22,19 +23,11 @@ def capture_training_split(database, original_indices, *, species_key, coordinat
                            energy_key, force_key):
     """Capture the train rows before a distributed trainer can release the split arrays."""
     train = database.splits["train"]
-    selected = np.isin(original_indices, train["indices"].cpu().numpy())
-    if selected.sum() != len(train["indices"]) or len(np.unique(original_indices)) != len(original_indices):
-        raise ValueError("Cannot identify the HIPPYNN training rows by their database indices.")
-
+    positions = source_positions(database, original_indices)
     files = {}
-    start = 0
-    for path, group, count in database.alf_frame_groups:
-        stop = start + count
-        rows = np.flatnonzero(selected[start:stop]).tolist()
-        if rows:
-            files.setdefault(path, []).append({"path": group, "rows": rows})
-        start = stop
-    if start != len(original_indices) or not files:
+    for path, group, rows in training_groups(database, positions, len(original_indices)):
+        files.setdefault(path, []).append({"path": group, "rows": rows})
+    if not files:
         raise ValueError("The HIPPYNN source groups do not match the original training database.")
 
     keys = {"species": species_key, "coordinates": coordinates_key, "cell": cell_key,
@@ -42,7 +35,7 @@ def capture_training_split(database, original_indices, *, species_key, coordinat
     dtypes = {role: str(train[key].dtype).split(".")[-1] for role, key in keys.items()
               if role in {"coordinates", "cell"} and key is not None}
     sources = [{"path": path, **shard_fingerprint(path), "groups": groups} for path, groups in files.items()]
-    return {"keys": keys, "dtypes": dtypes, "files": sources, "training_structure_count": int(selected.sum())}
+    return {"keys": keys, "dtypes": dtypes, "files": sources, "training_structure_count": len(positions)}
 
 
 def _checkpoint_fingerprint(directory):

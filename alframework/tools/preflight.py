@@ -217,7 +217,7 @@ def check_reloaded_stages(configs, builder, sampler, qm, ml, status):
     ):
         validate_task_config(task, stage_config, configs.master)
         config.build_input_dict(task.func, [dict.fromkeys(given), *configs.as_list(), status], raise_on_fail=True)
-    check_revisits(builder, configs.builder, sampler, configs.sampler, configs.master)
+    check_revisits(builder, configs.builder, sampler, configs.sampler, configs.master, ml, configs.ML)
 
 
 def check_workflow(master, builder_config, sampler_config, qm_config, ml_config, *, debug=False,
@@ -259,7 +259,7 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
                                 for key in ('builder_task', 'sampler_task', 'QM_task', 'ML_task'))
     validate_task_config(builder, builder_config, master)
     validate_task_config(sampler, sampler_config, master)
-    check_revisits(builder, builder_config, sampler, sampler_config, master)
+    check_revisits(builder, builder_config, sampler, sampler_config, master, ml, ml_config)
     for line in config_keys.unread_key_warnings(written, dict(builder=builder, sampler=sampler, QM=qm, ML=ml), master):
         print('Warning: ' + line, flush=True)
 

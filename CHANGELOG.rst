@@ -300,11 +300,13 @@ Improvements
   QM per trial. Recipes can change a builder's settings or select different
   builders. Use factors to adjust choices independently. ALF records
   the draws on each structure and restores the counts on restart.
-- Start new trajectories from recently labeled frames with
-  ``revisit_builder_task``, a recipe of the adaptive builder. Frames held
-  out of training can also be revisited. Set ``min_time`` explicitly in
-  the sampler configuration. Single-structure and multi-trajectory
-  samplers record ``ranking_score`` for selected frames.
+- Start new trajectories with ``revisit_builder_task``, a recipe of the
+  adaptive builder. It draws recent sampled frames in every ensemble
+  member's training split after filtering and selection. If an older
+  model lacks these records, other recipes handle all draws until a
+  new model has eligible frames. Set ``min_time`` explicitly in the sampler
+  configuration. Single-structure and multi-trajectory samplers record
+  ``ranking_score`` for selected frames.
 - Set ``selection_mode: "shuffled"`` in the external geometry builder to use
   every frame once before repeating any, across the bootstrap and all later
   models. ``--test_builder`` reports how many structures repeat a source
