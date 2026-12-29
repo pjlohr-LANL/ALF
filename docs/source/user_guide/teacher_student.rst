@@ -9,7 +9,8 @@ distillation: the student learns to reproduce the teacher on the structures ALF'
 at a fraction of the teacher's cost to run.
 
 Storage, training, sampling, and promotion work exactly as with QM labels. Only the labeling task
-changes. Only ground-state energies and forces are supported.
+changes. Teachers support ground-state energies and forces. For fully periodic cells they can
+also supply stress.
 
 The teacher is a pretrained checkpoint as its authors publish it, such as MACE-MP-0 or
 uma-s-1p2p1. A model that ALF has fine-tuned isn't a supported teacher; use it directly instead,

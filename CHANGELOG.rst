@@ -1,8 +1,6 @@
 ALF Changelog
 =============
 
-This log starts with the migration to Python 3.14.
-
 Unreleased
 ----------
 
@@ -67,8 +65,9 @@ Existing Labels And Electronic States
   forces when the output shows a rotation. To preserve the input frame,
   use ``NO_REORIENT TRUE`` in ``rem`` or, depending on the Q-Chem version,
   ``SYM_IGNORE TRUE`` or ``POINT_GROUP_SYMMETRY FALSE``.
-- **Check VASP labels with explicit charge or spin settings.** If ``input``
-  specified ``charge``, ``nelect`` or ``nupdown``, ``ase_workflow_task`` and
+- **Check VASP labels with explicit charge or spin settings.** VASP treats
+  ``nupdown: -1`` as unset. If ``input`` specified ``charge``, ``nelect`` or
+  a nonnegative ``nupdown``, ``ase_workflow_task`` and
   ``ase_calculator_task`` didn't store the charge or multiplicity these set,
   so the shards read as neutral singlets. Energies and forces are unaffected.
   The labels store the state VASP ran. If a model reads charge or spin, or a
@@ -82,6 +81,13 @@ Existing Labels And Electronic States
   were labeled with the QM configuration's values. If your files have
   either in their comment lines, labels change: start a separate label
   directory, or set ``keep_stored_state: false`` to reproduce earlier ones.
+- **Check units and cells before training on imported labels.** HIPPYNN
+  training and HIPPYNN, MACE and UMA fine-tuning reject declared units
+  other than eV for energy, eV/Å for forces and eV/Å³ for stress. Older
+  shards without unit declarations are still accepted. Check the values
+  and convert them if needed. Stress targets require finite, nonsingular
+  cells periodic in all three directions. HIPPYNN also requires a
+  right-handed cell for stress.
 
 Starting Structures And Example Settings
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -157,16 +163,16 @@ Teachers And Fine-Tuning
   first step still contributed 96% of the average after 45 steps, 41% after
   900 and 1% after 4,500. ALF now derives ``fine_tune.ema_decay`` from the
   number of steps. Set it to ``0.999`` to reproduce earlier copies.
-- **Name the head of a MACE teacher that has several.** MACE used a head
-  called "default", or else the first, whatever ``teacher.task`` said, and a
-  restart could switch heads without notice. Such a model needs
-  ``teacher.options.head``, and ``teacher.task`` is refused for MACE. Remove
-  ``task``. If it was meant to pick a head, relabel in a separate label
-  directory. To continue a run, name the head its labels came from. The error
-  at startup names that head, and ALF compares it with the stored labels. If
-  ALF still refuses, because the stored labels record a ``task`` or MACE isn't
-  installed on the coordinator, set ``teacher.allow_mixed_labels`` to true
-  after checking the head.
+- **Name the head of a MACE teacher that has several.** Set
+  ``teacher.options.head`` and remove ``teacher.task``. Earlier runs that
+  omitted the head used the one called "default", or the first if none had
+  that name. ``teacher.task`` had no effect. If you intended a different
+  head, relabel in a separate directory. Otherwise, specify the original
+  head. If the coordinator cannot inspect the checkpoint, the worker
+  checks the head when it loads the model. A restart can still fail if
+  stored labels record a ``task`` or ALF cannot verify the old head.
+  Use ``teacher.allow_mixed_labels`` only after verifying the source of
+  those labels. It permits mixing different reference methods.
 - **MACE copies fine-tuned with** ``swa`` **are sampled from their second
   stage.** ALF loaded the first stage's ``mace.model`` and never used
   ``mace_stagetwo.model``, the model MACE trains last. This also applies to
@@ -176,21 +182,26 @@ Teachers And Fine-Tuning
   ``python -m alframework.ml_interfaces.ntk.mace <copy's directory>``.
 - **Retrain copies of MACE models that read charge and spin.** Fine-tuning
   dropped the charge and multiplicity stored with each label, so ions and
-  open-shell structures trained as neutral singlets. To sample another state
-  than a neutral singlet, set ``charge`` and ``spin`` in
-  ``batched_calculator_options``. Most MACE foundation models take neither
-  and are unaffected.
+  open-shell structures trained as neutral singlets. The batched ensemble
+  applies one state to every structure. Set ``charge`` and ``spin``
+  (multiplicity) in ``batched_calculator_options`` to change the defaults
+  of 0 and 1. For these models, LAMMPS uses a neutral singlet and MACE
+  NTK fitting requires neutral singlets. Models that read neither setting
+  reject both options.
 - **Rename** ``fine_tune`` **settings that belong to another model family.**
   A setting the chosen adapter doesn't read had no effect. With
   ``learning_rate`` set for UMA, which calls it ``lr``, copies trained at the
-  default rate. Such a setting stops the run at startup, and the error names
-  the one to use. To keep what earlier rounds did, remove the setting.
+  default rate. ALF rejects settings specific to another family at startup
+  and suggests equivalents when available. Other unrecognized names trigger
+  a warning. Remove the ignored setting to keep earlier behavior.
 - **Check MACE copies fine-tuned with a** ``replay_file``. MACE replaced
-  ``learning_rate``, ``ema_decay`` and ``mace_options.loss`` with 1e-4,
-  0.99999 and ``"universal"``. The first two settings apply now, and the
-  default decay is the documented 0.9999. Any other ``loss`` stops the run.
-  To reproduce earlier copies, remove ``learning_rate`` and ``loss``, and set
-  ``mace_options.ema_decay`` to ``0.99999``.
+  ``learning_rate``, ``mace_options.ema_decay`` and ``mace_options.loss`` with
+  1e-4, 0.99999 and ``"universal"``. ALF honors the first two settings and
+  defaults the decay to 0.9999. To reproduce earlier copies, remove
+  ``learning_rate`` and ``mace_options.loss`` and set ``mace_options.ema_decay``
+  to ``0.99999``. Replay requires the ``"universal"`` loss and rejects
+  ``fine_tune.E0s`` set to ``"average"``. Use ``"estimated"`` or supply
+  isolated-atom energies.
 
 NTK Bases And Force Scores
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -214,6 +225,13 @@ NTK Bases And Force Scores
 Sampling And Run Completion
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- **Check neighbor searches in batched HIPPYNN and MACE runs.**
+  ``batched_calculator_options.neighbor_backend`` defaults to ``"auto"``,
+  including for ground-state HIPPYNN NTK. ALF uses ALCHEMI's cell list
+  when available or TorchSim's linked cell list on the model's device.
+  HIPPYNN falls back to ASE without TorchSim. The order of summation
+  can change slightly. To keep the earlier search, set ``neighbor_backend``
+  to ``"ase"`` for HIPPYNN or ``"torchsim"`` for MACE.
 - **Check runs that sampled in several threads of one process.** This needs a
   Parsl ``ThreadPoolExecutor`` with ``max_threads`` above 1 for the samplers.
   Trajectories sampled side by side by the multi-trajectory sampler shared one
@@ -240,10 +258,12 @@ Sampling And Run Completion
   reproduce them, set ``friction_per_fs`` to 0 and add ``fix langevin`` with
   ``zero yes`` to ``lammps.commands``.
 - **Check the location of the UDD bias weight.** The single-structure and
-  multi-trajectory MLMD tasks reject a top-level ``udd_bias_weight`` that
-  they previously ignored. Remove it to reproduce an unbiased run or put it under
-  ``MLMD_calculator_options`` to apply the bias. The dedicated
-  ``simple_udd_sampling_task`` still accepts the top-level setting.
+  multi-trajectory MLMD samplers reject a top-level ``udd_bias_weight`` that
+  they previously ignored. Remove it to reproduce an unbiased run or put it
+  under ``MLMD_calculator_options`` to apply the bias. The dedicated
+  ``simple_udd_sampling_task`` accepts either location and rejects conflicting
+  values. With NeuroChem, omit the bias or set the weight to zero. Use
+  ``force_mean`` or ``force_max`` for acquisition. NeuroChem lacks ``force_rms``.
 - **Check the final model when a run reaches its label budget.** ALF used
   to exit with code 0 at ``maximum_stored_labels`` even if the last training
   failed or was interrupted. Check the status file. If ``current_model_id``
@@ -308,9 +328,33 @@ choose a ``training_selection.method``.
 
 For a custom selector, set ``method`` to the function's dotted import path.
 
+Training Targets And Periodic Stress
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- If one dataset holds several reference methods, give each method its
+  own columns. Map stored column names to methods in ``label_references``
+  in the master configuration. ``--check_config`` warns when the mapping
+  includes several methods and reports the selected columns. ALF rejects
+  training targets from different methods.
+- To store stress from a supported labeler, including a MACE or UMA
+  teacher, add ``"stress": ["stress", "system", 1.0]`` to ``properties_list``
+  for labels in eV/Å³. Use a fully periodic cell and six finite components
+  in ASE Voigt order (``xx, yy, zz, yz, xz, xy``). For CPU PySCF, set
+  ``periodic.df`` to ``"fftdf"``. For VASP, use ``isif`` of at least 2.
+- To train a ground-state HIPPYNN model on stress, set ``stress_key`` and
+  ``cell_key`` to the corresponding dataset names. When fine-tuning, set
+  ``fine_tune.stress_key`` only if the source model trained on stress and
+  use that model's key. For MACE or a periodic UMA task, use
+  ``fine_tune.stress_dataset``. NTK fits omit stress.
+
 Batched Sampling
 ^^^^^^^^^^^^^^^^
 
+- TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
+  For periodic HIPPYNN models, ensemble members with the same cutoff share
+  the selected pairs. Distance checks reuse the neighbor list when it
+  covers the batch. Batched HIPPYNN inference uses less memory to compute
+  forces from energy gradients and preserves custom force outputs.
 - Optimize several ground-state reaction paths together with
   ``alframework.samplers.batched_reactive.batched_reactive_task``. Each path
   proposes at most one image for labeling, the highest-ranked eligible
@@ -331,6 +375,8 @@ Building And Labeling Structures
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - Build a nonperiodic coordination complex with ``metal_complex_builder_task``.
+  Omit ``parameters.crest_sampling`` or set it to ``false`` so energies
+  match the returned geometries.
   ALF draws a weighted Architector input and selects the lowest-energy
   successful conformer by default. It passes the complex's charge and
   multiplicity to the labeler. Preview both examples in
@@ -338,13 +384,16 @@ Building And Labeling Structures
   Architector and its xTB bindings in a separate environment.
 - Set ``selection_mode: "shuffled"`` in the external geometry builder to use
   every frame once before repeating any, across the bootstrap and all later
-  models. ``--test_builder`` reports how many structures repeat a source
-  frame. The default, ``"deterministic_hash"``, is unchanged and can repeat
-  frames.
+  models in an uninterrupted run. A restart can skip frames as ALF advances
+  past molecule IDs it may have used. ``--test_builder`` reports how many
+  structures repeat a source frame. The default, ``"deterministic_hash"``,
+  can repeat frames.
 - Use ``ase_calculator_task`` with the ``ams`` extra to label molecules with
   ADF or fully periodic cells with BAND, including stress. The PLAMS adapter
   passes each structure's charge and multiplicity and checks electronic
-  convergence. QM workers need a licensed AMS installation.
+  convergence. Changing the capitalization of PLAMS keywords alone does
+  not block a restart. ALF rejects two spellings of the same keyword in
+  one block. QM workers need a licensed AMS installation.
 
 Run Diagnostics And Tests
 ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -358,9 +407,10 @@ Run Diagnostics And Tests
   reports the task error and increments ``lifetime_failed_ML_tasks``.
   Sampling continues with the previous model while the run is still
   collecting labels.
-- ``--check_config`` now catches missing arguments and misplaced options for
-  built-in batched loaders before ALF submits sampling tasks. For local
-  novelty, put the wrapped loader's options in ``base_options``.
+- ``--check_config`` catches missing arguments and misplaced options for
+  built-in batched loaders. Set ``device`` at the top level of the sampler
+  configuration. The worker passes it to built-in and custom loaders.
+  For local novelty, put the wrapped loader's options in ``base_options``.
 - Use ``python -m pytest -m "not real_qm and not real_model"`` to check
   ALF without solving a QM problem or running a neural network potential.
   The full suite retains real solver, training and checkpoint tests.
@@ -374,41 +424,49 @@ Bug Fixes
 Startup, Storage And Restarts
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ALF and ``--check_config`` refuse, before Parsl starts, a missing or
-  unusable ``bootstrap_set``, ``model_path``, ``h5_path`` or ``status_path``,
-  a ``finite_bootstrap`` other than true or false (``"false"`` turned it on),
-  a ``plotting_utility`` that doesn't load, and ``parallel_samplers`` or
-  ``target_queued_QM`` of 0 or less, which left a run idle. Setting either to
-  0 during active learning still pauses the run.
-- A mistaken edit to a configuration file no longer ends a run. ALF refuses
-  limits that aren't numbers, stage settings the task rejects, and a missing
-  required setting, and keeps the previous configuration. Settings read only
-  at startup, such as ``h5_path``, ``status_path`` and
-  ``maximum_stored_labels``, keep their starting value with a warning. At
-  startup and with ``--check_config``, ALF also refuses a missing or
-  non-numeric ``parallel_samplers``, ``target_queued_QM`` or ``minimum_QM``,
-  which stopped a run after its nodes had started.
+- ALF checks stored label settings at startup and with ``--check_config``.
+  If the method or label schema conflicts with the stored one, restore
+  the original settings or start a separate label directory.
+- Before Parsl starts, ALF checks for a nonempty ``status_path``, numbered
+  paths for ``model_path`` and ``h5_path``, and a ``plotting_utility`` that
+  loads if specified. ``minimum_QM`` must be a number. ``parallel_samplers``
+  and ``target_queued_QM`` must start above zero. Setting either to zero
+  during active learning still pauses the run.
+- A run starting with neither labels nor a model needs a positive
+  ``bootstrap_set``. For a finite bootstrap this must be an integer.
+  ``finite_bootstrap`` must be a Boolean. The string ``"false"`` used to
+  turn it on.
+- ALF keeps the previous configuration if an edit removes a required
+  setting, gives a nonnumeric limit or fails a task's validation. Changes
+  to startup settings such as ``h5_path``, ``status_path`` and
+  ``maximum_stored_labels`` trigger a warning and leave their values unchanged.
 - A bootstrap whose labels all fail to converge stops before storing
   anything, and a restart labels it again. ALF stored an empty shard, or
   kept the failed results of a finite bootstrap, so every restart failed
   too. To recover a run with an empty ``data-0000.h5``, delete that file and
   set ``current_h5_id`` to 0 in the status file.
-- A bootstrap whose QM or builder tasks all crash stops after
-  ``bootstrap_set`` failures without one label. It built new structures
-  forever. It waits for running labels first, and doesn't count builders that
-  ended with their allocation.
+- An ordinary bootstrap stops launching new seeds after ``bootstrap_set``
+  failures without a converged label. ALF waits for work in progress and
+  excludes builders lost with their worker or allocation from this count.
+  A finite bootstrap can replace failed seeds with up to ``bootstrap_spares``
+  extra seeds.
 - A bootstrap with ``"partial_policy": "full_only"`` QM batches no longer
   stalls when periodic and nonperiodic structures wait in separate batches
   that can't fill. ALF submits them partly filled, as it does in active
   learning.
-- Runs with ``label_storage_batch_size`` or ``data_by_reference: "labels"``
-  store labels when only some carry a ``molecule_id``. Publishing the shard
-  failed, also after a restart. A label without one reads as empty text, as
-  it does in a shard stored at once.
-- A run stopped by Ctrl-C, ``SIGTERM`` or an error keeps the labels and the
-  training that finished since its last poll. They were lost, and with
-  ``poll_interval`` at its default of 60 seconds that could be a minute of
-  finished QM work.
+- With ``label_storage_batch_size``, publishing a shard succeeds even when
+  only some labels carry a ``molecule_id``. Missing IDs read as empty text.
+  This also applies after a restart and when passing labels by reference,
+  for example with
+  ``{"label_storage_batch_size": 10, "data_by_reference": {"labels": true}}``.
+- On Ctrl-C, ``SIGTERM`` or an error, ALF tries to save labels and training
+  results completed since the last poll. It allows about 10 seconds to
+  collect finished QM results. Check the shutdown message for the number
+  of completed tasks whose results were lost.
+- With ``retraining.counts`` set to ``"sampled"``, a trajectory with several
+  selected frames counts once, when the last QM task finishes, even if
+  some tasks failed or earlier frames were already stored. After a restart,
+  a partially recovered trajectory does not count as complete.
 - Species tracking skips a malformed frame and keeps counts and examples
   from other results. For new species, ``first_model`` records the sampling
   model's number, using the number in the molecule ID only as a fallback.
@@ -436,9 +494,10 @@ Builders And Reaction Paths
   the whole cell. NEB also checks the reactant, not just the product and the
   images between them. Reactions without periodic boundaries keep their paths.
 - The defect-crystal builder searches the whole cell for interstitial sites.
-  In a cell that isn't orthogonal it searched only part of it, and in a
-  primitive fcc cell it put the interstitial on an atom. Discard such
-  structures. Orthogonal cells get the same sites as before.
+  Its old grid used only the diagonal entries of the cell matrix, so it
+  could miss sites in skewed or rotated cells. In a primitive fcc cell it
+  put the interstitial on an atom. Discard such structures. The grid is
+  unchanged for cells aligned with the coordinate axes.
 
 PySCF, GPU4PySCF And PySEQM
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -489,19 +548,21 @@ VASP And Quantum ESPRESSO
 - With ``kpoint_spacing_A_inv``, ``VASP_ase_calculator_task`` labels molecules
   in a box at the Γ point, so one run can label them beside crystals and
   slabs. These structures failed.
-- ``VASP_ase_calculator_task`` refuses a charged molecule in a box that isn't
-  cubic, and a charged slab with ``slab_dipole_correction``, before VASP
-  starts. VASP stops on the dipole correction for these, so every such label
-  failed after its job had launched. Use a cubic box, or set
-  ``molecule_dipole_correction`` to ``false``.
+- ``VASP_ase_calculator_task`` checks charged structures before starting
+  VASP. A charged molecule needs a cubic box when ``ldipol`` is enabled.
+  To disable the automatic correction, set ``molecule_dipole_correction``
+  to ``false`` and omit ``ldipol`` from ``input``. For charged slabs from the
+  surface builder, use a separate run with ``slab_dipole_correction`` set
+  to ``false``.
 - With Quantum ESPRESSO, a structure whose ``mult`` is 1 fails if
   ``input_data`` sets a nonzero ``tot_magnetization``, as other conflicts
   between a structure's state and ``input_data`` do. It ran with the
   configured magnetization, and its label was stored as a singlet. Relabel
   such structures.
-- ALF stops at startup if ``input_dft`` names a Quantum ESPRESSO hybrid
-  functional, such as ``"hse"``. Every such label failed after ``pw.x`` had
-  finished, because ASE doesn't read the final energy of a hybrid run.
+- ASE cannot read the final energy of a Quantum ESPRESSO hybrid calculation.
+  ALF rejects recognized hybrids such as ``"hse"`` in ``input_dft`` at startup.
+  If only the output identifies the hybrid, the label fails after ``pw.x``
+  runs. Use a functional without exact exchange.
 - Quantum ESPRESSO's ``CONTROL`` and ``SYSTEM`` sections in ``input_data``
   work in any letter case. ALF dropped them unless they were lower case,
   without a warning, so settings such as ``tefield`` never reached ``pw.x``.
@@ -523,8 +584,7 @@ Sampling And Uncertainty
   missing or null calculator options as an empty dictionary.
 - Ensemble UDD keeps its signed weight convention. Use a negative
   ``udd_bias_weight`` for exploration. Earlier examples used a positive
-  weight, which favors agreement. The single-trajectory UDD task now
-  accepts the weight in ``MLMD_calculator_options`` or at the top level.
+  weight, which favors agreement.
 - ALF rejects invalid UDD settings and checks for at least two members
   when using ensemble disagreement for acquisition or a nonzero bias.
   A zero weight also disables the bias when using gap-seeking.
@@ -538,9 +598,11 @@ Sampling And Uncertainty
   become infinite or NaN fails. The ASE engine and the single-structure
   sampler could send its broken geometry to QM. The other strategies and
   engines already stopped such trajectories.
-- Single-trajectory ASE sampling now supports ``force_rms``. ASE computes
+- The single-structure sampler supports ``force_rms`` with ASE. ASE computes
   spreads and UDD in double precision to avoid spurious disagreement
-  between identical single-precision predictions.
+  between identical single-precision predictions. ALF keeps the confining
+  well separate from the list of ASE calculators so reusing the list
+  cannot add the well as an ensemble member.
 - HIPPYNN ensembles reject elements missing from a member's one-hot
   encoder. A zero-radius well now gives zero force at its origin.
 - Frames chosen by ``cohort_top_k`` and by ``reactive_sampling`` keep a
@@ -578,8 +640,10 @@ LAMMPS
   atoms. ALF says so, at startup if the configuration shows it, instead of
   reporting that LAMMPS and the evaluator load different models. A finite
   molecule on one rank still runs.
-- LAMMPS retains the UDD energy below the bias force threshold and
-  rejects nonfinite values in its initial model consistency check.
+- When the standard deviation of member energies is at or below
+  ``udd_bias_eps`` (default 1e-12 eV), LAMMPS sets the UDD force to zero
+  and retains the bias energy. The initial model consistency check rejects
+  nonfinite values.
 - LAMMPS can load the ``lammps_model.pt`` that ``build_lammps_pickle``
   saves. Every load failed, and for models trained with
   ``electrostatics_flag`` the file left out the Coulomb energy. Rebuild the
@@ -600,12 +664,16 @@ Model Training And Checkpoints
   ``alframework.ml_interfaces.hippynn.compat``.
 - Ground-state HIPPYNN training reads shards where only some groups have
   ``topology_atom_ids``.
-- HIPPYNN training and HIPPYNN, MACE and UMA fine-tuning keep every element
-  in each copy's training set. If all frames with a rare element were held
-  out, that copy had no fitted atomic energy for it, and the copies could
-  disagree by thousands of eV. One such frame moves to training. Other
-  splits are the same as before for the same seed. Retrain ensembles whose
-  uncertainty is very large for one element that few labels contain.
+- When fine-tuning a ground-state HIPPYNN checkpoint, ALF uses the
+  ``energy_key`` and ``force_key`` columns chosen in ``fine_tune`` even when
+  the original model's columns are also present. Check which targets
+  earlier copies used and retrain any that used the wrong reference method.
+- HIPPYNN training and HIPPYNN, MACE and UMA fine-tuning try to keep every
+  element in each copy's training set. If a rare element appears only in
+  held-out frames, ALF moves or swaps a frame into training. If this
+  would empty a split or leave another element uncovered, ALF warns and
+  continues. The missing atomic energy can cause large disagreements
+  between copies. Label more structures containing that element and retrain.
 - HIPPYNN members trained with ``gpus_per_member`` above 1 train until
   ``max_epochs`` or until they stop improving, as on one GPU. They stopped
   after ``termination_patience`` + 1 epochs even while still improving, or
