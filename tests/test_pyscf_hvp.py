@@ -13,7 +13,7 @@ from alframework.qm_interfaces import pyscf
 from alframework.qm_interfaces.hessian_labels import probes
 from alframework.testing import check_labeler_task
 from alframework.tools.molecules import MoleculesObject
-from tests.helpers.ase_qm import FakeSCF, distinct_gradient, with_fake_scf
+from tests.helpers.ase_qm import FakeSCF, distinct_gradient, translation_invariant, with_fake_scf
 
 GROUND = {"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0]}
 FULL = {**GROUND, "hessian": ["matrix", "atomic_matrix", 1.0]}
@@ -34,7 +34,7 @@ def _label(method):
 def test_pyscf_reuses_one_response_operator_for_all_probes_without_a_full_hessian(monkeypatch, method):
     calls = []
     matrix = np.arange(36).reshape(6, 6)
-    matrix = matrix + matrix.T + np.diag(np.arange(6))
+    matrix = translation_invariant(matrix + matrix.T + np.diag(np.arange(6)))
 
     def gen_hop():
         calls.append("gen_hop")
@@ -114,11 +114,36 @@ def test_pyscf_gives_an_isolated_atom_zero_curvature_in_every_direction(monkeypa
     assert result.get_metadata()["label_source"]["isolated_atom_hessian"] == "zero"
 
 
+@pytest.mark.science
+@pytest.mark.parametrize("method, properties", [("native", FULL), ("native", PROJECTED), ("native_hvp", PROJECTED)])
+@pytest.mark.parametrize("scale, error, accepted", [(1., 0.005, True), (1., 0.1, False), (1e-4, 1., True)])
+def test_pyscf_refuses_a_hessian_that_gives_a_rigid_translation_a_force(monkeypatch, method, properties, scale, error,
+                                                                        accepted):
+    # An integration grid's error sits on an atom's own block. The matrix stays symmetric and the SCF converged.
+    # The last case is a molecule held together so weakly that the same relative error is negligible in eV/Å².
+    matrix = np.random.default_rng(4).normal(size=(6, 6))
+    matrix = translation_invariant(matrix + matrix.T)
+    matrix[3:, 3:] += error * np.linalg.norm(matrix) * np.eye(3) / np.sqrt(3)
+    matrix *= scale
+    hessian = SimpleNamespace(kernel=lambda: matrix.reshape(2, 3, 2, 3).transpose(0, 2, 1, 3),
+                              gen_hop=lambda: (lambda v: matrix @ v, matrix.diagonal()))
+    with_fake_scf(monkeypatch, FakeSCF(gradient=distinct_gradient(2), Hessian=lambda: hessian))
+    config = {"hessian": {"method": method}, **({"hessian_probes": PROBES} if "hvp" in properties else {})}
+    molecule = pyscf.label_pyscf_molecule(MoleculesObject(Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]]), "mol-1"),
+                                          config, properties)
+    assert molecule.check_convergence() == accepted, molecule.get_metadata()
+    if not accepted:
+        assert "translationally invariant" in molecule.get_metadata()["qm_error"]
+        assert "finite_difference" in molecule.get_metadata()["qm_error"]
+        assert not {"hessian", "hvp"} & set(molecule.get_results())
+
+
 def test_pyscf_recomputes_a_cached_hessian_after_products_at_another_geometry(monkeypatch):
     from alframework.qm_interfaces.pyscf.calculator import PySCFCalculator
 
     atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
-    hessian = SimpleNamespace(kernel=lambda: np.ones((2, 2, 3, 3)), gen_hop=lambda: (lambda v: v, np.ones(6)))
+    pair = np.array([[1., -1.], [-1., 1.]])[:, :, None, None] * np.ones((3, 3))
+    hessian = SimpleNamespace(kernel=lambda: pair, gen_hop=lambda: (np.zeros_like, np.ones(6)))
     with_fake_scf(monkeypatch, FakeSCF(gradient=distinct_gradient(2), Hessian=lambda: hessian))
     calc = PySCFCalculator()
     calc.calculate(atoms, ["forces", "hessian"])
@@ -136,7 +161,7 @@ def test_a_failed_pyscf_request_cannot_reuse_products_from_other_directions(monk
     from alframework.qm_interfaces.pyscf.gpu4pyscf import GPU4PySCFDependencyError
 
     atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
-    hessian = SimpleNamespace(gen_hop=lambda: (lambda v: v, np.ones(6)))
+    hessian = SimpleNamespace(gen_hop=lambda: (np.zeros_like, np.ones(6)))
     with_fake_scf(monkeypatch, FakeSCF(Hessian=lambda: hessian))
     calc = PySCFCalculator()
     calc.calculate(atoms, hvp_directions=np.ones((1, 2, 3)))

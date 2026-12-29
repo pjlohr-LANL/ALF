@@ -20,6 +20,7 @@ from alframework.tools.label_arrays import assemble_label_arrays
 from alframework.tools.label_validation import check_properties_list, validate_label
 from alframework.tools.molecules import MoleculesObject
 from tests.helpers import quadratic_labeler
+from tests.helpers.ase_qm import translation_invariant
 
 WATER = Atoms("OH2", positions=[[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]])
 GROUND = {"energy": ["energy", "system", 1.0], "forces": ["forces", "atomic", 1.0]}
@@ -500,6 +501,64 @@ def test_a_failed_displacement_fails_the_label_and_names_it():
     assert "stand-in failure" in molecule.get_metadata()["qm_error"]
 
 
+@pytest.mark.parametrize("properties, jumped, named", [
+    (PROJECTED, "probe-1+", "probe-1"), (FULL, "atom-2-y-", "atom-2-y"), (PROJECTED, None, "probe-")])
+def test_finite_differences_refuse_a_converged_calculation_on_another_electronic_state(monkeypatch, properties, jumped,
+                                                                                       named):
+    # Another state's forces, on one displaced calculation or on the undisplaced one. All report convergence.
+    def label(molecule_object, QM_config, properties_list):
+        label = quadratic_labeler.single_task(molecule_object, QM_config, properties_list)
+        name = "mol-test" if jumped is None else f"mol-test__{jumped}"
+        if label.get_moleculeid() == name:
+            label.get_results()["forces"][1, 0] += 0.3
+        return label
+
+    monkeypatch.setattr(quadratic_labeler, "jump", label, raising=False)
+    config = fd_config("jump", **({"hessian_probes": PROBES} if properties is PROJECTED else {}))
+    result = label_with_finite_differences(MoleculesObject(WATER.copy(), "mol-test"), config, properties)
+    assert not result.check_convergence()
+    assert named in result.get_metadata()["qm_error"] and "electronic state" in result.get_metadata()["qm_error"]
+    assert not {"hessian", "hvp"} & set(result.get_results())
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("step", [0.005, 0.02])
+def test_finite_differences_accept_the_anharmonicity_of_a_stiff_bond(monkeypatch, step):
+    # A Morse bond as stiff as a triple bond, compressed, where the third derivative is largest.
+    depth, width, length, distance = 9.8, 2.7, 1.1, 1.0
+
+    def label(molecule_object, QM_config, properties_list):
+        bond = np.subtract(*molecule_object.get_atoms().positions[::-1])
+        r = np.linalg.norm(bond)
+        decay = np.exp(-width * (r - length))
+        pull = 2 * depth * width * decay * (1 - decay) * bond / r
+        molecule_object.store_results({"energy": depth * (1 - decay)**2, "forces": np.array([pull, -pull])})
+        molecule_object.set_converged_flag(True)
+        return molecule_object
+
+    monkeypatch.setattr(quadratic_labeler, "morse", label, raising=False)
+    config = dict(fd_config("morse"), finite_difference={"step": step})
+    frame = MoleculesObject(Atoms("N2", positions=[[0, 0, 0], [distance, 0, 0]]), "mol-test")
+    result = label_with_finite_differences(frame, config, FULL)
+    assert result.check_convergence(), result.get_metadata()
+    decay = np.exp(-width * (distance - length))
+    stretch = 2 * depth * width**2 * decay * (2 * decay - 1)
+    np.testing.assert_allclose(result.get_results()["hessian"][0, 0, :, 0], [stretch, -stretch], rtol=0.01)
+
+
+def test_finite_differences_accept_force_noise_on_an_atom_that_feels_no_force(monkeypatch):
+    rng = np.random.default_rng(0)
+
+    def label(molecule_object, QM_config, properties_list):
+        molecule_object.store_results({"energy": 0., "forces": rng.normal(scale=1e-3, size=(1, 3))})
+        molecule_object.set_converged_flag(True)
+        return molecule_object
+
+    monkeypatch.setattr(quadratic_labeler, "noise", label, raising=False)
+    result = label_with_finite_differences(MoleculesObject(Atoms("He"), "mol-test"), fd_config("noise"), FULL)
+    assert result.check_convergence(), result.get_metadata()
+
+
 def test_finite_difference_config_is_checked_with_the_inner_labelers():
     validate_finite_difference_config(fd_config("single_task", hessian_probes=PROBES), {"properties_list": PROJECTED})
     with pytest.raises(ValueError, match="stores none"):
@@ -539,7 +598,8 @@ def test_pyscf_hessians_convert_from_atom_pair_blocks_in_hartree_per_bohr_square
     from types import SimpleNamespace
     from alframework.qm_interfaces.pyscf.calculator import PySCFCalculator
 
-    expected = symmetric(n_atoms)  # eV/Å², [atoms, 3, atoms, 3]
+    # eV/Å², [atoms, 3, atoms, 3]
+    expected = translation_invariant(symmetric(n_atoms).reshape(3 * n_atoms, -1)).reshape(n_atoms, 3, n_atoms, 3)
     # PySCF's layout is [atoms, atoms, 3, 3]. With three atoms the two layouts have the same shape.
     native = np.empty((n_atoms, n_atoms, 3, 3))
     for a, i, b, j in np.ndindex(expected.shape):
@@ -559,7 +619,7 @@ def test_pyscf_projects_the_converted_hessian_and_times_only_the_requested_deriv
     from tests.helpers.ase_qm import FakeSCF, with_fake_scf
 
     now = 0.0
-    matrix = symmetric(3)
+    matrix = translation_invariant(symmetric(3).reshape(9, 9)).reshape(3, 3, 3, 3)
 
     def kernel():
         nonlocal now

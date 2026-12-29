@@ -337,7 +337,9 @@ Curvature Scoring And Hessian Training
 - **Label ground-state Hessians.** Store full matrices or Hessian-vector
   products and their directions. Set ``hessian.method`` to choose native
   derivatives or finite differences of forces. Molecular PySCF on CPU and
-  compatible ASE calculators can compute products directly.
+  compatible ASE calculators can compute products directly. ALF fails a label
+  if PySCF's integration grid distorts the Hessian, or if a displaced
+  calculation appears to have reached another electronic state.
 - **Train ground-state HIPPYNN on curvature.** Set ``hessian_key`` for full
   matrices or both ``hvp_key`` and ``hvp_probe_key`` for stored products and
   directions. To continue an existing Hessian loss, match the source

@@ -198,6 +198,11 @@ def _system_kind(atoms):
     raise ValueError(f"PySCFCalculator needs all or none of the directions periodic, not pbc={pbc.tolist()}.")
 
 
+#: Largest translational residual accepted from a PySCF Hessian (:func:`_check_translation`): a fraction of the
+#: derivative's own size, or this many eV/Å² per unit displacement where the whole Hessian is weak.
+TRANSLATION_FRACTION, TRANSLATION_FLOOR = 0.02, 0.1
+
+
 def _hessian_values(raw, shape, nist):
     """Check a matrix or vector in the backend's own layout and convert from Hartree/Bohr² to eV/Å²."""
     values = np.asarray(raw)
@@ -207,6 +212,23 @@ def _hessian_values(raw, shape, nist):
     if not np.isfinite(converted).all():
         raise GPU4PySCFOutputError("PySCF returned non-finite Hessian data.")
     return converted
+
+
+def _check_translation(values, atom_axis, displacement):
+    """Refuse a Hessian, or products of one, that gives a rigid translation a restoring force.
+
+    Moving a whole molecule changes no force, so the values sum to zero over the atoms. The integration grid
+    breaks this in PySCF's Hessians, slightly for GGAs and badly for some meta-GGAs and for heavier atoms, even
+    when the SCF is converged and the matrix symmetric. The sum is close to the error of the derivative itself.
+    ``displacement`` is the norm of the directions behind ``values``, which puts both forms on one scale.
+    """
+    size, residual = np.linalg.norm(values), np.linalg.norm(values.sum(axis=atom_axis))
+    if residual > max(TRANSLATION_FRACTION * size, TRANSLATION_FLOOR * displacement):
+        raise GPU4PySCFOutputError(
+            "PySCF's Hessian is not translationally invariant. Summed over the atoms it should vanish, but the sum is "
+            f"{residual / size:.1%} of its size, and ALF accepts {TRANSLATION_FRACTION:.0%}. The integration grid is "
+            "too coarse for second derivatives with this functional and these elements. Set QM_config.hessian.method "
+            "to 'finite_difference' with a finite_difference_step, or raise grids_level.")
 
 
 class PySCFCalculator(_ElectronicStateCalculator):
@@ -419,9 +441,13 @@ class PySCFCalculator(_ElectronicStateCalculator):
                 products = np.empty_like(directions)
                 for product, direction in zip(products, directions, strict=True):
                     product[:] = _hessian_values(action(direction.ravel()), (3 * n,), nist).reshape(n, 3)
+                _check_translation(products, 1, np.linalg.norm(directions))
                 return products
             raw = _to_numpy(mf.Hessian().kernel(), cupy)
-            return _hessian_values(raw, (n, n, 3, 3), nist).transpose(0, 2, 1, 3)
+            matrix = _hessian_values(raw, (n, n, 3, 3), nist).transpose(0, 2, 1, 3)
+            # A matrix holds the products along its 3N unit vectors.
+            _check_translation(matrix, 0, np.sqrt(3 * n))
+            return matrix
         except GPU4PySCFError:
             raise
         except Exception as exc:

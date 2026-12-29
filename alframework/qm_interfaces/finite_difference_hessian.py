@@ -23,6 +23,10 @@ batching: a labeler that takes ``molecule_objects`` gets the center and the 2k o
 
 The structure's own energy and forces are those of the undisplaced calculation. A failed displaced calculation
 fails the label, naming the displacement in ``qm_failed_stage``.
+
+Every calculation can converge and still leave a wrong difference, if one of them finds another electronic state.
+The undisplaced forces show it at no cost: on one smooth energy surface, F(x + εv) + F(x - εv) - 2 F(x) is of order
+ε², while a jump in the forces stays whole. :func:`check_one_surface` fails the label on such a jump.
 """
 
 from copy import deepcopy
@@ -42,6 +46,11 @@ from alframework.tools.tasks import alf_task
 
 #: The block that holds the displacement step.
 SETTING = 'finite_difference'
+#: Largest |F(x + εv) + F(x - εv) - 2 F(x)| on an atom, as a fraction of the frame's largest
+#: |F(x - εv) - F(x + εv)| and per Å of step. Anharmonicity makes this fraction grow in proportion to the step.
+BEND_PER_STEP = 25.0
+#: The same quantity in eV/Å below which it is force noise, as for an atom that feels no force.
+BEND_FLOOR = 0.01
 #: Only the wrapper reads these keys.
 OWN_KEYS = ('inner_task', SETTING, PROBES)
 
@@ -129,6 +138,26 @@ def displacements(n_atoms, form, step, directions=None):
                 axes.append((f'atom-{atom}-{"xyz"[coordinate]}', unit))
     return [(f'{name}{sign}', sign_value * step * direction)
             for name, direction in axes for sign, sign_value in (('+', 1.0), ('-', -1.0))]
+
+
+def check_one_surface(forces, step):
+    """Raise ``ValueError`` if a displaced pair and the center can't lie on one smooth energy surface.
+
+    ``forces`` maps ``center`` and the names of :func:`displacements` to forces ``[atoms, 3]`` in eV/Å. The largest
+    difference over the whole frame sets the scale, because a single move can change the forces very little.
+    """
+    names = [name[:-1] for name in forces if name.endswith('+')]
+    change = max(np.linalg.norm(forces[f'{name}-'] - forces[f'{name}+'], axis=1).max() for name in names)
+    limit = max(BEND_FLOOR, BEND_PER_STEP * step * change)
+    bends = {name: np.linalg.norm(forces[f'{name}+'] + forces[f'{name}-'] - 2 * forces['center'], axis=1).max()
+             for name in names}
+    worst = max(bends, key=bends.get)
+    if bends[worst] > limit:
+        raise ValueError(f'The forces at {worst}+, {worst}- and the center are not on one smooth energy surface: '
+                         f'|F+ + F- - 2 F0| reaches {bends[worst]:.3g} eV/Å on an atom, and the limit at a step of '
+                         f'{step:g} Å is {limit:.3g} eV/Å. One of the calculations may have converged to a different '
+                         'electronic state. Check their SCF solutions, or use a smaller finite-difference step if '
+                         'they agree.')
 
 
 def _arguments(function, molecules, QM_config, properties_list, task_inputs):
@@ -225,6 +254,7 @@ def label_with_finite_differences(molecule_object, QM_config, properties_list, *
                 raise ValueError(f'Expected finite real forces of shape ({len(atoms)}, 3) for {name}.')
             forces[name] = force.astype(float, copy=False)
         stage = 'differences'
+        check_one_surface(forces, step)
         center = by_id[frame_id]
         if form == 'projected':
             products = np.stack([(forces[f'probe-{j}-'] - forces[f'probe-{j}+']) / (2 * step)

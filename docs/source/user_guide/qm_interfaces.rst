@@ -1359,6 +1359,13 @@ Native Derivatives
   PySCF datasets for nonzero one-atom derivatives. Relabel affected structures in a separate
   directory. When using ``PySCFCalculator.calculate`` directly, each call clears the previous
   results, including derivatives computed for a different geometry or set of directions.
+
+  PySCF's Hessian can carry a large error from the integration grid, most often with meta-GGA functionals and
+  with heavier atoms, although the SCF converges and the matrix is symmetric. Moving a whole molecule changes
+  no force, so the matrix and its products should sum to zero over the atoms, and what remains is close to the
+  error of the label. ALF fails the label if this remainder exceeds both 2% of the derivative's size and
+  0.1 eV/Å². If labels fail this way, set ``hessian.method`` to ``finite_difference``, or raise ``grids_level``
+  and check a few structures of each composition.
 - For ``ase_calculator_task``, a generic calculator can support either native method or both.
   For ``native``, advertise the ASE property ``hessian`` or provide ``get_hessian(atoms)``.
   For ``native_hvp``, provide ``get_hessian_vector_products(atoms, directions)``. Both the
@@ -1403,6 +1410,13 @@ A custom labeler can return results in any order. Return
 each ID once with its original geometry and atom order. ALF checks these before computing differences.
 A failed displaced calculation fails the frame. Check ``qm_failed_stage`` for the displacement
 and ``qm_error`` for the reason the force labeler reported.
+
+**Electronic states.** The undisplaced and displaced calculations must follow one electronic state. If one of them
+converges to another, its forces jump, and the difference divides that jump by 2ε. ALF compares each pair of
+displaced forces with the undisplaced ones and fails the frame if \|F(x + εv) + F(x - εv) - 2F(x)\| on any atom
+exceeds both 0.01 eV/Å and 25 ε, with ε in Å, times the frame's largest \|F(x - εv) - F(x + εv)\|. Then
+``qm_failed_stage`` is ``differences`` and ``qm_error`` names the displacement. The limit follows the anharmonicity
+of the energy, so a smaller step detects smaller jumps. The check misses jumps below the limit.
 
 **Restarts.** ALF records the effective method, stored form and any probe count and seed.
 Finite differences also record the displacement step, inner task and its label source.
