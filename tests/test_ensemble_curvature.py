@@ -12,11 +12,17 @@ def test_ensemble_curvature_defaults_to_zero_probes_and_orthogonal_directions():
     assert curvature.curvature_settings({"hessian_probes": 4}) == (4, 0, "orthogonal")
 
 
-def test_ensemble_curvature_refuses_unknown_directions_before_evaluating_members():
+@pytest.mark.parametrize("options, problem", [
+    ({"probes": 2, "method": "unknown"}, "hessian_probe_method.*unknown"),
+    ({"probes": 0}, "probes.*positive integer.*0"),
+    ({"probes": -1, "method": "gaussian"}, "probes.*positive integer.*-1"),
+    ({"probes": True}, "probes.*positive integer.*True"),
+])
+def test_ensemble_curvature_checks_probes_before_evaluating_members(options, problem):
     torch = pytest.importorskip("torch")
     x = torch.zeros((1, 3), requires_grad=True)
-    with pytest.raises(ValueError, match="hessian_probe_method.*unknown"):
-        curvature.ensemble_curvature(lambda: pytest.fail("unexpected model call"), x, [1], 2, 0, method="unknown")
+    with pytest.raises(ValueError, match=problem):
+        curvature.ensemble_curvature(lambda: pytest.fail("unexpected model call"), x, [1], seed=0, **options)
 
 
 @pytest.mark.science
@@ -63,13 +69,16 @@ def test_ensemble_curvature_uses_shared_isotropic_directions_without_changing_th
 
 
 @pytest.mark.science
-def test_ensemble_probes_cover_each_structure_once_and_ignore_constant_and_linear_terms():
+@pytest.mark.parametrize("trainable", [None, "offset", "slope"])
+def test_ensemble_probes_cover_each_structure_once_and_ignore_constant_and_linear_terms(trainable):
     torch = pytest.importorskip("torch")
     x = torch.zeros((8, 3), dtype=torch.float64, requires_grad=True)
+    offset = torch.zeros(2, requires_grad=trainable == "offset")
+    slope = torch.ones(2, requires_grad=trainable == "slope")
 
     def energies():
-        yield torch.zeros(2)
-        yield torch.stack((x[0].sum(), x[1:].sum()))
+        yield offset
+        yield slope * torch.stack((x[0].sum(), x[1:].sum()))
         # Off-diagonal terms occur twice in each matrix. Sum of squares is 22 and 32, respectively.
         yield torch.stack((x[0, 0].square() + 3 * x[0, 1] * x[0, 2], 4 * x[1, 2] * x[7, 0]))
 
@@ -79,6 +88,18 @@ def test_ensemble_probes_cover_each_structure_once_and_ignore_constant_and_linea
         # Across the three members, Var(0, 0, a) = 2 a² / 9.
         assert row["uncertainty"]["ensemble_hessian"] == pytest.approx(math.sqrt(2 * total / 9) / d)
         assert row["uncertainty"]["ensemble_hvp_rms"] == pytest.approx(math.sqrt(2 * total / (9 * d)))
+
+
+def test_ensemble_curvature_propagates_autograd_errors():
+    torch = pytest.importorskip("torch")
+    x = torch.ones((1, 3), requires_grad=True)
+
+    def reject_derivative(gradient):
+        raise RuntimeError("unsupported derivative")
+
+    x.register_hook(reject_derivative)
+    with pytest.raises(RuntimeError, match="unsupported derivative"):
+        curvature.ensemble_curvature(lambda: (x.square().sum(), -x.square().sum()), x, [1], 2, 0)
 
 
 @pytest.mark.science

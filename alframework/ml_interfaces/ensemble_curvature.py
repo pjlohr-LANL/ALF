@@ -13,6 +13,8 @@ from alframework.tools.probes import gaussian_probes
 
 #: Per-element and per-product-component RMS spreads in eV/Å².
 ENSEMBLE_CURVATURE_SIGNALS = ("ensemble_hessian", "ensemble_hvp_rms")
+#: Ensemble-specific options. NTK loaders share the probe count but use their own directions.
+ENSEMBLE_PROBE_OPTIONS = ("hessian_probe_method", "hessian_probe_seed")
 #: Probe family for ensemble scoring when the sampler requests a positive count.
 DEFAULT_HESSIAN_PROBE_METHOD = "orthogonal"
 #: Bound the number of running means held on the scoring device for each Cartesian component.
@@ -83,20 +85,27 @@ def _probe_blocks(counts, probes, seed, positions, method=DEFAULT_HESSIAN_PROBE_
         yield torch.cat([directions[n] for n in counts], dim=1).to(positions.device)
 
 
-def _products(gradient, positions, directions):
-    """Differentiate the energy gradient along each probe. Constant and linear terms have zero curvature."""
+def _position_derivative(value, positions, direction=None, **options):
+    """A constant energy or a linear energy's gradient can depend on trainable parameters alone."""
     import torch
 
-    if not gradient.requires_grad:
-        yield from torch.zeros_like(directions)
-    else:
-        for index, direction in enumerate(directions):
-            yield torch.autograd.grad(gradient, positions, direction, retain_graph=index + 1 < len(directions))[0]
+    if value.requires_grad:
+        derivative, = torch.autograd.grad(value, positions, grad_outputs=direction, allow_unused=True, **options)
+        if derivative is not None:
+            return derivative
+    return torch.zeros_like(positions)
+
+
+def _products(gradient, positions, directions):
+    """Differentiate the energy gradient along each probe."""
+    for index, direction in enumerate(directions):
+        yield _position_derivative(gradient, positions, direction, retain_graph=index + 1 < len(directions))
 
 
 def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT_HESSIAN_PROBE_METHOD):
     """Return both curvature signals for each packed frame.
 
+    Call this function only with a positive probe count. Loaders skip scoring when the count is zero.
     For each block, ``energies()`` yields independent graphs of the member energies in eV as functions
     of the same packed ``positions`` in Å. The mean of v vᵀ is the identity in expectation for random
     probes and exactly over the complete scaled Cartesian basis. The corresponding mean of ‖A v‖² is
@@ -104,6 +113,7 @@ def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT
     """
     import torch
 
+    probes = integer(probes, "probes", minimum=1)
     counts = tuple(map(int, counts))
     squared = torch.zeros_like(positions)
     finite = torch.ones((), dtype=torch.bool, device=positions.device)
@@ -111,8 +121,7 @@ def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT
         means = torch.zeros_like(directions)
         members = 0
         for members, energy in enumerate(energies(), 1):
-            gradient = (torch.autograd.grad(energy.sum(), positions, create_graph=True)[0]
-                        if energy.requires_grad else torch.zeros_like(positions))
+            gradient = _position_derivative(energy.sum(), positions, create_graph=True)
             # A constant or linear term can have a nonfinite value but a zero second derivative.
             finite &= energy.detach().isfinite().all() & gradient.detach().isfinite().all()
             for mean, product in zip(means, _products(gradient, positions, directions), strict=True):

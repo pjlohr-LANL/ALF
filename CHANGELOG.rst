@@ -638,8 +638,13 @@ VASP And Quantum ESPRESSO
 Sampling And Uncertainty
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-- Samplers reject requests for ensemble curvature from ALF's ASE loaders
-  and NeuroChem at startup. Custom calculators can supply their own scores.
+- The single-structure MLMD and UDD tasks reject probe settings they would
+  otherwise ignore. To score ensemble curvature, use ``mlmd_trajectories_task``
+  with a compatible batched loader. ALF's ASE loaders and NeuroChem reject
+  curvature terms at startup. Custom calculators can supply their own scores.
+- The ensemble curvature helper requires a positive probe count and handles
+  constant and linear energy terms with trainable parameters. A sampler
+  probe count of zero still disables scoring.
 - Frame metadata reports each of ``Ecrit``, ``Fcrit`` and ``Fmcrit`` when
   its signal and cutoff are available. Omitting ``Escut`` used to clear both
   force flags, and omitting ``Fscut`` cleared the energy flag. Eligibility

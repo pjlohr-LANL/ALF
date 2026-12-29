@@ -20,9 +20,12 @@ The QM configuration still determines which labels a selected frame receives.
 
 For the multi-trajectory sampler (``mlmd_trajectories_task``), use the
 batched ground-state HIPPYNN loader with at least two members and a packed
-engine such as TorchSim. ALF's ASE ensemble loaders and NeuroChem do not
-supply these scores. A custom ASE calculator can report its own scores
-through ``alf_uncertainty``. The following sampler fragment selects a frame
+engine such as TorchSim. The single-structure MLMD and UDD tasks reject
+probe settings even when you only want to record scores. ALF's ASE ensemble
+loaders and NeuroChem do not supply these scores. A custom ASE calculator
+can report its own scores through ``alf_uncertainty``.
+
+The following sampler fragment selects a frame
 when either the force spread or the curvature score passes its cutoff.
 
 .. code-block:: json
@@ -76,9 +79,13 @@ product component, then averages over directions and components.
 
 Both scores have units of eV/Å². They rank equal-sized frames identically
 and need different cutoffs. A high score measures disagreement and gives
-no information about the sign of the curvature. The scores can drive
-ordinary ranking or cohort selection with ``top_k`` or ``fps``. They supply
-no update rows for ``adaptive_ntk`` and do not change the forces used for MD.
+no information about the sign of the curvature. Scoring leaves the forces
+used for MD unchanged.
+
+With ``top_k``, curvature can rank the frames in a cohort. With ``fps``, it
+can filter candidates before farthest-point sampling chooses among them by
+pair-distance diversity. This selector requires nonperiodic molecules of
+one composition. Ensemble scores provide no update rows for ``adaptive_ntk``.
 
 Choosing Directions
 ~~~~~~~~~~~~~~~~~~~
