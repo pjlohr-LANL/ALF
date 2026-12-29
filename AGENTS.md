@@ -128,7 +128,8 @@ Paths in the table are relative to `alframework/`, and the docs pages are in `do
 - Install UMA in its own environment with `python -m pip install -e ".[teacher-uma]" --no-binary lmdb`. Add
   `tests,pyscf` for the UMA CI job. HIPPYNN and fairchem-core need different Torch versions, and MACE and UMA
   have needed different e3nn versions. Keep `full` and `teacher-mace` out of the UMA worker environment.
-- CI tests Python 3.14 in separate base, HIPPYNN, engines, MACE, UMA and LAMMPS jobs. Mirror the job that
+- CI tests Python 3.14 in separate base, HIPPYNN, engines, MACE, UMA, NEB and LAMMPS jobs. The NEB job installs a
+  TorchSim commit newer than the release the others use. Mirror the job that
   matches your change in `.github/workflows/unit-tests.yml`. Use `python -m pytest --durations=20` for timings.
   Tests default to headless plotting and PNG for HIPPYNN's training plots. Explicit PDF exports still use PDF.
 - ALF supports HIPPYNN development. Load historical checkpoints with `load_checkpoint` or `load_saved_tensors` from

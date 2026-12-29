@@ -124,6 +124,10 @@ install the Python packages that ALF can pull in directly:
    * - ``torchsim``
      - ``torch-sim-atomistic``
      - The TorchSim dynamics engine.
+   * - ``neb``
+     - A pinned ``torch-sim-atomistic`` development revision
+     - Batched reaction paths with ``batched_reactive_task``. It also runs the TorchSim dynamics engine. See
+       :ref:`Batched reaction paths <neb-install>`.
    * - ``vesin``
      - ``vesin``
      - Vesin's neighbor search, ``neighbor_backend: "vesin"``, for the pair list of batched HIPPYNN
@@ -197,6 +201,24 @@ missing from the Python 3.14 wheel pinned by fairchem.
 Use the UMA interpreter for the QM workers when UMA labels structures, or for the ML
 and sampler workers when fine-tuning UMA. The :doc:`../examples/polymer_clusters` example
 runs a UMA teacher and a HIPPYNN student on one machine.
+
+.. _neb-install:
+
+**Batched reaction paths.** ``batched_reactive_task`` needs NEB functions that follow
+TorchSim 0.8.0. The ``neb`` extra fetches a tested commit with Git. Install it in the
+sampler worker environment:
+
+.. code-block:: bash
+
+   python -m pip install -e ".[neb]"
+
+The commit has the same version number as the release, so pip keeps a TorchSim 0.8.0 that
+is already installed. Replace it with:
+
+.. code-block:: bash
+
+   python -m pip install --force-reinstall --no-deps \
+       "torch-sim-atomistic @ git+https://github.com/TorchSim/torch-sim@63b82a1cf16080f94b7b4fe0f833ec5e1de57e53"
 
 .. _gpu4pyscf-cuda-libraries:
 

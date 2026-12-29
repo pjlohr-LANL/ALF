@@ -1,8 +1,9 @@
 """Evaluate an ensemble of TorchSim models on a whole batch, for ALF's batched sampling engines.
 
 Fine-tuned MACE and UMA copies are both TorchSim models, so their ``batched_calculator`` loaders
-build their models and hand them to :class:`TorchSimBatchedEnsemble`. Nothing imports Torch or
-TorchSim until an ensemble is built.
+build their models and hand them to :class:`TorchSimBatchedEnsemble`. In the other direction,
+:func:`ensemble_mean_model` presents any ``batched_calculator`` ensemble to TorchSim's own workflows as
+one model. Nothing imports Torch or TorchSim until an ensemble or a model is built.
 """
 
 
@@ -58,3 +59,30 @@ class TorchSimBatchedEnsemble:
             energies.append(output['energy'].detach().reshape(state.n_systems).to(self.dtype))
             forces.append(output['forces'].detach().reshape(len(state.positions), 3).to(self.dtype))
         return torch.stack(energies), torch.stack(forces)
+
+
+def evaluate_state(evaluator, state):
+    """An ensemble's member energies [models, systems] and forces [models, atoms, 3] for a TorchSim state, in the
+    state's precision and on its device. Its structures must share one set of periodic directions."""
+    energies, forces = evaluator.evaluate(state.atomic_numbers, state.positions, state.cell.transpose(-1, -2),
+                                          state.pbc.reshape(-1, 3)[0], state.n_atoms_per_system.tolist())
+    return energies.detach().to(state.positions), forces.detach().to(state.positions)
+
+
+def ensemble_mean_model(evaluator, device):
+    """The mean energies and forces of a ``batched_calculator`` ensemble as one TorchSim model."""
+    import torch
+    from torch_sim.models.interface import ModelInterface
+
+    class EnsembleMean(ModelInterface):
+        def __init__(self):
+            super().__init__()
+            self._device, self._dtype = torch.device(device), torch.float64
+            self._compute_forces, self._compute_stress = True, False
+            self._memory_scales_with = 'n_atoms'
+
+        def forward(self, state, **kwargs):
+            energies, forces = evaluate_state(evaluator, state)
+            return {'energy': energies.mean(0), 'forces': forces.mean(0)}
+
+    return EnsembleMean()
