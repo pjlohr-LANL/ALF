@@ -390,6 +390,8 @@ Batched Sampling
   ``batched_calculator_options``. Choose state energies, gaps or half the
   squared gap. Each target has its own scores, independent of the state
   driving the trajectory. The half-squared gap uses eV²/Å² for both scores.
+  All targets share orthogonal probes by default. Set
+  ``"hessian_probe_method": "gaussian"`` for independent Gaussian draws.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it

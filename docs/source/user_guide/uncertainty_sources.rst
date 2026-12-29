@@ -93,12 +93,15 @@ one composition. Ensemble scores provide no update rows for ``adaptive_ntk``.
 State And Gap Curvature
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-With ``load_hippynn_excited_state_ensemble``, a positive ``hessian_probes``
-count requires a nonempty list of distinct ``hessian_targets``. ASE, TorchSim
-and ALCHEMI score each target at acquisition checks, independently of the
-state driving the trajectory. This sampler fragment selects a frame when
-either the force spread on the propagated state or the curvature score of the
-gap passes its cutoff. It also records the scores of half the squared gap.
+With ``load_hippynn_excited_state_ensemble``, scoring is off by default.
+To enable it, set a positive ``hessian_probes`` count and list distinct
+``hessian_targets``. The multi-trajectory sampler can use the ASE, TorchSim
+or ALCHEMI engine to score each target at acquisition checks, independently
+of the state driving the trajectory.
+
+This sampler fragment selects a frame when either the force spread on the
+propagated state or the curvature score of the gap passes its cutoff. It
+also records the scores of half the squared gap.
 
 .. code-block:: json
 
@@ -125,6 +128,11 @@ gap passes its cutoff. It also records the scores of half the squared gap.
      }
    }
 
+The example uses eight orthogonal probes by default. For independent
+Gaussian probes, add ``"hessian_probe_method": "gaussian"`` alongside
+``hessian_probes``. All members and targets share the same directions.
+See `Choosing Directions`_ for the seed and how the probe count affects accuracy.
+
 Append the target name to either score, for example ``ensemble_hessian_E1``
 or ``ensemble_hvp_rms_dE12``. Use the state names in ``properties_list``.
 For a pair, put the lower state index first and follow the gap naming
@@ -138,16 +146,17 @@ negative gradient of its energy and both must use the same conversion factor.
 - ``half_squared_dE12`` uses the curvature of Δ²/2, in **eV²/Å²**.
   To express either score for Δ², multiply it by two.
 
-The example cutoffs are illustrative. Calibrate a cutoff for each target.
+The example uses a force threshold of 0.3 eV/Å (three times ``Fscut``) and
+a gap curvature threshold of 10 eV/Å². Calibrate a cutoff for each target.
 
 Near a crossing, state and gap curvatures can grow as the gap closes.
 The half-squared gap can remain smooth for an isolated pair. Its Hessian is
 :math:`g g^\mathsf{T} + \Delta (H_2 - H_1)`, with :math:`g = F_1 - F_2`.
-Away from a crossing the second term dominates, and the score is close to the
-gap times the ``dE12`` score. Frames with a wide gap then rank above frames
-near a crossing. Use ``dE12`` to compare frames over a wide range of gaps, and
-the half-squared gap for frames that already have small gaps, such as those
-from gap-seeking dynamics (see :doc:`excited_states`).
+If members predict similar gaps and agree on the first term, a large gap
+can amplify disagreement in gap curvature. Use ``dE12`` to compare frames
+over a wide range of gaps. The half-squared gap is useful for frames that
+already have small gaps, such as those from gap-seeking dynamics
+(see :doc:`excited_states`).
 
 At a zero of a smooth predicted gap only the first term remains, so the
 Hessian has rank at most one. A score alone cannot identify a conical
@@ -191,9 +200,8 @@ store. The training and scoring counts can differ.
 
 Each direction costs a product per member and target, so one check can take
 as long as many MD steps. Request only the targets you need.
-``Ncheck`` sets the number of steps
-between checks. Raise it, or lower the probe count, if scoring dominates the
-sampling time.
+``Ncheck`` sets the number of steps between checks. Raise it, or lower the
+probe count, if scoring dominates the sampling time.
 
 ALF processes one member at a time in blocks of up to 16 directions
 without storing full Hessians. It uses plain PyTorch kernels for the

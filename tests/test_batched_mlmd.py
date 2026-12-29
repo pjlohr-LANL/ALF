@@ -1222,6 +1222,16 @@ def test_excited_state_curvature_checks_the_requested_scores_before_sampling():
                   model_mode="excited_state", batched_calculator_options=options, acquisition={"strategy": "random"})
     # No gap labels, gap-spread trigger or curvature-based ranking. Diagnostics still require an ensemble.
     validate_task_config(task, config, {})
+    for method in ("orthogonal", "gaussian"):
+        explicit = dict(options, hessian_probe_method=method, hessian_probe_seed=17)
+        validate_task_config(task, dict(config, batched_calculator_options=explicit), {})
+    for change, problem in [
+        ({"hessian_probe_method": "unknown"}, "hessian_probe_method.*unknown"),
+        ({"hessian_probes": 0, "hessian_probe_method": "gaussian"}, "hessian_probes.*hessian_probe_method"),
+        ({"hessian_probes": 0}, "hessian_targets.*positive hessian_probes"),
+    ]:
+        with pytest.raises(ValueError, match=problem):
+            validate_task_config(task, dict(config, batched_calculator_options={**options, **change}), {})
     with pytest.raises(ValueError, match="hessian_targets"):
         validate_task_config(task, dict(config, batched_calculator_options=dict(properties_list=properties,
                                                                                hessian_probes=4)), {})
@@ -1333,6 +1343,7 @@ def test_batched_options_cannot_be_silently_ignored_at_startup_or_on_workers(con
     ("ntk.mace.load_mace_ntk", {"warn_low_distances": False}, "warn_low_distances"),
     ("ntk.mace.load_mace_ntk", {"hessian_probe_seed": 3}, "hessian_probe_seed"),
     ("ntk.mace.load_mace_ntk", {"hessian_probe_method": "gaussian"}, "hessian_probe_method"),
+    ("ntk.mace.load_mace_ntk", {"hessian_targets": ["E1"]}, "hessian_targets"),
     ("ntk.uma.load_uma_ntk", {"compile_networks": True}, "compile_networks"),
     ("ntk.uma.load_uma_ntk", {"device": "cuda"}, "device"),
 ])

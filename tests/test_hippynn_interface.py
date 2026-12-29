@@ -1480,9 +1480,15 @@ def test_excited_curvature_requires_the_matching_force_gradient_and_scale(two_st
 
 @pytest.mark.science
 @pytest.mark.slow
-def test_excited_curvature_matches_displaced_state_and_gap_gradients(two_state_ensemble):
+@pytest.mark.parametrize("options", [
+    pytest.param({"hessian_probes": 9}, id="default-full-basis"),
+    pytest.param({"hessian_probes": 19, "hessian_probe_method": "gaussian", "hessian_probe_seed": 17},
+                 id="gaussian-multiple-blocks"),
+])
+def test_excited_curvature_matches_displaced_state_and_gap_gradients(two_state_ensemble, options):
     """Use the ordinary model outputs to check both the gap product rule and physical units."""
     import torch
+    from alframework.ml_interfaces.ensemble_curvature import _probe_blocks
     from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator
     from alframework.testing import check_evaluator
 
@@ -1491,7 +1497,7 @@ def test_excited_curvature_matches_displaced_state_and_gap_gradients(two_state_e
     # curvature must scale by one quarter.
     properties = {key: [name, scope, 2.] for key, (name, scope, _) in _properties().items()}
     baseline = _load_evaluator(two_state_ensemble, properties)
-    model = _load_evaluator(two_state_ensemble, properties, hessian_probes=9, hessian_targets=targets)
+    model = _load_evaluator(two_state_ensemble, properties, hessian_targets=targets, **options)
     atoms = _molecule_from(two_state_ensemble)
     other = atoms.copy()
     other.positions[1] += [0.07, 0.03, 0.04]
@@ -1514,7 +1520,16 @@ def test_excited_curvature_matches_displaced_state_and_gap_gradients(two_state_e
     step = 1e-5
     for row, frame in zip(rows, frames, strict=True):
         size = 3 * len(frame)
-        shifts = (step * np.eye(size)).reshape(size, len(frame), 3)
+        if options.get("hessian_probe_method") == "gaussian":
+            # Displace along every draw, even beyond 3N and across the block boundary.
+            blocks = _probe_blocks([len(frame)], options["hessian_probes"], options["hessian_probe_seed"],
+                                   torch.as_tensor(frame.positions), method="gaussian")
+            directions = torch.cat(list(blocks)).numpy()
+            assert len(directions) == options["hessian_probes"]
+            shifts = step * directions / np.sqrt(size)
+        else:
+            # An independent Cartesian reference checks the default against the full Hessian.
+            shifts = (step * np.eye(size)).reshape(size, len(frame), 3)
         displaced = []
         for shift in np.concatenate([shifts, -shifts]):
             copy = frame.copy()
@@ -1525,8 +1540,8 @@ def test_excited_curvature_matches_displaced_state_and_gap_gradients(two_state_e
         f0, f1 = np.stack(out["state_forces"], axis=0).transpose(2, 0, 1, 3, 4)
         gradients = [-f0, -f1, f0 - f1, gap[:, :, None, None] * (f0 - f1)]
         for target, gradient in zip(targets, gradients, strict=True):
-            columns = (gradient[:size] - gradient[size:]) / (2 * step)
-            spread = np.sqrt(columns.var(axis=1).mean())
+            products = (gradient[:len(shifts)] - gradient[len(shifts):]) / (2 * step)
+            spread = np.sqrt(products.var(axis=1).mean())
             assert spread > 0
             assert row[f"ensemble_hessian_{target}"] == pytest.approx(spread, rel=1e-4)
             assert row[f"ensemble_hvp_rms_{target}"] == pytest.approx(np.sqrt(size) * spread, rel=1e-4)

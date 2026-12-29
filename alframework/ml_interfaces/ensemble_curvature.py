@@ -167,9 +167,9 @@ def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT
     For each block, ``energies()`` yields independent graphs of the member energies in eV as functions
     of the same packed ``positions`` in Å. With :func:`curvature_targets`, each member supplies a
     mapping from state index to energies. All targets reuse the forward graph and the same directions.
-    The mean of v vᵀ is the identity in expectation for random
-    probes and exactly over the complete scaled Cartesian basis. The corresponding mean of ‖A v‖² is
-    therefore the squared Frobenius norm of the Hessian disagreement A.
+    The mean of v vᵀ is the identity in expectation for random probes and exactly over the complete
+    scaled Cartesian basis. The corresponding mean of ‖A v‖² is therefore the squared Frobenius norm
+    of the Hessian disagreement A.
     """
     import torch
 
