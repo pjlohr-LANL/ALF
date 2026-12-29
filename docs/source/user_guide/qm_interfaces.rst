@@ -1412,11 +1412,23 @@ A failed displaced calculation fails the frame. Check ``qm_failed_stage`` for th
 and ``qm_error`` for the reason the force labeler reported.
 
 **Electronic states.** The undisplaced and displaced calculations must follow one electronic state. If one of them
-converges to another, its forces jump, and the difference divides that jump by 2ε. ALF compares each pair of
-displaced forces with the undisplaced ones and fails the frame if \|F(x + εv) + F(x - εv) - 2F(x)\| on any atom
-exceeds both 0.01 eV/Å and 25 ε, with ε in Å, times the frame's largest \|F(x - εv) - F(x + εv)\|. Then
-``qm_failed_stage`` is ``differences`` and ``qm_error`` names the displacement. The limit follows the anharmonicity
-of the energy, so a smaller step detects smaller jumps. The check misses jumps below the limit.
+converges to another, its forces jump, and the difference divides that jump by 2ε. ALF makes two checks on the
+calculations it already has. If either fails, the frame fails, ``qm_failed_stage`` is ``differences`` and
+``qm_error`` names the displacement.
+
+- **Forces.** ALF compares each pair of displaced forces with the undisplaced ones. The frame fails if
+  \|F(x + εv) + F(x - εv) - 2F(x)\| on any atom exceeds both 0.01 eV/Å and 25 ε, with ε in Å, times the frame's
+  largest \|F(x - εv) - F(x + εv)\|. The limit follows the anharmonicity of the energy, so a smaller step detects
+  smaller jumps.
+- **Energies.** Each displaced energy should differ from the undisplaced one by the work of the forces between them.
+  The frame fails if the two differ by more than 0.02 eV and more than 10% of the energy the displacement costs.
+  ALF also allows for the rounding of a single-precision total energy. This check needs a ground-state energy in
+  ``properties_list``, and uses the ``free_energy`` result if the labeler gives one, because the forces of
+  smeared occupations are its gradient. A labeler whose forces are not the gradient of its energy can fail it too,
+  such as SCAN in PySCF on a coarse integration grid.
+
+A change of state below both limits passes. The limits assume that the multipliers in ``properties_list`` give eV
+and eV/Å.
 
 **Restarts.** ALF records the effective method, stored form and any probe count and seed.
 Finite differences also record the displacement step, inner task and its label source.

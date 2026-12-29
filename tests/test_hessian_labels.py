@@ -521,6 +521,67 @@ def test_finite_differences_refuse_a_converged_calculation_on_another_electronic
     assert not {"hessian", "hvp"} & set(result.get_results())
 
 
+@pytest.mark.parametrize("jumped, named", [("probe-1+", "probe-1+"), ("probe-2-", "probe-2-"), ("center", "probe-")])
+@pytest.mark.parametrize("units", [1., 27.211386])
+def test_finite_differences_refuse_an_energy_jump_too_small_to_see_in_the_forces(monkeypatch, jumped, named, units):
+    # The other state lies 0.05 eV away and its forces differ by 0.01 eV/Å. The labeler may work in other units.
+    def label(molecule_object, QM_config, properties_list):
+        label = quadratic_labeler.single_task(molecule_object, QM_config, properties_list)
+        results = label.get_results()
+        if label.get_moleculeid() == ("mol-test" if jumped == "center" else f"mol-test__{jumped}"):
+            results["energy"] += offset
+            results["forces"][1, 0] += offset / 5
+        results.update(energy=results["energy"] / units, forces=results["forces"] / units)
+        return label
+
+    monkeypatch.setattr(quadratic_labeler, "jump", label, raising=False)
+    config = fd_config("jump", hessian_probes=PROBES)
+    properties = {**PROJECTED, "energy": ["energy", "system", units], "forces": ["forces", "atomic", units],
+                  "hvp": ["hvp", "atomic", units]}
+    offset = 0.
+    result = label_with_finite_differences(MoleculesObject(WATER.copy(), "mol-test"), config, properties)
+    assert result.check_convergence(), result.get_metadata()
+    offset = 0.05
+    result = label_with_finite_differences(MoleculesObject(WATER.copy(), "mol-test"), config, properties)
+    assert not result.check_convergence()
+    error = result.get_metadata()["qm_error"]
+    assert f"energy at {named}" in error and "electronic state" in error
+
+
+@pytest.mark.parametrize("stored", ["free_energy", "energy"])
+def test_finite_differences_compare_forces_with_the_free_energy_of_smeared_occupations(monkeypatch, stored):
+    # The forces are the gradient of the free energy. The energy extrapolated to zero smearing changes differently.
+    def label(molecule_object, QM_config, properties_list):
+        label = quadratic_labeler.single_task(molecule_object, QM_config, GROUND)
+        results = label.get_results()
+        results["free_energy"] = results["energy"]
+        results["energy"] += 5 * label.get_atoms().positions[0, 0]
+        return label
+
+    monkeypatch.setattr(quadratic_labeler, "smeared", label, raising=False)
+    properties = {"forces": GROUND["forces"], "hessian": FULL["hessian"], stored: GROUND["energy"]}
+    result = label_with_finite_differences(MoleculesObject(WATER.copy(), "mol-test"), fd_config("smeared"), properties)
+    assert result.check_convergence(), result.get_metadata()
+
+
+def test_finite_differences_need_no_energy_and_allow_for_single_precision_totals(monkeypatch):
+    def label(molecule_object, QM_config, properties_list):
+        label = quadratic_labeler.single_task(molecule_object, QM_config, GROUND)
+        results = label.get_results()
+        if "energy" in properties_list:
+            # Heavy elements: single precision resolves this total to 1/32 eV, and it lies halfway between two values.
+            results["energy"] = float(np.float32(results["energy"] - 281206 - 1 / 64))
+        else:
+            del results["energy"]
+        return label
+
+    monkeypatch.setattr(quadratic_labeler, "rounded", label, raising=False)
+    for properties in (FULL, {key: FULL[key] for key in ("forces", "hessian")}):
+        frame = MoleculesObject(WATER.copy(), "mol-test")
+        result = label_with_finite_differences(frame, fd_config("rounded"), properties)
+        assert result.check_convergence(), result.get_metadata()
+
+
 @pytest.mark.science
 @pytest.mark.parametrize("step", [0.005, 0.02])
 def test_finite_differences_accept_the_anharmonicity_of_a_stiff_bond(monkeypatch, step):

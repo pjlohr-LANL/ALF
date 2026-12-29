@@ -25,8 +25,10 @@ The structure's own energy and forces are those of the undisplaced calculation. 
 fails the label, naming the displacement in ``qm_failed_stage``.
 
 Every calculation can converge and still leave a wrong difference, if one of them finds another electronic state.
-The undisplaced forces show it at no cost: on one smooth energy surface, F(x + εv) + F(x - εv) - 2 F(x) is of order
-ε², while a jump in the forces stays whole. :func:`check_one_surface` fails the label on such a jump.
+The calculations already made show it. On one smooth energy surface, F(x + εv) + F(x - εv) - 2 F(x) is of order ε²,
+while a jump in the forces stays whole (:func:`check_one_surface`). Each displaced energy also differs from the center's
+by the work of the forces between them (:func:`check_energy_changes`). A stiff bond anywhere in the frame hides a
+small jump in the forces, but not one in the energy.
 """
 
 from copy import deepcopy
@@ -51,6 +53,14 @@ SETTING = 'finite_difference'
 BEND_PER_STEP = 25.0
 #: The same quantity in eV/Å below which it is force noise, as for an atom that feels no force.
 BEND_FLOOR = 0.01
+#: Largest difference in eV between a displaced energy's change and the work of the forces. The integration error, of
+#: order ε⁴, and the noise of a calculation are much smaller at the usual steps, and other states usually lie further.
+WORK_FLOOR = 0.02
+#: The same difference as a fraction of the energy the displacement costs, for large steps and large structures.
+WORK_FRACTION = 0.1
+#: Ground-state energies, first the one whose gradient the forces are: with smeared occupations, ASE's ``energy`` is
+#: extrapolated to σ → 0.
+ENERGY_KEYS = ('free_energy', 'energy', 'E0')
 #: Only the wrapper reads these keys.
 OWN_KEYS = ('inner_task', SETTING, PROBES)
 
@@ -160,6 +170,46 @@ def check_one_surface(forces, step):
                          'they agree.')
 
 
+def check_energy_changes(energies, forces, moves):
+    """Raise ``ValueError`` if a displaced energy differs from the center's by more than the work of the forces.
+
+    ``energies`` in eV and ``forces`` in eV/Å have the names of ``moves``, which gives each displacement d in Å and
+    ``None`` for the center. The parabola through the forces at -d, 0 and d gives E(d) - E(0) =
+    -d · (5 F(d) + 8 F(0) - F(-d)) / 12, up to fourth order in d.
+    """
+    center = forces['center']
+    # Single-precision models round a large total energy.
+    rounding = float(np.spacing(np.float32(abs(energies['center']))))
+    worst = None
+    for name, displacement in moves:
+        if displacement is None:
+            continue
+        opposite = forces[name[:-1] + ('-' if name.endswith('+') else '+')]
+        change = energies[name] - energies['center']
+        work = -np.sum(displacement * (5 * forces[name] + 8 * center - opposite)) / 12
+        cost = abs(np.sum(displacement * (opposite - forces[name]))) / 2
+        limit = max(WORK_FLOOR, WORK_FRACTION * cost) + rounding
+        excess = abs(change - work) / limit
+        if not excess <= 1 and (worst is None or not excess <= worst[0]):
+            worst = excess, name, change, work, limit
+    if worst is not None:
+        _, name, change, work, limit = worst
+        raise ValueError(f'The energy at {name} differs from the center by {change:.3g} eV, but the forces between them '
+                         f'account for {work:.3g} eV, and ALF accepts a mismatch of {limit:.2g} eV here. One of the '
+                         'calculations may have converged to a different electronic state. Check their SCF solutions, '
+                         "and that the labeler's forces are the gradient of its energy.")
+
+
+def _energies(by_id, moves, properties):
+    """The energy that goes with the forces of each move, in the stored unit, or ``None`` if the run stores none."""
+    stored = [key for key in ENERGY_KEYS if key in properties]
+    if not stored:
+        return None
+    results = {name: by_id[identifier].get_results() for identifier, (name, _) in moves.items()}
+    key = next(key for key in ENERGY_KEYS if all(key in values for values in results.values()))
+    return {name: float(np.squeeze(values[key])) * properties[stored[0]][2] for name, values in results.items()}
+
+
 def _arguments(function, molecules, QM_config, properties_list, task_inputs):
     parameters = inspect.signature(function).parameters
     kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
@@ -254,7 +304,13 @@ def label_with_finite_differences(molecule_object, QM_config, properties_list, *
                 raise ValueError(f'Expected finite real forces of shape ({len(atoms)}, 3) for {name}.')
             forces[name] = force.astype(float, copy=False)
         stage = 'differences'
-        check_one_surface(forces, step)
+        # The limits are in eV and Å, and a labeler may return other units, or gradients, that the multipliers convert.
+        unit = inner_properties[force_key][2]
+        stored_forces = {name: force * unit for name, force in forces.items()}
+        check_one_surface(stored_forces, step)
+        energies = _energies(by_id, moves, inner_properties)
+        if energies is not None:
+            check_energy_changes(energies, stored_forces, moves.values())
         center = by_id[frame_id]
         if form == 'projected':
             products = np.stack([(forces[f'probe-{j}-'] - forces[f'probe-{j}+']) / (2 * step)
