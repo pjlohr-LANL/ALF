@@ -48,12 +48,13 @@ In the QM configuration:
        "checkpoint": "teachers/mace-mp-0-small.model",
        "dtype": "float64"
      },
-     "batching": {"mode": "native", "batch_size": 32, "max_wait_seconds": 30.0}
+     "batching": {"batch_size": 32, "max_wait_seconds": 30.0}
    }
 
-Set ``QM_task`` to ``alframework.qm_interfaces.teacher_interface.teacher_batch_task``, which
-evaluates each batch in one pass. ``teacher_task`` labels one structure per task, alone or with
-``"mode": "sequential"``.
+Set ``QM_task`` to ``alframework.qm_interfaces.teacher_interface.teacher_batch_task``.
+Omitting ``batching.mode`` lets ALF choose the mode from the task. It uses ``native`` for
+``teacher_batch_task``, which evaluates each batch in one pass, and ``sequential`` for
+``teacher_task`` or the :ref:`finite-difference wrapper <qm-hessian-finite-differences>`.
 
 .. list-table::
    :header-rows: 1
@@ -90,9 +91,10 @@ evaluates each batch in one pass. ``teacher_task`` labels one structure per task
        different level of theory. Without it, the run stops and the error lists the heads: at startup
        where MACE is installed on the coordinator, and otherwise when a worker loads the model.
 
-``properties_list`` must contain ``energy`` (system) and may contain ``forces`` (atomic) and ``stress``
-(system), each with a unit factor of ``1.0``, since teachers give eV, eV/Å and eV/Å³. ALF stops at
-startup otherwise. This catches the Hartree factors in a QM configuration's ``properties_list``.
+In ``properties_list``, include ``energy`` (system) and optionally ``forces`` (atomic) and ``stress``
+(system). Teachers give eV, eV/Å and eV/Å³. Use a multiplier of ``1.0`` for every entry.
+ALF rejects other factors at startup, including any Hartree conversions copied from a QM run.
+
 With ``stress``, the MACE and UMA teachers compute each structure's stress in ASE's convention (see
 :ref:`qm-stress-labels`), so a student can train on it; a structure that isn't periodic in all three
 directions is marked unconverged with the reason, so build only periodic cells. ``properties_list``
@@ -100,14 +102,24 @@ decides whether stress is stored: ``options.compute_stress`` set to ``true`` mak
 stress the run doesn't store, and set to ``false`` while ``properties_list`` asks for stress, it stops
 the run at startup.
 
-ALF records the teacher's checkpoint hash, ``task``, loader and ``options.head`` in
-``alf_label_settings.json`` beside the labels. A restart or a reloaded configuration with another
-teacher, or another head of the same one, is refused, and so
-is a QM labeler started on a label directory a teacher labeled. A shard written when no label
-converged holds nothing to mix with, so a teacher's own restart accepts it.
+For :ref:`Hessian labels <qm-hessian-labels>`, include ``forces`` and either ``hessian``
+or both ``hvp`` and ``hvp_probes``. The built-in MACE and UMA teachers supply the forces
+for :ref:`finite differences <qm-hessian-finite-differences>`. In the QM configuration, set
+``hessian.method`` to ``"finite_difference"`` and give a positive ``hessian.finite_difference_step``
+in Å. If your configuration sets ``batching.mode`` to ``"native"``, remove
+that setting. The wrapper processes one frame at a time, and ``teacher_batch_task`` still
+evaluates that frame and all its displacements together.
+
+By default, ALF records the teacher's checkpoint hash, ``task``, loader and ``options.head`` in
+``alf_label_settings.json`` beside the labels. On restart or reload it refuses a different
+teacher, head or QM labeler. A teacher can resume with an empty shard from a batch where
+no labels converged. Setting ``teacher.allow_mixed_labels`` to ``true`` permits a change of
+teacher or head and records the run as mixed. The label schema and derivative settings
+must still match.
 
 How labels are judged
-   A label is converged if its energy and forces are finite, and its stress, when requested. There's
+   ALF checks that the energy and forces are finite, along with any requested stress or
+   :ref:`Hessian labels <qm-hessian-labels>`. A failed displacement fails the whole frame. There's
    no force limit, because large forces are often real and the student needs them. Use the training filters,
    ``remove_high_forces_cut`` and ``remove_high_forces_std``, to keep outliers out of training while
    keeping them stored. A structure with an element the teacher wasn't trained on is marked

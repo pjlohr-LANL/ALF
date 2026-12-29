@@ -3,34 +3,44 @@
 Simple Water With Batching
 ==========================
 
-Once :doc:`simple_water` runs, ``examples/simple_water_multi_builder`` introduces batching. Each
-``simple_multi_condensed_phase_builder_task`` builds five water structures. ALF buffers them and submits up to
-five trajectories to each ``mlmd_trajectories_task``, and TorchSim advances them together. A partial batch can
+After :doc:`simple_water`, try batching in ``examples/simple_water_multi_builder``.
+In the CPU example, one ``simple_multi_condensed_phase_builder_task`` builds
+five starting structures. ALF sends up to five trajectories to each
+``mlmd_trajectories_task``, and TorchSim advances them together.
+If fewer than five trajectories are ready, a partial batch can
 launch after five seconds.
+
+For curvature scoring or training with second derivatives, start from a fresh
+copy of the CPU example and follow :ref:`hessian-workflows`.
 
 Run It On A CPU
 ---------------
 
-``master_config_cpu.json`` uses the quickstart's PySCF labels, small HIPPYNN models, and local threads, and adds
-TorchSim on the CPU. Unlike the quickstart, it keeps going after the initial fit, so you can watch batched
-sampling select frames for labeling. Install the ``torchsim`` extra as well as ``full``, then from a fresh copy of
-the example:
+``master_config_cpu.json`` uses the quickstart's PySCF labels, small HIPPYNN models
+and local threads. It adds TorchSim on the CPU and continues sampling after the
+initial fit. Install both extras from the root of the ALF checkout.
 
 .. code-block:: bash
 
    python -m pip install -e ".[full,torchsim]"
+
+Run these commands from a fresh copy of ``examples/simple_water_multi_builder``.
+
+.. code-block:: bash
+
    python -m alframework --master master_config_cpu.json --check_config
    python -m alframework --master master_config_cpu.json --test_builder --builder_count 5
    OMP_NUM_THREADS=1 python -m alframework --master master_config_cpu.json
 
-``--check_config`` reports the batch width and that one builder task fills a sampler batch. The run labels 15
-bootstrap dimers and trains, samples batches of five trajectories with that model, labels the frames they
-select, retrains after 10 new labels, and stops at 25, in a few minutes on one core. Each sampler task writes one
-metadata file per trajectory under ``sampling_cpu/task-*/``.
+``--check_config`` reports the batch width and how many builder tasks fill a
+sampler batch. The first fit uses 15 labeled water dimers. ALF then samples up
+to five trajectories at a time and requests another fit after 10 new labels.
+The stopping threshold is 25 stored labels. A batch can take the total past
+the threshold. Look under ``sampling_cpu/task-*/`` for trajectory metadata.
 
-Models trained on so few labels can differ widely in how much they disagree, so ``mlmd_config_cpu.json`` sets
-``Fscut`` below that range and every trajectory selects a frame. That keeps the demonstration reliable, but it
-isn't a cutoff to use for real models. See :doc:`../user_guide/acquisition` for choosing cutoffs.
+The small ensemble can give widely varying uncertainties. For this demonstration,
+``mlmd_config_cpu.json`` sets ``Fscut`` to 0.005 eV/Å to encourage early
+selection. See :doc:`../user_guide/acquisition` to choose cutoffs for your run.
 
 Run It On GPUs
 --------------

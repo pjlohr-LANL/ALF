@@ -270,6 +270,34 @@ Sampling And Run Completion
   is less than ``current_training_id`` minus one, run the same command again
   to repeat the training. A failed final training now gives exit code 1.
 
+Hessian Labels And Checkpoints
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- **Check experimental finite-difference labels.** A displacement with a
+  different charge or multiplicity fails the frame. The energy check uses
+  10% of the harmonic displacement energy, correcting a factor of two,
+  and reserves the single-precision rounding allowance for single-precision
+  totals. Recheck existing labels if a displaced calculation may have
+  switched electronic states. Relabel affected frames in a separate directory.
+- **Use finite differences for periodic PySCF Hessians.** With a ``periodic``
+  block, omitting the Hessian method could pass startup and fail every
+  label. Set ``hessian.method`` to ``finite_difference`` or ``auto`` and give
+  a positive ``hessian.finite_difference_step`` in Å.
+- **Relabel isolated atoms with nonzero native PySCF Hessians.** For an
+  isolated atom, the molecular Hessian and all its products are zero.
+  Some methods previously returned nonzero values. ALF checks older
+  experimental datasets on restart. Relabel affected frames in a separate
+  directory.
+- **Check experimental HIPPYNN checkpoints before fine-tuning.** If the
+  source Hessian loss lacks recorded weights or used unit-length probes for
+  full matrices, retrain on the labels or start from a checkpoint without a
+  Hessian loss. Existing checkpoints remain usable for inference.
+- **Use consistent Hessian labels within each NTK basis.** When you set
+  ``hessian_scale``, ``NTKEstimator`` requires one label form and, for
+  projected labels, one probe count. Fit separate bases for incompatible
+  labels. Older bases with Hessian rows but no recorded label form still
+  work for scoring. Refit them before using adaptive selection.
+
 Upgrading Your Environment
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -417,6 +445,32 @@ Run Diagnostics And Tests
 - Pull requests run shared checks once in the base job and HIPPYNN
   benchmarks in the HIPPYNN job. Tests reuse trained models and render
   training plots as PNG by default.
+
+Curvature Scoring And Hessian Training
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- **Score curvature uncertainty without Hessian labels.** With the ground-state
+  NTK loaders for HIPPYNN, MACE and UMA, set
+  ``batched_calculator_options.hessian_probes`` to a positive integer. The
+  sampler reports uncertainty per Hessian element (``ntk_hessian``) and per
+  Hessian-vector product component (``ntk_hvp_rms``), both in eV/Å².
+- **Label ground-state Hessians.** Store full matrices or Hessian-vector
+  products and their directions. Set ``hessian.method`` to choose native
+  derivatives or finite differences of forces. Molecular PySCF on CPU and
+  compatible ASE calculators can compute products directly. ALF checks
+  native PySCF derivatives for translational invariance and displaced
+  calculations for changes of electronic state.
+- **Train ground-state HIPPYNN on curvature.** Set ``hessian_key`` for full
+  matrices or both ``hvp_key`` and ``hvp_probe_key`` for stored products and
+  directions. To continue an existing Hessian loss, match the source
+  checkpoint's label form, dataset names, probe count and loss weights.
+  Imported derivatives use the training precision. For shards without
+  ``alf_label_properties``, the configured keys tell ALF how to pad full
+  matrices and products across structures of different sizes.
+- **Update curvature uncertainty after each adaptive pick.** HIPPYNN can
+  include Hessian rows in the NTK basis when training and QM use matching
+  Hessian labels. The ``adaptive_ntk`` selector then accounts for the
+  curvature information each chosen frame would add.
 
 Bug Fixes
 ~~~~~~~~~

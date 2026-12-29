@@ -74,6 +74,7 @@ train, sample and retrain with a small water example. See
 
    examples/simple_water
    examples/simple_water_multi_builder
+   examples/hessian_workflows
    examples/periodic_water
    examples/periodic_polymer_lammps
    examples/polymer_clusters

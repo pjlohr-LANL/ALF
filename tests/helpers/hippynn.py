@@ -3,6 +3,17 @@
 from pathlib import Path
 
 
+def has_hessian_nodes():
+    """Whether the installed HIPPYNN supports ALF's Hessian losses."""
+    from alframework.ml_interfaces.hippynn import compat
+
+    try:
+        compat.hessian_nodes()
+    except ImportError:
+        return False
+    return True
+
+
 def train_cpu_ensemble(directory, members=2, *, periodic=False, interaction_layers=1):
     import h5py
     import numpy as np

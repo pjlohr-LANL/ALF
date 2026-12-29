@@ -35,6 +35,10 @@ or `alframework.ml_interfaces.fine_tuning.uma.UmaFineTuner`.
 - For transfer learning with separate columns per method, declare `label_references` in the master
   configuration and choose all training targets from one method. See
   [multiple references](https://lanl.github.io/ALF/dev/user_guide/configuration.html#configuration-label-references).
+- For Hessian labels, use ground-state HIPPYNN with `HVPNode`, `force_key` and either `hessian_key` or both `hvp_key`
+  and `hvp_probe_key`. Every training frame needs a Hessian label. For continued training, match the checkpoint's
+  label form, keys and probe count. Omit loss weights to inherit them. See
+  [Hessian labels](https://lanl.github.io/ALF/dev/user_guide/qm_interfaces.html#qm-hessian-labels).
 - **Stress** (periodic cells only, off by default): store `"stress": ["stress", "system", 1.0]`, then set
   `stress_key` beside `cell_key` for the HIPPYNN trainer, or `fine_tune.stress_dataset` for MACE and UMA. A HIPPYNN
   model trained on stress is fine-tuned with its `fine_tune.stress_key`. See

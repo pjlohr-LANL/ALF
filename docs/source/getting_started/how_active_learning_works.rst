@@ -28,8 +28,11 @@ model's uncertainty instead.
   random seed and data split. ALF measures how much the models disagree about a structure's
   energy and forces. A large spread can flag a structure unlike those seen in training.
 * **One model's own estimate.** A single model can score how far a structure is from its training
-  data, for example with a neural tangent kernel (NTK) estimate. This avoids training an ensemble,
-  which matters when fine-tuning a large foundation model. See :doc:`../user_guide/uncertainty_sources`.
+  data. A neural tangent kernel (NTK) estimates uncertainty without the
+  cost of fine-tuning an ensemble.
+  For example, a model trained on energies and forces can
+  :ref:`score curvature uncertainty <water-curvature-score>`. See
+  :doc:`../user_guide/uncertainty_sources`.
 
 Either way, uncertainty is a stand-in, not the error itself. It ranks structures well enough to
 decide what to label, but an ensemble can agree on a wrong answer, especially far from all of its

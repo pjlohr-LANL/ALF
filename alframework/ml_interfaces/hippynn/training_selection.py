@@ -58,7 +58,8 @@ def _selection_structures(database, frames, species):
 
 
 def apply_training_selection(database, selection, original_indices, species_key, split_seed, *,
-                             energy_key='energy', quadrupole_key=None, h5_test_dir=None):
+                             energy_key='energy', quadrupole_key=None, h5_test_dir=None,
+                             hessian_training=None, probe_count=None):
     """Select among this member's training rows after screening and splitting. Store the exact original positions
     in its database restarter, so neither a later archive append nor a changed selector can redraw the subset.
     Return the original positions kept for training and internal holdouts.
@@ -104,6 +105,8 @@ def apply_training_selection(database, selection, original_indices, species_key,
     replay = dict(fingerprints={path: shard_fingerprint(path) for path in sources + test_files},
                   inputs=database.inputs, targets=database.targets, energy_key=energy_key,
                   quadrupole_key=quadrupole_key, test_restarter=test_restarter)
+    if hessian_training is not None:
+        replay.update(hessian_training=hessian_training, probe_count=probe_count)
     retained_indices = np.flatnonzero(retained).tolist()
     database.restarter.kwargs.update(files=sources, selection_replay=replay, split_indices=splits,
                                      cell_key=database.cell_key, retained_indices=retained_indices)
