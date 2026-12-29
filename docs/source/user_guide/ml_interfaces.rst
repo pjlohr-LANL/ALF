@@ -215,6 +215,9 @@ labels still count toward ``maximum_stored_labels``. Selection leaves the
 :ref:`retraining trigger <batching-retraining>` and any MACE ``fine_tune.replay_file``
 unchanged.
 
+For excited-state HIPPYNN, use :ref:`gap-stratified-training` to adjust how
+often selected frames appear in optimization batches by reference energy gap.
+
 Choosing A Method And Limit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

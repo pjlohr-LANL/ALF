@@ -167,13 +167,17 @@ def test_training_selection_replays_the_saved_rows_and_checks_split_settings_and
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize('key, block', [
+    ('training_selection', {'method': 'random', 'max_structures': 2}),
+    ('training_sampling', {'method': 'gap_stratified', 'pair': [0, 1], 'gap_edges_eV': [0.2], 'gap_weights': [3, 1]}),
+])
 @pytest.mark.parametrize('in_master, reason', [(True, 'ML configuration'), (False, 'declare')])
-def test_preflight_refuses_an_ignored_training_selection(tmp_path, monkeypatch, in_master, reason):
+def test_preflight_refuses_ignored_training_settings(tmp_path, monkeypatch, in_master, reason, key, block):
     from tests.helpers.driver import LOOP, restart_tasks, run_alf_driver
 
-    config = {'training_selection': {'method': 'random', 'max_structures': 2}}
+    config = {key: block}
     options = config if in_master else {'ml_config': config}
-    with pytest.raises(ValueError, match=f'training_selection.*{reason}'):
+    with pytest.raises(ValueError, match=f'{key}.*{reason}'):
         run_alf_driver(tmp_path, monkeypatch, **restart_tasks(tmp_path, []), **LOOP, **options)
     assert not list((tmp_path / 'h5').glob('*.h5'))
 

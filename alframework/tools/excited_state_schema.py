@@ -81,6 +81,18 @@ def derive_state_property_table(
     return rows
 
 
+def gap_edges_eV(edges, name):
+    """Validate boundaries shared by predicted-gap acquisition and reference-gap training."""
+    from alframework.tools.config import finite_float
+
+    if not isinstance(edges, (list, tuple)) or not edges:
+        raise ValueError(f"{name} must be a nonempty list of positive gap boundaries in eV, received {edges!r}.")
+    edges = [finite_float(edge, name, positive=True, unit="in eV") for edge in edges]
+    if any(a >= b for a, b in zip(edges, edges[1:])):
+        raise ValueError(f"{name} must be strictly increasing, received {edges!r}.")
+    return edges
+
+
 def gap_key_for_pair(lower_state: int, upper_state: int) -> str:
     """Return ALF's flattened property key for one directed state gap."""
 
