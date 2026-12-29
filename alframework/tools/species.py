@@ -1,0 +1,290 @@
+"""A record of the molecules that sampling forms, for spotting products and intermediates no input structure has.
+
+The coordinator splits one frame of every trajectory into molecules by the distances between atoms, and names each
+molecule by its formula and connectivity (:func:`molecules`). The builder's structures and the files in
+``species_tracking.known`` give the known species. :class:`SpeciesRecord` writes every other one to a file with an
+example structure. It only reads what samplers return, so sampling and labeling are the same with or without it.
+
+A name depends on which atoms are bonded. Conformers, stereoisomers, charges and spin states share one.
+"""
+import contextlib
+import glob
+import hashlib
+import json
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from alframework.tools.config import finite_float
+from alframework.tools.files import resolve_path, write_json_atomic
+from alframework.tools.trajectory_summary import MODEL_IN_ID
+
+#: Bonds are this many times the sum of two covalent radii or shorter, and other distances at least the second value.
+#: Equilibrium bonds stay below about 1.15, and atoms two bonds apart above about 1.35.
+BOND_SCALES = (1.25, 1.35)
+#: Larger connected groups, such as polymers, surfaces and crystals, aren't named. The cost grows with the square.
+MAX_ATOMS = 1000
+#: Metadata a tracked structure takes through sampling: its species and its periodic directions.
+START = 'species_tracking'
+
+
+def _digest(*parts):
+    return hashlib.blake2b(b'|'.join(parts), digest_size=8).digest()
+
+
+@lru_cache(maxsize=4096)
+def _species_name(numbers, bonds):
+    """Name a molecule from the bytes of its atomic numbers and bonded pairs. Atom order doesn't matter.
+
+    Each atom starts from its element and every bond in the molecule, described by the elements at its two ends and how
+    many bonds away they are. It then takes in its neighbors' labels until no more atoms can be told apart
+    (Weisfeiler-Lehman refinement). Refinement alone confuses some ring systems, such as decalin and bicyclopentyl.
+    """
+    from ase.formula import Formula
+    from ase.symbols import Symbols
+    from scipy.sparse import coo_array
+    from scipy.sparse.csgraph import shortest_path
+
+    numbers = np.frombuffer(numbers, dtype=np.int64)
+    first, second = np.frombuffer(bonds, dtype=np.int64).reshape(2, -1)
+    count = len(numbers)
+    graph = coo_array((np.ones(len(first)), (first, second)), shape=(count, count)).tocsr()
+    apart = shortest_path(graph, directed=False, unweighted=True).astype(np.int64)
+    ends = np.sort(np.stack([apart[:, end] * 1000 + numbers[end] for end in (first, second)]), axis=0)
+    seen = np.sort(ends[0] * 10**7 + ends[1], axis=1)
+    labels = [_digest(number.tobytes(), row.tobytes()) for number, row in zip(numbers, seen)]
+    neighbors = [np.flatnonzero(row == 1) for row in apart]
+    distinct = 0
+    while len(set(labels)) > distinct:
+        distinct = len(set(labels))
+        labels = [_digest(label, *sorted(labels[atom] for atom in near)) for label, near in zip(labels, neighbors)]
+    formula = Formula(str(Symbols(numbers))).format('hill')
+    return f'{formula}-{_digest(*sorted(labels)).hex()[:10]}'
+
+
+def molecules(atoms, bond_scales=BOND_SCALES, unbonded_elements=()):
+    """Split a structure into its molecules.
+
+    Args:
+        atoms (ase.Atoms): The structure. Molecules can cross its periodic boundaries.
+        bond_scales (tuple): Pairs up to the first multiple of their summed covalent radii are bonded, and pairs from
+            the second on are not. Between them, the bond is unclear.
+        unbonded_elements (list): Symbols of elements that never bond, such as metal ions in a solvent.
+
+    Returns:
+        (list): ``(name, molecule)`` for each connected group of atoms. ``molecule`` is an ``ase.Atoms`` in one piece.
+        ``name`` is ``None`` for a group with an unclear bond, more than ``MAX_ATOMS`` atoms, or bonds to its own
+        periodic images.
+    """
+    from ase import Atoms
+    from ase.data import atomic_numbers, covalent_radii
+    from ase.neighborlist import neighbor_list
+    from scipy.sparse import coo_array
+    from scipy.sparse.csgraph import breadth_first_order, connected_components
+
+    bonded, separate = bond_scales
+    radii = covalent_radii[atoms.numbers]
+    first, second, distance, shift = neighbor_list('ijdS', atoms, separate * radii)
+    if unbonded_elements:
+        ions = np.isin(atoms.numbers, [atomic_numbers[symbol] for symbol in unbonded_elements])
+        keep = ~(ions[first] | ions[second])
+        first, second, distance, shift = first[keep], second[keep], distance[keep], shift[keep]
+    clear = distance <= bonded * (radii[first] + radii[second])
+    graph = coo_array((np.ones(len(first)), (first, second)), shape=(len(atoms), len(atoms))).tocsr()
+    count, group = connected_components(graph, directed=False)
+    named = np.ones(count, dtype=bool)
+    named[group[first[~clear]]] = False
+    named[np.bincount(group, minlength=count) > MAX_ATOMS] = False
+
+    # Follow the bonds from one atom of each molecule, adding up the cells they cross.
+    cells = np.zeros((len(atoms), 3), dtype=np.int64)
+    if shift.any():
+        crossed = dict(zip(zip(first.tolist(), second.tolist()), shift))
+        for root in np.unique(group, return_index=True)[1]:
+            order, previous = breadth_first_order(graph, root, directed=False)
+            for atom in order[1:]:
+                cells[atom] = cells[previous[atom]] + crossed[previous[atom], atom]
+        # A group that comes back to an atom in another cell never ends.
+        named[group[first[(cells[first] + shift != cells[second]).any(axis=1)]]] = False
+    positions = atoms.positions + cells @ np.asarray(atoms.cell)
+
+    # One pass over the atoms and one over the bonds, each sorted by molecule.
+    place = np.zeros(len(atoms), dtype=np.int64)
+    members = np.split(np.argsort(group, kind='stable'), np.cumsum(np.bincount(group, minlength=count))[:-1])
+    for atoms_of_one in members:
+        place[atoms_of_one] = np.arange(len(atoms_of_one))
+    once = np.flatnonzero(first < second)
+    once = once[np.argsort(group[first[once]], kind='stable')]
+    ends = np.cumsum(np.bincount(group[first[once]], minlength=count))[:-1]
+    bonds = np.split(np.stack([place[first[once]], place[second[once]]]), ends, axis=1)
+    found = []
+    for index, atoms_of_one in enumerate(members):
+        numbers = atoms.numbers[atoms_of_one]
+        name = _species_name(numbers.astype(np.int64).tobytes(), bonds[index].tobytes()) if named[index] else None
+        found.append((name, Atoms(numbers=numbers, positions=positions[atoms_of_one])))
+    return found
+
+
+def species_settings(master_config):
+    """Return the validated ``species_tracking`` settings of a master configuration, or ``None`` when it has none."""
+    from ase.data import atomic_numbers
+
+    block = (master_config or {}).get('species_tracking')
+    if block is None:
+        return None
+    if not isinstance(block, dict):
+        raise ValueError(f'species_tracking must be a dictionary with a directory; received {block!r}.')
+    settings = {'directory': None, 'known': [], 'bond_scales': list(BOND_SCALES), 'unbonded_elements': []}
+    unknown = set(block) - set(settings)
+    if unknown:
+        raise ValueError(f'Unknown species_tracking settings {sorted(unknown)}; available: {sorted(settings)}.')
+    settings.update(block)
+    if not isinstance(settings['directory'], str) or not settings['directory']:
+        raise ValueError(f"species_tracking.directory must name a directory; received {settings['directory']!r}.")
+    for key, meaning in (('known', 'structure files'), ('unbonded_elements', 'element symbols')):
+        if not isinstance(settings[key], (list, tuple)) or any(not isinstance(item, str) for item in settings[key]):
+            raise ValueError(f'species_tracking.{key} must be a list of {meaning}; received {settings[key]!r}.')
+    wrong = [symbol for symbol in settings['unbonded_elements'] if symbol not in atomic_numbers]
+    if wrong:
+        raise ValueError(f'species_tracking.unbonded_elements must be element symbols; received {wrong!r}.')
+    settings['unbonded_elements'] = sorted(settings['unbonded_elements'])
+    scales = settings['bond_scales']
+    if not isinstance(scales, (list, tuple)) or len(scales) != 2:
+        raise ValueError(f'species_tracking.bond_scales must be two numbers; received {scales!r}.')
+    scales = [finite_float(scale, 'species_tracking.bond_scales', positive=True) for scale in scales]
+    if scales[0] > scales[1]:
+        raise ValueError(f'species_tracking.bond_scales must not decrease; received {scales!r}.')
+    return dict(settings, bond_scales=scales)
+
+
+class SpeciesRecord:
+    """The species a run has seen, in ``species.json``, with an example of each new one in ``new_species.xyz``.
+
+    A restarted run continues the record. Nothing is written before the first frame arrives, so ``--check_config`` can
+    build one. A failure while recording prints one warning and never stops the run.
+    """
+
+    def __init__(self, settings, master_directory=None):
+        self.bonding = {key: settings[key] for key in ('bond_scales', 'unbonded_elements')}
+        self.path = Path(resolve_path(settings['directory'], master_directory)) / 'species.json'
+        self.examples = self.path.with_name('new_species.xyz')
+        self.frames = self.unnamed = 0
+        self.species = {}
+        self._warned = False
+        if self.path.exists():
+            self._load()
+        for pattern in settings['known']:
+            self._read_known(str(resolve_path(pattern, master_directory)))
+
+    def _load(self):
+        try:
+            saved = json.loads(self.path.read_text())
+            bonding = {key: saved[key] for key in self.bonding}
+            self.frames, self.unnamed, self.species = saved['frames'], saved['frames_with_unnamed'], saved['species']
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f'species_tracking cannot read {self.path} ({type(exc).__name__}: {exc}). Move it away to '
+                             'start a new record.') from exc
+        for key, value in self.bonding.items():
+            if bonding[key] != value:
+                raise ValueError(f'species_tracking.{key} is {value}, but {self.path} was recorded with '
+                                 f'{bonding[key]}. Restore the setting or choose another species_tracking.directory.')
+
+    def _read_known(self, pattern):
+        from ase.io import iread
+
+        paths = sorted(glob.glob(pattern))
+        if not paths:
+            raise ValueError(f'species_tracking.known {pattern!r} matches no file.')
+        for path in paths:
+            try:
+                structures = list(iread(path, index=':'))
+            except Exception as exc:
+                raise ValueError(f'species_tracking.known names {path}, which ASE cannot read '
+                                 f'({type(exc).__name__}: {exc}).') from exc
+            for atoms in structures:
+                for name in self._names(atoms):
+                    self._entry(name, 'known')['source'] = 'known'
+
+    def _names(self, atoms):
+        return sorted({name for name, _ in molecules(atoms, **self.bonding) if name is not None})
+
+    def _entry(self, name, source):
+        return self.species.setdefault(name, {'source': source, 'frames': 0})
+
+    @contextlib.contextmanager
+    def _only_warn(self):
+        try:
+            yield
+        except Exception as exc:
+            if not self._warned:
+                print(f'Could not update the species record {self.path}: {type(exc).__name__}: {exc}', flush=True)
+                self._warned = True
+
+    def start(self, molecule):
+        """Learn the species of a structure from the builder, before it is sampled."""
+        with self._only_warn():
+            metadata, atoms = molecule.get_metadata(), molecule.get_atoms()
+            # A reaction's transition state isn't a species. Its two ends are.
+            ends = [metadata[key] for key in ('reactant', 'product') if key in metadata]
+            names = sorted({name for structure in ends or [atoms] for name in self._names(structure)})
+            for name in names:
+                self._entry(name, 'builder')
+            molecule.update_metadata({START: {'species': names, 'pbc': atoms.pbc.tolist()}})
+
+    def record(self, results):
+        """Record the species in one frame of each sampler result."""
+        with self._only_warn():
+            new, frames = [], self.frames
+            for molecule in results:
+                atoms = _frame(molecule)
+                if atoms is not None:
+                    new += self._record_frame(molecule, atoms)
+            if new:
+                self._write_examples(new)
+                names = ', '.join(example.info['species'] for example in new[:5]) + (', ...' if len(new) > 5 else '')
+                print(f'Species tracking: {len(new)} new species ({names}). Examples are in {self.examples}.',
+                      flush=True)
+            if self.frames > frames:
+                write_json_atomic(self.path, {**self.bonding, 'frames': self.frames,
+                                              'frames_with_unnamed': self.unnamed, 'species': self.species})
+
+    def _record_frame(self, molecule, atoms):
+        """Count the species in one frame and return an example of each new one."""
+        found = molecules(atoms, **self.bonding)
+        self.frames += 1
+        self.unnamed += any(name is None for name, _ in found)
+        moleculeid, new = molecule.get_moleculeid(), []
+        for name, example in {name: example for name, example in found if name is not None}.items():
+            if name not in self.species:
+                model = MODEL_IN_ID.match(moleculeid)
+                self._entry(name, 'sampled').update(
+                    first_molecule_id=moleculeid, first_model=int(model.group(1)) if model else None,
+                    started_from=molecule.get_metadata().get(START, {}).get('species', []))
+                example.info.update(species=name, molecule_id=moleculeid)
+                new.append(example)
+            self.species[name]['frames'] += 1
+            self.species[name]['last_molecule_id'] = moleculeid
+        return new
+
+    def _write_examples(self, examples):
+        from ase.io import write
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        write(self.examples, examples, format='extxyz', append=True)
+
+
+def _frame(molecule):
+    """The frame a sampler returns for labeling, or else its trajectory's last one, from full metadata."""
+    from ase import Atoms
+
+    atoms, metadata = molecule.get_atoms(), molecule.get_metadata()
+    if metadata.get('distcrit'):
+        return None  # Atoms closer than distcut would look bonded.
+    if atoms is not None:
+        return atoms
+    if (START not in metadata or not {'chemical_symbols', 'positions', 'cell'} <= metadata.keys()
+            or metadata.get('trajectory_outcome', 'completed') not in ('completed', 'eligible')):
+        return None  # Compact metadata has no positions, and a failed trajectory's last frame isn't chemistry.
+    return Atoms(metadata['chemical_symbols'], positions=metadata['positions'], cell=metadata['cell'],
+                 pbc=metadata[START]['pbc'])

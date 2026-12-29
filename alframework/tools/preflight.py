@@ -136,7 +136,7 @@ STARTUP_SETTINGS = (
     'status_path', 'h5_path', 'model_path', 'held_labels_dir', 'maximum_stored_labels', 'label_storage_batch_size',
     'label_h5_layout', 'data_by_reference', 'sizing', 'parsl_data_serializer', 'trajectory_summary_path',
     'coordinator_loop_path', 'coordinator_memory_sample', 'coordinator_memory_path', 'coordinator_trim_after_snapshot',
-    'disable_transparent_huge_pages', 'write_status_on_change',
+    'disable_transparent_huge_pages', 'write_status_on_change', 'species_tracking',
 )
 
 

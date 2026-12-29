@@ -169,7 +169,7 @@ def test_coordinator_failed_summary_does_not_change_the_results(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_summary_and_plots_through_the_real_coordinator_without_meta_dir(tmp_path, monkeypatch):
+def test_summary_plots_and_species_record_through_the_real_coordinator_without_meta_dir(tmp_path, monkeypatch):
     @python_app(executors=["alf_builder_executor"])
     def builder(moleculeid):
         return MoleculesObject(WATER.copy(), moleculeid)
@@ -192,12 +192,17 @@ def test_summary_and_plots_through_the_real_coordinator_without_meta_dir(tmp_pat
         tmp_path, monkeypatch, builder=builder, sampler=batched_mlmd.mlmd_trajectories_task, qm=qm, ml=ml,
         sampler_config=sampler_config, bootstrap_set=2, parallel_samplers=4, target_queued_QM=4, save_h5_threshold=3,
         maximum_completed_QM=8, gpus_per_node=0, trajectory_summary_path="progress/summary.jsonl", plot_dir="status_plots/",
+        species_tracking={"directory": "species"},
     )
     path = tmp_path / "progress/summary.jsonl"
     columns = read_trajectory_summary(path)
     assert columns["model"] and set(columns["outcome"]) <= {"eligible", "completed", "rejected", "failed"}
     assert not np.isnan(columns["peak_Es"]).any()
     assert not list(Path(tmp_path).glob("**/metadata-*.p"))
+    # The builder's water is known, so it isn't new, and every usable trajectory adds one frame to the record.
+    species = json.loads((tmp_path / "species/species.json").read_text())
+    assert species["frames"] == sum(outcome in ("eligible", "completed") for outcome in columns["outcome"]) > 0
+    assert [entry["source"] for name, entry in species["species"].items() if name.startswith("H2O-")] == ["builder"]
 
     master = load_config_file(str(tmp_path / "master.json"))
     arguments = build_input_dict(analysis_plot, [master, load_config_file(str(tmp_path / "sampler.json"), master["master_directory"])])

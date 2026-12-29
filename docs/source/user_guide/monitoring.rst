@@ -51,6 +51,71 @@ kinetic temperatures and the last thermostat target as
 warming up; the target is not a measurement of the actual kinetic temperature.
 See :ref:`samplers-initial-velocities` for optional thermal starts.
 
+.. _monitoring-new-species:
+
+New Species
+~~~~~~~~~~~
+
+In reactive sampling, molecules can turn into products or intermediates that none of your input structures contain.
+``species_tracking`` in the master config records them:
+
+.. code-block:: json
+
+   {
+     "species_tracking": {
+       "directory": "species",
+       "known": ["fragment_library/r.xyz", "fragment_library/p.xyz"]
+     }
+   }
+
+The coordinator takes one frame of each trajectory, splits it into molecules by the distances between atoms, and
+names each one by its formula and connectivity, such as ``C2H6O-0b63df0d01``. Species in the builder's structures
+and in the ``known`` files are known. For a structure with a ``reactant`` and a ``product``, such as the reactive
+builder's, those two are read instead of the transition state. Every other species is new. Tracking only reads what
+samplers return, so it doesn't change which structures are sampled or labeled.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Setting
+     - Meaning
+   * - ``directory``
+     - Required. Where the two files below are written.
+   * - ``known``
+     - Files of known structures, in any format ASE reads. Names can contain wildcards. Default: none.
+   * - ``bond_scales``
+     - Two multiples of the summed covalent radii of a pair of atoms. Pairs up to the first are bonded, and pairs from
+       the second on are not. Default ``[1.25, 1.35]``.
+   * - ``unbonded_elements``
+     - Elements that never bond, such as ``["Li"]`` for an electrolyte. Without it, a dissolved metal ion counts as
+       bonded to its nearest solvent molecules, and each arrangement is a species. Default: none.
+
+ALF writes two files:
+
+- ``new_species.xyz`` has one example of each new species, whole even if it crossed a periodic boundary.
+- ``species.json`` lists every species. ``source`` is ``known``, ``builder`` or ``sampled``, and ``frames`` counts
+  the frames it was in. A sampled species also has the trajectory and model that first formed it, and the species that
+  trajectory started from. ``frames_with_unnamed`` counts frames with a group that has no name.
+
+A restarted run continues the record, and refuses different ``bond_scales`` or ``unbonded_elements``. To accept a new
+species as known, add its example to a ``known`` file and restart.
+
+A new species is a lead to check, not a confirmed product. The model that formed it may be wrong, and the frame can
+catch a reaction halfway. A species seen in many frames is a better lead than one seen once. Also note:
+
+- Conformers, stereoisomers, charge states and spin states of a molecule share one name.
+- A group has no name if a distance between its atoms falls between the two ``bond_scales``, if it has more than 1,000
+  atoms, or if it is bonded to its own periodic images. This leaves out crystals, slabs and whatever is adsorbed
+  on them.
+- The frame is the one returned for labeling, or else the last one of a completed trajectory. A species that formed and
+  reacted again in between is missed. NEB samplers return images from along the reaction path, which are often
+  between two species.
+- With ``returned_metadata`` ``"compact"``, last frames stay with the sampler, so only frames returned for labeling are
+  read. Tracking can't be combined with ``sampler_frames`` in ``data_by_reference``.
+- The coordinator does this work for each structure it submits and each trajectory it receives. The time grows in
+  proportion to the number of atoms, so check the :ref:`coordinator loop <monitoring-coordinator-loop>` in large runs.
+
 .. _samplers-progress-plots:
 
 Progress Plots

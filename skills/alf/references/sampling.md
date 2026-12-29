@@ -48,3 +48,7 @@ The docs call the first the single-structure sampler and `mlmd_trajectories_task
 
 `--test_sampler` runs the builder once and one sampler task with the current model, which must already exist. Look
 at the sampler metadata it writes, and compare the recorded uncertainties with the cutoffs.
+
+In reactive sampling, set `species_tracking` in the master configuration to record molecules that form and are in none
+of the input structures ([New Species](https://lanl.github.io/ALF/dev/user_guide/monitoring.html#new-species)). Each
+is a lead to check, since the model that formed it may be wrong.
