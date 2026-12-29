@@ -6,6 +6,9 @@ real external geometry builder.
 """
 
 import json
+import shutil
+import threading
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -19,7 +22,7 @@ from alframework.samplers.pool_sampling import pool_scoring_task, score_structur
 from alframework.tools.cohorts import CohortPool
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.pool_ledger import SOURCE_KEYS
-from tests.helpers.driver import MODEL_PATTERN, run_alf_driver
+from tests.helpers.driver import MODEL_PATTERN, fixed_label, run_alf_driver, stored_ids
 from tests.helpers.fakes import spring_ensemble
 from tests.helpers.molecules import WATER
 
@@ -173,51 +176,208 @@ def _write_pool(path, bonds):
         group["species"] = np.array(["H", "H"], dtype="S")
 
 
-@pytest.mark.integration
-@pytest.mark.slow
-def test_pool_selection_never_labels_a_stored_frame_twice(tmp_path, monkeypatch):
-    (tmp_path / "pool").mkdir()
-    # Every bond is stretched past the cutoff, so each cohort has frames to choose and the loop keeps retraining.
-    rng = np.random.default_rng(5)
-    _write_pool(tmp_path / "pool" / "data-0000.h5", 1.2 + rng.uniform(0.25, 0.9, 24))
-    _write_pool(tmp_path / "pool" / "data-0001.h5", 1.2 + rng.uniform(0.25, 0.9, 16))
-    labeled = []
+def pool_run(tmp_path, monkeypatch, labeled, before_label=None, converge=None, sources=("pool/data-*.h5",)):
+    """``run(stop_when)`` for a coordinator that labels a stored pool.
 
+    ``before_label(count, frame)`` can delay or fail a QM task, given how many labels were made and its source frame.
+    ``converge(name)`` says whether the label of molecule ``name`` converges.
+    """
     @python_app(executors=["alf_QM_executor"])
     def qm(molecule_object):
         metadata = molecule_object.get_metadata()
+        if before_label is not None:
+            before_label(len(labeled), metadata["geometry_frame"])
         labeled.append((molecule_object.get_moleculeid(), tuple(metadata[key] for key in SOURCE_KEYS)))
-        molecule_object.store_results({"energy": -1.0, "forces": np.zeros((len(molecule_object), 3))})
-        molecule_object.set_converged_flag(True)
-        return molecule_object
+        label = fixed_label(molecule_object)
+        label.set_converged_flag(converge is None or bool(converge(label.get_moleculeid())))
+        return label
 
     @python_app(executors=["alf_ML_executor"])
     def ml(current_training_id):
         (tmp_path / MODEL_PATTERN.format(current_training_id)).mkdir(parents=True)
         return [True] * 4, current_training_id
 
-    def run(stop_when):
+    def run(stop_when=lambda status: False, **options):
         return run_alf_driver(
             tmp_path, monkeypatch, builder=external_geometry_builder_task, sampler=pool_scoring_task, qm=qm, ml=ml,
-            builder_config={"sources": ["pool/data-*.h5"], "selection_mode": "shuffled", "selection_seed": 3},
+            builder_config={"sources": list(sources), "selection_mode": "shuffled", "selection_seed": 3},
             sampler_config=dict(cohort(6, 2), batching={"batch_size": 3, "max_wait_seconds": 0.05}),
             bootstrap_set=2, finite_bootstrap=True, parallel_samplers=4, target_queued_QM=4,
             maximum_builder_structures=3, retraining={"after": 12, "counts": "sampled"}, gpus_per_node=0,
-            poll_interval=0.1, stop_when=stop_when)
+            poll_interval=0.1, stop_when=stop_when, **options)
+    return run
 
+
+def ledger_entries(tmp_path):
+    return [json.loads(line) for line in (tmp_path / "status-pool-frames.jsonl").read_text().splitlines()]
+
+
+def stored_frames(tmp_path):
+    """The pool frame of every stored label, from the molecule IDs the ledger sent them under."""
+    sent = {entry["molecule_id"]: (entry["sha256"], entry["group"], entry["frame"])
+            for entry in ledger_entries(tmp_path) if "ended" not in entry}
+    return [sent[name] for name in stored_ids(tmp_path / "h5")]
+
+
+def write_stretched_pool(tmp_path, *frames):
+    """A file of dimers for each count in ``frames``, all stretched past the cutoff, so every one is eligible."""
+    (tmp_path / "pool").mkdir()
+    rng = np.random.default_rng(5)
+    for number, count in enumerate(frames):
+        _write_pool(tmp_path / "pool" / f"data-{number:04d}.h5", 1.2 + rng.uniform(0.25, 0.9, count))
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_pool_selection_never_labels_a_stored_frame_twice(tmp_path, monkeypatch):
+    # Every frame is eligible, so each cohort has frames to choose and the loop keeps retraining.
+    write_stretched_pool(tmp_path, 24, 16)
+    labeled = []
+    run = pool_run(tmp_path, monkeypatch, labeled)
     first = run(lambda status: status["current_model_id"] >= 2)
     assert first.status["lifetime_failed_sampler_tasks"] == 0 and first.status["lifetime_failed_QM_tasks"] == 0
     before_restart = len(labeled)
-    # A restart reads the ledger, so the next generation still skips every frame sent before it.
-    run(lambda status: status["current_model_id"] >= 3)
+    # A restart reads the ledger, so the next generation still skips every frame labeled before it.
+    run(lambda status: status["current_model_id"] >= 3, killed=False)
     sources = [source for _, source in labeled]
-    assert len(sources) == len(set(sources)), "a stored frame was labeled twice"
+    stored = stored_frames(tmp_path)
+    assert len(stored) == len(set(stored)), "a stored frame was labeled twice"
     assert len(labeled) > before_restart >= 4
     bootstrap = [name for name, _ in labeled if name.startswith("mol-boot-")]
     active = [name for name, _ in labeled if not name.startswith("mol-boot-")]
     assert len(bootstrap) >= 2 and active and all(name.endswith("-s000000000") for name in active)
-    ledger = [json.loads(line) for line in (tmp_path / "status-pool-frames.jsonl").read_text().splitlines()]
-    assert {(entry["sha256"], entry["group"], entry["frame"]) for entry in ledger} == set(sources)
+    assert {(entry["sha256"], entry["group"], entry["frame"]) for entry in ledger_entries(tmp_path)
+            if "ended" not in entry} == set(sources)
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_pool_run_ends_once_every_eligible_frame_is_labeled(tmp_path, monkeypatch, capsys):
+    (tmp_path / "pool").mkdir()
+    # Frames 0-6 are eligible. Frames 7-9 sit at the springs' rest length, where the ensemble agrees.
+    _write_pool(tmp_path / "pool" / "data-0000.h5", [1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 1.2, 1.2, 1.2])
+    labeled = []
+    run = pool_run(tmp_path, monkeypatch, labeled)()
+    assert run.coordinator_cleaned_up, "the run stops by itself and releases its allocation"
+    frames = [frame for _, _, frame in stored_frames(tmp_path)]
+    assert len(frames) == len(set(frames)) and set(range(7)) <= set(frames)
+    active = {source[2] for name, source in labeled if not name.startswith("mol-boot-")}
+    assert active and active <= set(range(7))
+    # The labels too few for retraining.after still train a last model, which selects nothing more.
+    assert run.status["current_h5_id"] == run.status["current_training_id"] == run.status["current_model_id"] + 1
+    assert "Stopping: stored" in (out := capsys.readouterr().out) and "every pool frame was sent to QM" in out
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize("killed", [True, False], ids=["killed", "stopped"])
+def test_pool_frames_in_flight_at_a_stop_are_labeled_after_a_restart(tmp_path, monkeypatch, killed):
+    write_stretched_pool(tmp_path, 14)
+    labeled, release = [], threading.Event()
+    run = pool_run(tmp_path, monkeypatch, labeled,
+                   before_label=lambda count, frame: release.wait(30) if count >= 4 else None)
+    unfinished = []
+
+    def in_flight(status):
+        path = tmp_path / "status-pool-frames.jsonl"
+        if status["current_model_id"] < 0 or not path.exists():
+            return False
+        entries = ledger_entries(tmp_path)
+        ended = {name for entry in entries for name in entry.get("ended", ())}
+        unfinished[:] = [entry["frame"] for entry in entries if entry.get("molecule_id", None) not in ended | {None}]
+        if len(unfinished) < 2:
+            return False
+        threading.Timer(0.5, release.set).start()  # The tasks finish only after the coordinator stopped.
+        return True
+
+    run(in_flight, killed=killed)
+    assert len(unfinished) >= 2
+    restarted = run()
+    assert restarted.coordinator_cleaned_up
+    frames = [frame for _, _, frame in stored_frames(tmp_path)]
+    assert sorted(frames) == list(range(14)), "every frame is stored once, including those the stop interrupted"
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_pool_frame_lost_with_its_worker_is_labeled_later_and_a_failed_one_is_not(tmp_path, monkeypatch):
+    from parsl.executors.high_throughput.errors import ManagerLost
+
+    write_stretched_pool(tmp_path, 12)
+    labeled, failures = [], {}
+
+    def fail_two(count, frame):
+        if count < 2:  # The bootstrap.
+            return
+        if not failures:
+            failures["worker"] = frame
+            raise ManagerLost(b"expired", "worker")
+        if failures.setdefault("own", frame if frame != failures["worker"] else None) == frame:
+            raise RuntimeError("no SCF")
+
+    run = pool_run(tmp_path, monkeypatch, labeled, before_label=fail_two)()
+    assert run.coordinator_cleaned_up and None not in failures.values()
+    assert run.status["lifetime_failed_QM_tasks"] == 2, "the frame that failed by itself isn't sent again"
+    frames = [frame for _, _, frame in stored_frames(tmp_path)]
+    assert sorted([*frames, failures["own"]]) == list(range(12))
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_pool_run_that_ended_continues_with_a_file_added_to_the_pool(tmp_path, monkeypatch):
+    write_stretched_pool(tmp_path, 9)
+    labeled, converge = [], []
+
+    def finish():
+        run = pool_run(tmp_path, monkeypatch, labeled, converge=lambda name: converge or "boot" in name)()
+        assert run.coordinator_cleaned_up
+        return len(list((tmp_path / "h5").glob("*.h5"))), len(stored_frames(tmp_path))
+
+    # No active label converges, so nothing is stored after the bootstrap, not even an empty shard. A restart agrees.
+    assert finish() == (1, 2) and len(labeled) == 9
+    assert finish() == (1, 2) and len(labeled) == 9
+    converge.append(True)
+    _write_pool(tmp_path / "pool" / "data-0001.h5", [1.7, 1.8, 1.9])
+    assert finish()[1] == 5 and len(labeled) == 12
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize("removed, reason", [
+    (["status-pool-frames.jsonl"], "records 0 frames sent to QM"),
+    (["status.json", "h5", "models"], "belongs to an earlier run"),
+], ids=["ledger_missing", "ledger_left_over"])
+def test_pool_run_stops_at_startup_when_its_ledger_does_not_match(tmp_path, monkeypatch, removed, reason):
+    write_stretched_pool(tmp_path, 24)
+    labeled = []
+    run = pool_run(tmp_path, monkeypatch, labeled)
+    run(lambda status: status["current_model_id"] >= 1)
+    for name in removed:
+        path = tmp_path / name
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+    count = len(labeled)
+    with pytest.raises(ValueError, match=reason):
+        run()
+    assert len(labeled) == count
+
+
+def test_pool_run_refuses_its_own_shards_as_sources_at_startup_and_on_reload(tmp_path, monkeypatch):
+    from alframework.tools.config import WorkflowConfigs
+    from alframework.tools.preflight import check_reloaded_stages
+
+    labeled = []
+    with pytest.raises(ValueError, match="own label shards"):
+        pool_run(tmp_path, monkeypatch, labeled, sources=["h5/*.h5"])(arguments=["--check_config"])
+    tasks = [SimpleNamespace(func=function) for function in
+             (lambda moleculeids, builder_config: None, pool_scoring_task.func, lambda molecule_object: None,
+              lambda ML_config: None)]
+    configs = WorkflowConfigs(master={"h5_path": "h5/data-{:04d}.h5", "master_directory": str(tmp_path),
+                                      "model_path": "model-{:04d}"},
+                              builder={"sources": ["h5/data-*.h5"]}, sampler=cohort(6, 2), QM={}, ML={})
+    with pytest.raises(ValueError, match="own label shards"):
+        check_reloaded_stages(configs, *tasks, {"current_model_id": 1})
+    configs.builder = {"sources": ["pool/data-*.h5"]}
+    check_reloaded_stages(configs, *tasks, {"current_model_id": 1})
 
 
 @pytest.mark.parametrize("settings, reason", [

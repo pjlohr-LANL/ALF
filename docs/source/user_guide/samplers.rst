@@ -1164,7 +1164,9 @@ Pool Scoring
 ``pool_scoring_task`` evaluates each input once at step zero and applies
 :doc:`acquisition` to the unchanged geometry. Use the
 :ref:`builders-external-geometry` to supply structures. Keep the input files
-fixed and write the new QM labels to a separate directory.
+fixed and write the new QM labels to a separate directory. ALF refuses
+``sources`` that match the run's own ``h5_path``, since each stored label
+would come back as a new frame.
 
 For example, set these fields in the master configuration.
 
@@ -1222,10 +1224,19 @@ sampling windows, runtime screens, uncertainty bias and LAMMPS.
 each source frame by the file's SHA-256, HDF5 group and frame number. The
 coordinator records these identities beside the status file before passing
 frames to QM. For ``status.txt``, keep ``status-pool-frames.jsonl`` with it
-across restarts. Active selection skips recorded frames even if labeling
-failed or the run stopped before a result arrived. It compares source
-identities only. Identical geometries at different frame numbers or inputs
-without a source identity can be sent more than once.
+across restarts. Active selection skips a frame while it waits for QM and
+once its QM task ends, whether or not the label converged. If the run stops
+or the worker is lost first, the frame can be selected again when the
+builder returns to it. After three such attempts, selection skips it.
+
+The status file counts the recorded frames in ``pool_frames_sent``. ALF
+stops at startup if the record holds fewer, or if it belongs to an earlier
+run whose status file and labels are gone. To start over in the same
+directory, delete the record with the other outputs.
+
+The record compares source identities only. Identical geometries at
+different frame numbers or inputs without a source identity can be sent more
+than once.
 
 The bootstrap follows its usual seed and retry rules. Its frames also go
 into the record so active selection skips them. For a fixed number of
@@ -1235,8 +1246,15 @@ and keep ``bootstrap_set`` plus any spares within the pool size.
 With the :ref:`retraining rule <batching-retraining>` above, ALF can retrain
 once 2,000 sampled structures have resolved and at least one new label
 has converged. A selected structure counts when its QM task finishes.
-The builder can make more passes through the same pool. If too few frames
-qualify to reach ``maximum_stored_labels``, stop the run manually.
+
+**When the pool runs out.** The builder can make more passes through the same
+pool, since a new model can find other frames eligible. When the newest model
+has scored every frame and none is left that it could select, ALF stops
+building and waits for the remaining QM tasks. It trains on any new labels,
+even fewer than ``retraining.after``, and scores the pool with the new model.
+If that model selects nothing either, the run ends before
+``maximum_stored_labels``. To continue with more structures, add files to
+``sources`` and start the run again.
 
 Related Examples
 ----------------

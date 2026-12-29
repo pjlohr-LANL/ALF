@@ -504,8 +504,10 @@ Building And Labeling Structures
   can repeat frames.
 - Use ``pool_scoring_task`` to choose stored structures for QM without
   dynamics. The external geometry builder accepts file patterns in
-  ``sources``. Active selection skips source frames already sent for
-  labeling, including those recorded during bootstrap and before a restart.
+  ``sources``. Active selection skips source frames already labeled,
+  including those from the bootstrap and before a restart, and returns to
+  frames whose QM task a stop or a lost worker interrupted. The run ends
+  when the newest model finds no other frame to label.
 - Use ``ase_calculator_task`` with the ``ams`` extra to label molecules with
   ADF or fully periodic cells with BAND, including stress. The PLAMS adapter
   passes each structure's charge and multiplicity and checks electronic

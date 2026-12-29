@@ -1,5 +1,7 @@
 """Cohort selection: picking the best k frames across a group of trajectories, however those trajectories finish."""
 
+import json
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -413,7 +415,9 @@ def test_cohort_with_a_pool_ledger_selects_only_frames_not_sent_yet(tmp_path):
     from alframework.tools.pool_ledger import PoolLedger, pool_frame
 
     ledger = PoolLedger(tmp_path / "ledger.jsonl")
-    ledger.record([stored_candidate("old", 1, 1.0)])
+    sent = member("old")
+    sent.update_metadata(stored_candidate("old", 1, 1.0)["metadata"])
+    ledger.record_frames([sent])
     pool = CohortPool({"cohort_size": 4, "k": 2}, ledger=ledger)
     # Frame 1 was sent before; frame 2 was scored twice. The cohort still fills k from the rest.
     scored = [("a", 1, 9.0), ("b", 2, 5.0), ("c", 2, 4.0), ("d", 3, 1.0)]
@@ -425,6 +429,9 @@ def test_cohort_with_a_pool_ledger_selects_only_frames_not_sent_yet(tmp_path):
     assert [frame.get_metadata()["trajectory_id"] for frame in chosen] == ["b", "d"]
     assert pool.finished[-1]["already_sent"] == 2
     assert all(pool_frame(c.get_metadata()) in ledger for c in chosen)
+    # The ledger keeps the IDs the frames go to QM under, which the labels come back with.
+    lines = [json.loads(line) for line in (tmp_path / "ledger.jsonl").read_text().splitlines()]
+    assert [line["molecule_id"] for line in lines[1:]] == [frame.get_moleculeid() for frame in chosen]
 
 
 def test_cohorts_finishing_together_with_a_pool_ledger_never_share_a_frame(tmp_path):

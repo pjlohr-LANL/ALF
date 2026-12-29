@@ -51,6 +51,11 @@ class GeometryManifest(Sequence):
     def __len__(self):
         return self._length
 
+    @functools.cached_property
+    def fingerprint(self):
+        """A SHA-256 over the source files' own, in order. With the length, it identifies this set of frames."""
+        return hashlib.sha256('|'.join(dict.fromkeys(block[2] for block in self._blocks)).encode()).hexdigest()
+
     def __getitem__(self, index):
         if isinstance(index, slice):
             return [self[i] for i in range(*index.indices(len(self)))]
@@ -286,7 +291,9 @@ def _build_one(moleculeid, manifest, mode, builder_config, handles, stack, earli
     molecule.update_metadata(state)
     molecule.update_metadata(dict(geometry_source=path, geometry_source_sha256=fingerprint,
                                   geometry_group=group, geometry_frame=frame,
-                                  geometry_source_id=source_id, geometry_index=selected, **selection))
+                                  geometry_source_id=source_id, geometry_index=selected,
+                                  geometry_pool_sha256=manifest.fingerprint, geometry_pool_frames=len(manifest),
+                                  **selection))
     return molecule
 
 

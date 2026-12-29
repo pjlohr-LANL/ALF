@@ -139,10 +139,10 @@ class CohortPool:
                 continue
             candidates = cohort.candidates if self.ledger is None else self.ledger.unsent(cohort.candidates)
             chosen = select_candidates(candidates, self.selection)
-            for rank, candidate in enumerate(chosen):
-                selected.append(self._frame(cohort, candidate, rank))
+            frames = [self._frame(cohort, candidate, rank) for rank, candidate in enumerate(chosen)]
             if self.ledger is not None:
-                self.ledger.record(chosen)
+                self.ledger.record_frames(frames)
+            selected.extend(frames)
             self.finished.append({
                 "cohort_id": cohort.cohort_id, "model_id": cohort.model_id, "members": len(cohort.members),
                 "selected_state": cohort.selected_state,

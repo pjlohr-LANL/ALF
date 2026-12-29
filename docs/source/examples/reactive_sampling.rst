@@ -306,5 +306,5 @@ Outputs go to ``h5store-uccsdt-pool/``, ``models-uccsdt-pool/`` and
 ``uccsdt-pool-scratch/``. Keep ``status-relabel-pool-frames.jsonl``
 with ``status-relabel.txt`` on restart. The example sets
 ``maximum_stored_labels`` to 3,000. Adjust it to the pool size and QM budget.
-The limit may be unreachable if too many structures fall below the cutoffs or
-fail the coupled cluster filters.
+The run ends earlier if the newest model finds no other structure in the pool
+to label.
