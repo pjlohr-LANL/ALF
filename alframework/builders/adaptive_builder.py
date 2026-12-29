@@ -34,6 +34,7 @@ from alframework.tools.builder_outputs import builder_outputs, builds_batches
 from alframework.tools.capabilities import declared, validate_task_config
 from alframework.tools.config import (build_input_dict, finite_float, integer, load_module_from_config,
                                      resolve_directory_keys)
+from alframework.tools.revisit_frames import REVISIT_FRAMES
 from alframework.tools.tasks import alf_task
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,8 @@ MAX_COMBINATIONS = 100_000
 #: What an inner builder can take besides its configuration's keys.
 ID_KEYS = ('moleculeid', 'moleculeids', 'builder_config')
 #: Context shared with the wrapped builder.
-CONTEXT_KEYS = ('master_directory', 'current_model_id', 'h5_path', 'current_h5_id', 'earlier_molecule_ids')
+CONTEXT_KEYS = ('master_directory', 'current_model_id', 'h5_path', 'current_h5_id', 'earlier_molecule_ids',
+                'status_path')
 
 
 def level_settings(levels, noun, missing, own_builders=False):
@@ -178,10 +180,10 @@ def adaptation_settings(builder_config):
     }
 
 
-def starting_shares(recipes):
-    """Each recipe's (or level's) fraction of the configured shares."""
-    total = sum(recipe['share'] for recipe in recipes.values())
-    return {name: recipe['share'] / total for name, recipe in recipes.items()}
+def starting_shares(recipes, idle=()):
+    """Each recipe's (or level's) fraction of the configured shares. The ``idle`` ones, which can't build yet, get 0."""
+    total = sum(recipe['share'] for name, recipe in recipes.items() if name not in idle)
+    return {name: 0.0 if name in idle else recipe['share'] / total for name, recipe in recipes.items()}
 
 
 def file_settings(block):
@@ -241,12 +243,14 @@ def _value(seed, factor, moleculeid):
 
 
 def _pick(value, keys, weights):
-    total, cumulative = sum(weights), 0.0
+    total, cumulative, picked = sum(weights), 0.0, None
     for key, weight in zip(keys, weights):
-        cumulative += weight / total
-        if value < cumulative:
-            return key
-    return keys[-1]
+        if weight:  # Rounding must not leave the last draw to a key that can't be drawn.
+            picked = key
+            cumulative += weight / total
+            if value < cumulative:
+                break
+    return picked
 
 
 def draw_recipe(moleculeid, probabilities, seed=0):
@@ -309,9 +313,9 @@ class LevelDraw:
         return drawn, probability
 
 
-def current_probabilities(factors, probabilities):
+def current_probabilities(factors, probabilities, idle=()):
     """Per factor, the coordinator's probabilities when they cover exactly its levels, else its starting shares
-    (before the first model, and in the loop pass after an edit adds or removes a level).
+    without the ``idle`` levels (in a preview, and in the loop pass after an edit adds or removes a level).
 
     ``probabilities`` is as the status holds it: ``{recipe: p}`` for recipes, ``{factor: {level: p}}`` for factors.
     """
@@ -321,19 +325,19 @@ def current_probabilities(factors, probabilities):
     for factor, levels in factors.items():
         given = held.get(factor)
         if (isinstance(given, dict) and set(given) == set(levels)
-                and all(isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p) and p > 0
-                        for p in given.values())):
+                and all(isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p) and p >= 0
+                        for p in given.values()) and any(given.values())):
             current[factor] = dict(given)
         else:
-            current[factor] = starting_shares(levels)
+            current[factor] = starting_shares(levels, idle)
     return current
 
 
 def current_draw(builder_config, probabilities):
     """The :class:`LevelDraw` of a builder task given ``probabilities`` (see :func:`current_probabilities`)."""
     factors = factor_settings(builder_config)
-    return LevelDraw(current_probabilities(factors, probabilities), exclusion_settings(builder_config, factors),
-                     adaptation_settings(builder_config)['seed'])
+    current = current_probabilities(factors, probabilities, idle=revisiting_recipes(builder_config, factors))
+    return LevelDraw(current, exclusion_settings(builder_config, factors), adaptation_settings(builder_config)['seed'])
 
 
 def recorded_recipe(drawn):
@@ -357,17 +361,33 @@ def inner_builder(block):
     return task
 
 
+def _recipe_tasks(builder_config, factors):
+    """``{name: (task, settings)}``: each recipe's builder task, and the settings it gets."""
+    tasks = {}
+    for name, recipe in factors.get(RECIPES, {}).items():
+        block = builder_block(builder_config, {RECIPES: name}, factors)
+        tasks[name] = inner_builder(block), {**file_settings(block), **recipe['settings']}
+    return tasks
+
+
+def revisiting_recipes(builder_config, factors):
+    """``{name: settings}`` of the recipes whose builder starts from sampled frames, so they can't build before there
+    are any."""
+    return {name: settings for name, (task, settings) in _recipe_tasks(builder_config, factors).items()
+            if REVISIT_FRAMES in declared(task)}
+
+
 def wrapped_settings(builder_config):
-    """``[(task, settings)]``: each builder task an adaptive builder runs, with every setting that its file and the
-    choices that share it give it."""
-    wrapped = []
-    for block, factors in choices_by_builder(builder_config, factor_settings(builder_config)):
-        settings = dict(file_settings(block))
-        for levels in factors.values():
-            for level in levels.values():
-                settings.update(level['settings'])
-        wrapped.append((inner_builder(block), settings))
-    return wrapped
+    """``[(task, settings)]``: the builder task of each recipe with the settings it gets, or the builder of all
+    factors with every setting that their levels give it."""
+    factors = factor_settings(builder_config)
+    if RECIPES in factors:
+        return list(_recipe_tasks(builder_config, factors).values())
+    settings = dict(file_settings(builder_config))
+    for levels in factors.values():
+        for level in levels.values():
+            settings.update(level['settings'])
+    return [(inner_builder(builder_config), settings)]
 
 
 def _describe(drawn):
@@ -417,6 +437,9 @@ def validate_adaptive_builder_config(builder_config, master_config=None):
             raise ValueError(f'Adaptive builder {_describe({RECIPES: next(iter(choices[RECIPES]))})}: '
                              f'{error}') from error
         _check_combinations(inner, block, choices, constrained, combinations, master_config)
+    if all(REVISIT_FRAMES in declared(task) for task, _ in wrapped_settings(builder_config)):
+        raise ValueError('Every adaptive builder choice starts from sampled frames, and the bootstrap has none. Add a '
+                         'recipe with another builder.')
 
 
 def _check_combinations(inner, block, factors, constrained, combinations, master_config):
@@ -469,7 +492,7 @@ def _check_combinations(inner, block, factors, constrained, combinations, master
           wrapped_settings=wrapped_settings)
 def adaptive_builder_task(moleculeid=None, moleculeids=None, builder_config=None, adaptive_recipe_probabilities=None,
                           master_directory=None, current_model_id=None, h5_path=None, current_h5_id=0,
-                          earlier_molecule_ids=0):
+                          earlier_molecule_ids=0, status_path=None):
     """Build each molecule ID with the recipe, or the level of every factor, it draws, through that choice's
     builder.
 
@@ -481,7 +504,7 @@ def adaptive_builder_task(moleculeid=None, moleculeids=None, builder_config=None
     factors = factor_settings(builder_config)
     draw = current_draw(builder_config, adaptive_recipe_probabilities)
     context = dict(master_directory=master_directory, current_model_id=current_model_id, h5_path=h5_path,
-                   current_h5_id=current_h5_id, earlier_molecule_ids=earlier_molecule_ids)
+                   current_h5_id=current_h5_id, earlier_molecule_ids=earlier_molecule_ids, status_path=status_path)
     groups = {}
     for identifier in ids:
         drawn, probability = draw(identifier)

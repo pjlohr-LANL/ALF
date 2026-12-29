@@ -109,6 +109,10 @@ Supported Builder Tasks
      - Draws builder settings, or whole builders, from named alternatives and
        adjusts their probabilities using the number of frames selected for QM.
      - Exploring different starting structures. See `Adaptive Builder Choices`_.
+   * - ``alframework.builders.revisit_builder.revisit_builder_task``
+     - Returns frames that sampling already sent to QM, favoring the most uncertain ones.
+     - Exploring further from environments that dynamics found, as a recipe of the
+       adaptive builder. See `Revisit Builder`_.
 
 Choosing A Builder
 ------------------
@@ -175,6 +179,8 @@ to assemble a coordination complex from a metal core and ligands.
 
 Use ``adaptive_builder_task`` to adjust which builders and builder settings ALF
 draws according to the frames each choice sends to QM. See `Adaptive Builder Choices`_.
+One of its choices can be ``revisit_builder_task``, which starts new trajectories from
+uncertain frames. See `Revisit Builder`_.
 
 To add a step to a built-in builder, wrap it in a custom task. For instance,
 call ``surface_builder_task`` and then perturb the atom positions before sampling.
@@ -576,7 +582,8 @@ With ``adaptive_fraction`` *f* and *s*\ :sub:`i` the part of the configured
      - Import path of the builder to run, for ``factors`` and every recipe that
        doesn't name its own. It receives the merged settings, molecule ID or IDs,
        and any of ``master_directory``, ``current_model_id``,
-       ``h5_path``, ``current_h5_id`` and ``earlier_molecule_ids`` it requests.
+       ``h5_path``, ``current_h5_id``, ``earlier_molecule_ids`` and ``status_path``
+       it requests.
    * - ``builder_config_path``
      - The builder's configuration file. Its relative ``*_dir`` and ``*_path``
        values, and those in ``settings``, resolve against the master directory.
@@ -688,6 +695,93 @@ With factors, ``adaptive_recipe`` is ``{factor: level}``. The status file holds
 ``{factor: {level: ...}}`` for both counts and probabilities. Switching between
 ``recipes`` and ``factors`` resets the counts. Use `Checking Builder Output`_ to
 preview the choices and their recorded probabilities before launching a run.
+
+.. _builders-revisit:
+
+Revisit Builder
+---------------
+
+A trajectory usually ends at its first uncertain frame, which leaves the surroundings of
+that frame unexplored. A randomly built structure may never reach them.
+``revisit_builder_task`` starts new trajectories from the frames that sampling sent to
+QM. It keeps a frame's cell, fixed atoms, tags, charge and spin, and drops its
+velocities.
+
+Use it as a recipe of ``adaptive_builder_task``, beside at least one recipe that builds
+new structures. ALF then learns how often to revisit from the frames each recipe sends to
+QM.
+
+.. code-block:: json
+
+   {
+     "recipes": {
+       "new": {
+         "builder_task": "alframework.builders.builders.simple_condensed_phase_builder_task",
+         "builder_config_path": "box_builder.json"
+       },
+       "revisit": {
+         "builder_task": "alframework.builders.revisit_builder.revisit_builder_task",
+         "builder_config_path": "revisit_builder.json"
+       }
+     },
+     "adaptive_fraction": 0.6
+   }
+
+``revisit_builder.json`` can be an empty dictionary, or set any of the following.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Setting
+     - Meaning
+   * - ``prefer_uncertain``
+     - ``true`` (default) favors the frames that were most uncertain when they were
+       selected. A frame's chance follows its rank by ``ranking_score``
+       (:doc:`acquisition`), so one extreme score can't take most of the draws. Out of
+       *N* frames, the first gets 2 / (*N* + 1) of them. ``false`` gives every recent
+       frame the same chance.
+   * - ``recent_rounds``
+     - How many training rounds back to look, a positive integer. The default is ``2``.
+   * - ``shake``
+     - Standard deviation of a random displacement of each coordinate, in Å. The default
+       is ``0``. Atoms held by constraints stay in place.
+   * - ``seed``
+     - Integer, default ``0``. The same ID, seed and model give the same structure.
+
+A frame can be revisited once its label has converged and the current model has trained
+on it. Before that, the model would still find it uncertain, and QM would label a copy.
+The bootstrap and the first model therefore have nothing to revisit. Until they do, and
+whenever the last ``recent_rounds`` rounds hold no sampled frame, the recipe has
+probability 0 and the others share its draws. ``--test_builder`` previews the other
+recipes.
+
+**Set** ``min_time`` **in the sampler configuration.** ALF requires it with this builder. It is
+the simulated time in picoseconds before a check can select a frame, and its default of
+``0`` can select a frame that has barely moved from its start. Give a structure enough
+time to leave the environment it started from.
+
+**Choose how much to revisit.** Lower the recipe's ``share`` to start with fewer revisits,
+and lower ``adaptive_fraction`` to keep more builds at the starting shares. A revisited
+structure often yields a frame, so a high ``adaptive_fraction`` can concentrate labels
+around the same environments.
+
+**Test on separate data.** A frame found from a revisited structure can resemble a labeled
+one. If training holds out a random part of the labels, similar frames can fall on both
+sides, and the test errors look too low. Use an external test set
+(``h5_test_dir``, :doc:`ml_interfaces`) to compare models.
+
+The sampler must be ``mlmd_trajectories_task``, ``simple_mlmd_sampling_task`` or
+``simple_udd_sampling_task``, or a task of your own that declares ``revisit_frames``
+(:doc:`extending`). ALF refuses reaction-path samplers, which would repeat the same path.
+
+Each structure records ``revisit_source``, the ID of the frame it starts from,
+``revisit_score``, that frame's ``ranking_score``, and ``revisit_depth``, which is 1 for a
+frame found from a newly built structure, 2 for one found from a revisited structure, and
+so on. ALF keeps the frames beside the status file. See :doc:`monitoring`.
+
+``master_config_adaptive_cpu.json`` in :doc:`../examples/simple_water_multi_builder` runs
+this builder with two others.
 
 Surface Builder
 ---------------
@@ -1783,6 +1877,8 @@ You can link from this guide directly to API pages:
 * :doc:`Polymer builder module <../api_documentation/alframework.builders.polymer_builder>`
 * :doc:`Adaptive builder module <../api_documentation/alframework.builders.adaptive_builder>`
 * :doc:`Adaptive recipe counts module <../api_documentation/alframework.tools.adaptive_recipes>`
+* :doc:`Revisit builder module <../api_documentation/alframework.builders.revisit_builder>`
+* :doc:`Saved frames module <../api_documentation/alframework.tools.revisit_frames>`
 * :doc:`Adsorbate loading and placement module <../api_documentation/alframework.builders.ligand_placement>`
 * :doc:`Vacancy and substitution module <../api_documentation/alframework.builders.point_defects>`
 * :doc:`RDKit condensed-phase module <../api_documentation/alframework.builders.rdkit_condensed_phase_builder>`

@@ -109,6 +109,11 @@ that doesn't declare it reads them, at startup, rather than letting a task ignor
 The settings that need a declaration are the sampler's ``returned_metadata``, ``returned_momenta``,
 ``metadata_files`` and ``frame_spool`` (for ``data_by_reference``), and the trainer's ``shared_training_data``,
 ``stream_final_evaluation``, ``training_selection``, ``h5_read_workers`` and ``h5_read_max_inflight_bytes``.
+
+A sampler declares ``revisit_frames`` when the :ref:`revisit builder <builders-revisit>` can start from the frames it
+selects. Return each structure with the metadata, tags and constraints it came with, take ``min_time`` from the sampler
+configuration, and record the frame's uncertainty as ``ranking_score``, higher for a more uncertain frame.
+
 ``alf_join_task`` takes ``declares`` as well. A task that wraps a built-in one with ``functools.wraps`` inherits
 its declarations.
 

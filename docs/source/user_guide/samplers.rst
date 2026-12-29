@@ -112,7 +112,8 @@ The sampler config sets these fields:
      - Optional. Langevin friction per femtosecond, as for the multi-trajectory sampler.
    * - ``min_time``
      - Optional. Simulated time in picoseconds before a check can select a frame.
-       The default is ``0``.
+       The default is ``0``. The :ref:`revisit builder <builders-revisit>` requires
+       it.
    * - ``distcut``
      - Shortest allowed interatomic distance in angstroms. The default is ``1.2``, longer
        than most bonds to hydrogen, so set a smaller value, such as ``0.7``, for structures

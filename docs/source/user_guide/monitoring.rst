@@ -36,6 +36,11 @@ When a choice yields few labels, check the trajectory summary for rejections and
 that a choice fails to build also count as trials. The coordinator reports the first one for each choice
 unless the whole builder task fails, which counts in ``lifetime_failed_builder_tasks``.
 
+With the :ref:`revisit builder <builders-revisit>`, a directory named after the status file, such as
+``status.txt.revisit_frames``, holds the frames it can start from. ``model-<id>.json`` lists a model's frames with
+their scores and the shards that hold their labels, and ``selected-<shard>-<number>.pkl`` holds the structures. ALF
+removes older files as models are promoted. Keep the directory with the status file when you move a run.
+
 Beside the status file, ``alf_versions.jsonl`` gets one line each time the coordinator starts the run: the
 time, ALF's version and, from a git checkout, its commit and whether tracked files had uncommitted
 changes. A run restarted on newer code lists every version it used, and the run report includes them.

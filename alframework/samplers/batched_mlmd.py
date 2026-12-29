@@ -928,7 +928,7 @@ def _validate_batched_calculator(config, master_config):
 
 
 @alf_task('sampler', declares=('returned_metadata', 'returned_momenta', 'metadata_files', 'frame_spool',
-                               'MLMD_calculator_options'),
+                               'MLMD_calculator_options', 'revisit_frames'),
           validate_config=_validate_batched_calculator)
 def mlmd_trajectories_task(molecule_objects, sampler_config, model_path, current_model_id, gpus_per_node=None,
                            frame_spool=None):

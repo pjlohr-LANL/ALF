@@ -20,7 +20,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-from alframework.tools.capabilities import declared
+from alframework.tools.capabilities import declared, wrapped_tasks
 
 PACKAGE = Path(__file__).resolve().parents[1]
 ROLES = ('master', 'builder', 'sampler', 'QM', 'ML')
@@ -135,11 +135,9 @@ def unread_key_warnings(configs, tasks, master=None):
     :func:`alframework.tools.tasks.alf_task`)."""
     configs, reading = dict(configs), list(tasks.values())
     for role, task in tasks.items():
-        wrapped_settings = getattr(getattr(task, 'func', task), 'wrapped_settings', None)
-        if wrapped_settings is not None:
-            for wrapped, settings in wrapped_settings(configs[role]):
-                reading.append(wrapped)
-                configs[role] = {**settings, **configs[role]}
+        for wrapped, settings in wrapped_tasks(task, configs[role]):
+            reading.append(wrapped)
+            configs[role] = {**settings, **configs[role]}
     return describe(unread_keys(configs, read_names(reading)), master)
 
 

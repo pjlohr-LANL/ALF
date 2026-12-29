@@ -58,6 +58,7 @@ from alframework.tools.training_results import collect_trainings, failed_members
 from alframework.tools.adaptive_recipes import AdaptiveRecipes
 from alframework.tools.builder_outputs import builder_outputs, builder_width
 from alframework.tools.builder_preview import preview_builder
+from alframework.tools.revisit_frames import RevisitFrames
 from alframework.tools.sampled_frames import SampledFrame
 #import logging
 #logging.basicConfig(level=logging.DEBUG)
@@ -174,7 +175,10 @@ if restarting:
     for change in reconcile_status(status, master_config, held):
         print('Restart: ' + change)
 
-adaptive_recipes = AdaptiveRecipes.for_run(builder_task, builder_config, status, master_config)
+revisit_frames = RevisitFrames.for_run(builder_task, builder_config, master_config)
+if revisit_frames is not None:
+    revisit_frames.update(status)
+adaptive_recipes = AdaptiveRecipes.for_run(builder_task, builder_config, status, master_config, revisit_frames)
 trajectories = TrajectoryCounts(status, held)
 if sampling.pool is not None:
     QM_task_queue.trajectory_counts = trajectories
@@ -245,7 +249,7 @@ def save_finished_work():
     hold_finished_labels(drain=True, drain_seconds=SAVE_SECONDS)
     collect_trainings(ML_task_queue, status)
     if adaptive_recipes is not None:
-        adaptive_recipes.update(status, builder_config)
+        adaptive_recipes.update(status, builder_config, revisit_frames)
     status_file.write(master_config['status_path'], status)
     saved, left = held.successful() - before, QM_task_queue.get_completed_number()
     trained = ' and model {:04d}'.format(status['current_model_id']) if status['current_model_id'] != model else ''
@@ -594,8 +598,12 @@ while True:
             master_config = reloaded.master
             poll_interval = poll_interval_new
             retraining = retraining_new
-            if adaptive_recipes is not None and reloaded.builder != builder_config:
-                adaptive_recipes.update(status, reloaded.builder)
+            if reloaded.builder != builder_config:
+                revisit_frames = RevisitFrames.for_run(builder_task, reloaded.builder, master_config)
+                if revisit_frames is not None:
+                    revisit_frames.update(status)
+                if adaptive_recipes is not None:
+                    adaptive_recipes.update(status, reloaded.builder, revisit_frames)
             builder_config = reloaded.builder
             sampler_config = sampling.apply_window(reloaded.sampler, status.get('lifetime_stored_labels', 0))
             QM_config = reloaded.QM
@@ -630,6 +638,8 @@ while True:
             # Douple loop to facilitate possiblitiy of multiple sctructures returned by builder
             for result in structure_list:
                 for structure in builder_outputs(result, master_config['builder_task']):
+                    if revisit_frames is not None:
+                        revisit_frames.note_builder_metadata(structure)
                     sampling.submit(structure, [{"sampler_config": sampler_config}, *all_configs, status])
             # This loop runs at module level, so these names would keep the last harvest alive until the next one.
             structure_list = result = structure = None
@@ -661,6 +671,8 @@ while True:
             status[SAMPLED_WITHOUT_LABEL] = status.get(SAMPLED_WITHOUT_LABEL, 0) + sampling.take_without_label(lost)
             if sampling.pool is not None and trajectories.register(frames):
                 status_file.write(master_config['status_path'], status)
+            if revisit_frames is not None:
+                revisit_frames.save(frames, status)
             for structure in frames:
                 labeling.submit(structure, [{"QM_config": QM_config}, *all_configs, status])
             frames = None
@@ -701,6 +713,8 @@ while True:
     with loop_timer.phase('ml'):
         if ML_task_queue.get_completed_number() > 0:
             newest_training_failed = collect_trainings(ML_task_queue, status) > 0
+        if revisit_frames is not None:
+            revisit_frames.update(status)
 
     # Construct analysis plots
     with loop_timer.phase('plots'):
@@ -720,7 +734,7 @@ while True:
         if sampling.status() is not None:
             print("cohorts: " + json.dumps(sampling.status()))
         if adaptive_recipes is not None:
-            adaptive_recipes.update(status, builder_config)
+            adaptive_recipes.update(status, builder_config, revisit_frames)
             print("adaptive recipes: " + adaptive_recipes.describe())
         print("QM status:")
         QM_task_queue.print_status()

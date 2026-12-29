@@ -299,6 +299,12 @@ Improvements
   ALF records the choices on each structure and restores counts on restart.
   Choices whose structures fail to build or sample are drawn less often, and
   the structures of the other choices are kept.
+- Start new trajectories from uncertain frames with ``revisit_builder_task``, a
+  recipe of the adaptive builder. It draws from the frames that sampling sent
+  to QM in recent rounds, once the current model has trained on them. The
+  sampler configuration must set ``min_time``. The single-structure samplers
+  record ``ranking_score`` for the frames they select, as the multi-trajectory
+  sampler does.
 - Build coordination complexes with ``metal_complex_builder_task``. It draws
   from weighted Architector inputs and carries each selected conformer's
   charge and multiplicity to labeling. Set ``architector_python`` to run

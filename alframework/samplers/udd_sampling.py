@@ -22,7 +22,8 @@ def _validate_udd_config(config, master_config):
     _validate_mlmd_config(_mlmd_config(config), master_config)
 
 
-@alf_task('sampler', declares=('MLMD_calculator_options', 'udd_bias_weight'), validate_config=_validate_udd_config)
+@alf_task('sampler', declares=('MLMD_calculator_options', 'udd_bias_weight', 'revisit_frames'),
+          validate_config=_validate_udd_config)
 def simple_udd_sampling_task(molecule_object, sampler_config, model_path, current_model_id, gpus_per_node):
     """Run MLMD sampling with uncertainty-driven dynamics enabled.
 

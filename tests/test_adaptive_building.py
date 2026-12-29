@@ -12,7 +12,7 @@ import pytest
 from ase import Atoms
 from parsl import python_app
 
-from alframework.builders.adaptive_builder import (LevelDraw, adaptive_builder_task, current_probabilities,
+from alframework.builders.adaptive_builder import (LevelDraw, _pick, adaptive_builder_task, current_probabilities,
                                                    draw_recipe, exclusion_settings, factor_settings, starting_shares,
                                                    validate_adaptive_builder_config)
 from alframework.testing import check_builder_task
@@ -62,6 +62,8 @@ def test_adaptive_builder_task_draws_recipes_at_their_probabilities():
     draws = [draw_recipe(f"mol-0000-{n:010d}", probabilities) for n in range(4000)]
     for name, probability in probabilities.items():
         assert draws.count(name) / len(draws) == pytest.approx(probability, abs=0.03)
+    # Even a draw that rounding leaves past the last sum never picks a recipe with probability 0.
+    assert _pick(1.0, ["a", "waiting"], [1.0, 0.0]) == "a"
 
 
 def test_adaptive_builder_task_uses_the_starting_shares_until_the_coordinator_has_probabilities():

@@ -1,0 +1,15 @@
+{
+  "builder_task": "alframework.builders.builders.simple_multi_condensed_phase_builder_task",
+  "builder_config_path": "builder_config_cpu.json",
+  "recipes": {
+    "two_waters": {},
+    "three_waters": {
+      "settings": {"solute_molecule_options": [["water.xyz", "water.xyz", "water.xyz"]], "max_atoms": 9}
+    },
+    "revisit": {
+      "builder_task": "alframework.builders.revisit_builder.revisit_builder_task",
+      "builder_config_path": "revisit_builder_cpu.json"
+    }
+  },
+  "adaptive_fraction": 0.6
+}

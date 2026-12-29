@@ -51,7 +51,7 @@ def discover_label_shards(path):
                   if path.suffix in ('.h5', '.hdf5') and path.is_file())
 
 
-def _frame_ids(path):
+def frame_ids(path):
     """``{(group, index): _id}`` of an HDF5 shard, reading only its ``_id`` columns; empty for a file that isn't
     HDF5 or has no frames."""
     if not h5py.is_hdf5(path):
@@ -76,13 +76,13 @@ def _shared_frames(training, test, limit=3):
     frames whose ``_id`` matches, so the cost grows linearly with the number of frames."""
     test_frames = {}
     for shard in test:
-        for (group, index), frame_id in _frame_ids(shard).items():
+        for (group, index), frame_id in frame_ids(shard).items():
             test_frames.setdefault(frame_id, []).append((shard, group, index))
     if not test_frames:
         return []
     shared = []
     for shard in training:
-        for (group, index), frame_id in _frame_ids(shard).items():
+        for (group, index), frame_id in frame_ids(shard).items():
             for test_shard, test_group, test_index in test_frames.get(frame_id, ()):
                 if np.array_equal(_coordinates(shard, group, index),
                                   _coordinates(test_shard, test_group, test_index)):

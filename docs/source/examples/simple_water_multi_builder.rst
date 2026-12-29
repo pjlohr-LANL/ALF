@@ -32,6 +32,34 @@ Models trained on so few labels can differ widely in how much they disagree, so 
 ``Fscut`` below that range and every trajectory selects a frame. That keeps the demonstration reliable, but it
 isn't a cutoff to use for real models. See :doc:`../user_guide/acquisition` for choosing cutoffs.
 
+Let ALF Choose What To Build
+----------------------------
+
+``master_config_adaptive_cpu.json`` runs the same water system with the adaptive builder
+(:ref:`builders-adaptive`). ``adaptive_builder_cpu.json`` lists three recipes:
+
+* ``two_waters`` uses ``builder_config_cpu.json`` as it is.
+* ``three_waters`` replaces two settings of that file to build three molecules.
+* ``revisit`` starts from frames that sampling already sent to QM (:ref:`builders-revisit`).
+  Its settings are in ``revisit_builder_cpu.json``.
+
+.. code-block:: bash
+
+   python -m alframework --master master_config_adaptive_cpu.json --check_config
+   OMP_NUM_THREADS=1 python -m alframework --master master_config_adaptive_cpu.json
+
+The run stops at 65 labels, after several retrainings. ``maximum_completed_QM`` keeps the first model from sampling far
+ahead of them. The bootstrap and the first model have no frames to revisit, and ALF prints the ``revisit`` recipe with
+probability 0. From the second model on, look for its share in the lines that start with ``adaptive recipes:``, followed
+by each recipe's labels and trials. ``status_adaptive.txt`` holds the same numbers, and
+``status_adaptive.txt.revisit_frames/`` holds the frames.
+
+``mlmd_config_adaptive_cpu.json`` sets ``min_time`` to 0.01 ps, to keep the demonstration short. Atoms barely move in
+that time, so use a longer one in a real run.
+
+``Fscut`` is as low as in the first run, so every recipe's trajectories select a frame and the probabilities stay near
+the starting shares. With cutoffs for a real model, they move toward the recipes that find more uncertain frames.
+
 Run It On GPUs
 --------------
 
