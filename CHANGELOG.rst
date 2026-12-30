@@ -356,6 +356,12 @@ choose a ``training_selection.method``.
 
 For a custom selector, set ``method`` to the function's dotted import path.
 
+For gap-stratified minibatch sampling in excited-state HIPPYNN, set
+``minibatch_sampling.method`` to ``"gap_stratified"`` and supply ``pair``,
+``gap_edges_eV`` and ``gap_weights`` in the same block. This controls the share
+of each reference gap range in minibatches while preserving the split and
+the number of draws per epoch.
+
 Training Targets And Periodic Stress
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

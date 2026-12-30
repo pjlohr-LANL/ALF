@@ -10,6 +10,7 @@ import re
 import signal
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
 
@@ -45,22 +46,65 @@ def _check_member(member, devices=2, batch_size=4):
     assert saved["controller"]["scheduler"], "a restart resumes the learning-rate and batch-size schedule"
 
 
+def _rank_recording_minibatches(*args):
+    """Capture each rank's actual training labels after Lightning has prepared the loader."""
+    from alframework.ml_interfaces.hippynn import lightning
+
+    start = lightning.AlfLightningModule.on_train_batch_start
+
+    def record(module, batch, batch_idx):
+        start(module, batch, batch_idx)
+        targets = dict(zip(module.targets, batch[-module.n_targets:], strict=True))
+        np.save(f"batch-{module.current_epoch}-{batch_idx}-{module.global_rank}.npy",
+                [targets[key].flatten().numpy() for key in ("E0", "E1")])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lightning.AlfLightningModule, "on_train_batch_start", record)
+        lightning._rank_main(*args)
+
+
 @pytest.mark.real_model
 @pytest.mark.slow
-def test_excited_state_member_trains_on_two_devices(tmp_path):
+def test_excited_state_member_stratifies_minibatches_across_two_devices(tmp_path, monkeypatch):
     pytest.importorskip("hippynn")
     pytest.importorskip("pytorch_lightning")
+    from alframework.ml_interfaces.hippynn import lightning
+
+    # Spawned ranks import the module afresh, so install the batch recorder inside each worker.
+    monkeypatch.setattr(lightning, "_rank_main", _rank_recording_minibatches)
     write_water_shard(tmp_path / "data", excited=True)
+    with h5py.File(tmp_path / "data" / "data.h5", "a") as handle:
+        water = handle["water"]
+        water["E1"][:] = water["E0"][:] + np.resize([0.05, 0.15, 0.3], len(water["E0"]))
     member = tmp_path / "ensemble" / "model-00"
+    sampling = dict(method="gap_stratified", pair=[0, 1], gap_edges_eV=[0.1, 0.2], gap_weights=[2, 1, 1])
     config = dict(n_models=1, cell_key=None, train_forces=True, network_choice=0, valid_size=0.25, test_size=0.25,
                   device_string="cpu", exports={"pdf": False, "png": False, "csv": False}, max_epochs=3,
                   batch_size=4, eval_batch_size=4, termination_patience=10, torch_threads=1,
+                  random_seed=17, minibatch_sampling=sampling,
                   fraction_train_eval=1.0, network_params=TINY_NETWORK, gpus_per_member=2, hippynn_kernel="sparse")
     from alframework.ml_interfaces.hippynn.compat import plain_pytorch_kernels
     with plain_pytorch_kernels():
         ml.train_single_excited_state_model(model_id=0, model_dir=str(member), h5_train_dir=str(tmp_path / "data"),
                                             properties_list=STATES, ML_config=config)
     _check_member(member)
+    manifest = json.loads((member / "training_input_manifest.json").read_text())
+    assert manifest["minibatch_sampling"] == dict(sampling, seed=17, bin_counts=[3, 2, 3])
+    # Each E0 identifies a distinct frame. Uniform shuffling would use the three small gaps only once.
+    orders = []
+    steps = len(manifest["splits"]["train"]) // config["batch_size"]
+    assert len(list(member.glob("batch-*.npy"))) == config["max_epochs"] * steps * config["gpus_per_member"]
+    for epoch in range(config["max_epochs"]):
+        order = []
+        for step in range(steps):
+            ranks = [np.load(member / f"batch-{epoch}-{step}-{rank}.npy") for rank in range(2)]
+            assert np.shape(ranks) == (2, 2, 2)  # ranks, state energies, frames
+            lower, upper = np.concatenate(ranks, axis=1)
+            assert len(set(lower)) == 4
+            np.testing.assert_allclose(sorted(upper - lower), [0.05, 0.05, 0.15, 0.3], atol=1e-6)
+            order.extend(lower)
+        orders.append(order)
+    assert orders[0] != orders[1]
     summary = json.loads((member / "training_summary.json").read_text())
     assert summary["gpus_per_member"] == 2 and summary["parameters_changed"]
     assert summary["hippynn_kernel"] == "sparse"
