@@ -42,7 +42,7 @@ BUILDER_METADATA = 'builder_metadata_keys'
 #: How many recent label shards a builder checks unless ``recent_rounds`` says otherwise.
 DEFAULT_RECENT_ROUNDS = 2
 PIECE_FORMAT = 1
-INDEX_FORMAT = 2  # Version 1 included every converged label, even held-out rows.
+INDEX_FORMAT = 3  # Eligibility requires a strict majority of the ensemble.
 ROWS_FILE = 'revisit_rows.json'
 
 
@@ -126,7 +126,9 @@ def _majority_rows(ensemble_dir, model):
 def _read_index(key):
     with open(key[0]) as handle:
         index = json.load(handle)
-    if index.get('format') == 1:
+    # Version 1 included held-out rows. Some version 2 writers required unanimity.
+    # Rebuild both from the members' training records before offering any frames.
+    if index.get('format') in (1, 2):
         return None
     if index.get('format') != INDEX_FORMAT:
         raise ValueError(f'{key[0]} has an unknown format; it was written by another ALF version.')

@@ -1289,6 +1289,7 @@ def test_gap_stratified_acquisition_requires_state_predictions_from_the_ase_calc
 
 
 @pytest.mark.parametrize("loader", ["hippynn.load_hippynn_excited_state_ensemble",
+                                    "hippynn.interface.HippynnExcitedStateEnsemble",
                                     "hippynn.ntk.load_hippynn_excited_state_ntk"])
 def test_gap_stratified_acquisition_checks_the_loader_state_table(loader):
     from alframework.tools.capabilities import validate_task_config
@@ -1303,6 +1304,28 @@ def test_gap_stratified_acquisition_checks_the_loader_state_table(loader):
     config["gap_uncertainty"]["pair"] = [1, 3]
     with pytest.raises(ValueError, match=r"gap_uncertainty.pair.*1, 3.*properties_list"):
         validate_task_config(task, config, {})
+
+
+@pytest.mark.parametrize("loader", ["hippynn.load_hippynn_excited_state_ensemble",
+                                    "hippynn.interface.HippynnExcitedStateEnsemble",
+                                    "hippynn.ntk.load_hippynn_excited_state_ntk"])
+@pytest.mark.parametrize("gap", [None, {"pair": [0, 1]}, {"pairs": "adjacent"}])
+def test_excited_state_loader_checks_every_propagation_state_before_sampling(loader, gap):
+    from alframework.tools.capabilities import validate_task_config
+
+    properties = {f"{key}{i}": [f"{key}{i}", scope, 1.0]
+                  for i in range(2) for key, scope in [("E", "system"), ("F", "atomic")]}
+    config = dict(model_mode="excited_state", batched_calculator=f"alframework.ml_interfaces.{loader}",
+                  batched_calculator_options=dict(properties_list=properties))
+    if gap is not None:
+        config["gap_uncertainty"] = gap
+    task = batched_mlmd.mlmd_trajectories_task
+    for key, mode, valid, invalid in (("state", "fixed", 1, 2), ("states", "batch_cycle", [0, 1], [0, 2])):
+        policy = {"mode": mode, key: valid}
+        validate_task_config(task, dict(config, state_selection=policy), {})
+        policy[key] = invalid
+        with pytest.raises(ValueError, match=rf"state_selection\.{key}.*2.*properties_list.*0 to 1"):
+            validate_task_config(task, dict(config, state_selection=policy), {})
 
 
 def test_adjacent_gaps_require_two_states_even_without_curvature_probes():
@@ -1325,7 +1348,9 @@ def test_gap_stratified_acquisition_leaves_external_loader_properties_to_the_loa
     assert cohort_selection(config)["gap_pair"] == [1, 2]
 
 
-def test_excited_state_curvature_checks_the_requested_scores_before_sampling():
+@pytest.mark.parametrize("loader", ["hippynn.load_hippynn_excited_state_ensemble",
+                                    "hippynn.interface.HippynnExcitedStateEnsemble"])
+def test_excited_state_curvature_checks_the_requested_scores_before_sampling(loader):
     from alframework.samplers.acquisition import require_members
     from alframework.tools.capabilities import validate_task_config
 
@@ -1333,7 +1358,7 @@ def test_excited_state_curvature_checks_the_requested_scores_before_sampling():
     properties = {f"{key}{i}": [f"{key}{i}", scope, 1.0]
                   for i in range(3) for key, scope in [("E", "system"), ("F", "atomic")]}
     options = dict(properties_list=properties, hessian_probes=4, hessian_targets=["E1", "dE12", "half_squared_dE12"])
-    config = dict(batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble",
+    config = dict(batched_calculator=f"alframework.ml_interfaces.{loader}",
                   model_mode="excited_state", batched_calculator_options=options, acquisition={"strategy": "random"})
     # No gap labels, gap-spread trigger or curvature-based ranking. Diagnostics still require an ensemble.
     validate_task_config(task, config, {})
@@ -1430,6 +1455,14 @@ def test_ntk_batch_size_is_checked_before_loading_the_basis(value):
     ({"hessian_targets": ["E1"]}, r"hessian_targets=.*batched_calculator_options\.hessian_targets"),
     ({"ase_calculator": "unused", "batched_calculator_options": {"hessian_probe_seed": 3}},
      r"batched_calculator_options\.hessian_probe_seed=3.*requires batched_calculator"),
+    ({"batched_calculator": "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+      "MLMD_calculator_options": {"hessian_probes": 3}},
+     r"MLMD_calculator_options\.hessian_probes=3.*batched_calculator_options\.hessian_probes"),
+    ({"batched_calculator": "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+      "sampling_windows": [{"until_stored_labels": 10}, {"MLMD_calculator_options": {"hessian_probe_seed": 4}}]},
+     r"sampling_windows\[1\]\.MLMD_calculator_options\.hessian_probe_seed=4.*batched_calculator_options"),
+    ({"ase_calculator": "unused", "sampling_windows": [{"MLMD_calculator_options": {"hessian_targets": ["E1"]}}]},
+     r"sampling_windows\[0\]\.MLMD_calculator_options\.hessian_targets=.*E1.*batched_calculator_options"),
 ])
 def test_batched_options_cannot_be_silently_ignored_at_startup_or_on_workers(config, message):
     from alframework.tools.capabilities import validate_task_config

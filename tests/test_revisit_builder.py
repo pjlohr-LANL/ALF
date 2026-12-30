@@ -220,17 +220,33 @@ def test_revisit_builder_requires_both_members_of_a_pair(tmp_path):
     assert run.status["adaptive_recipe_probabilities"] == {"new": 1.0, "revisit": 0.0}
 
 
-def test_revisit_restart_never_uses_legacy_index_or_incomplete_training_records(tmp_path, capsys):
+def test_revisit_restart_rebuilds_an_index_that_required_every_member(tmp_path):
+    run = Run(tmp_path)
+    run.store(run.select(sampled(slab("two")), sampled(slab("one"))))
+    run.promote([["two"], ["two"], ["one"]])
+    path = run.directory / "model-0001.json"
+    # The old writer found no frame used by all three members.
+    path.write_text(json.dumps(dict(format=2, model=1, shards=2, rounds=2, frames=[])))
+    run.restart()
+    assert run.published() == ["two"]
+    assert run.frames.eligible("two") and not run.frames.eligible("one")
+    assert run.build()[0].get_metadata()["revisit_source"] == "two"
+    assert json.loads(path.read_text())["format"] == 3
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_revisit_restart_never_uses_legacy_index_or_incomplete_training_records(tmp_path, capsys, version):
     run = Run(tmp_path)
     run.store(run.select(sampled(slab("held-out"))))
     run.promote([["held-out"], None])
     assert run.published() == [] and "model-01" in capsys.readouterr().out
     path = run.directory / "model-0001.json"
-    path.write_text(json.dumps(dict(format=1, model=1, shards=2, rounds=2, frames=[dict(id="held-out", shard=1)])))
+    legacy = dict(format=version, model=1, shards=2, rounds=2, frames=[dict(id="held-out", shard=1)])
+    path.write_text(json.dumps(legacy))
     assert run.published() == []
     run.restart()
     assert run.published() == []
-    assert json.loads(path.read_text())["format"] == 2
+    assert json.loads(path.read_text())["format"] == 3
     run.promote([["held-out"], ["held-out"]])
     assert run.published() == ["held-out"]
 

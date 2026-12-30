@@ -71,6 +71,7 @@ from alframework.tools.annealing import annealing_schedule, check_step as md_che
 from alframework.tools.capabilities import supports
 from alframework.tools.config import finite_float, integer, load_module_from_config, load_module_from_string
 from alframework.tools.tasks import alf_task
+from alframework.tools.sampling_windows import validated_windows
 from alframework.tools.velocities import initialize_velocities, kinetic_temperature, seeded_rng
 
 
@@ -770,10 +771,7 @@ def sample_trajectories(molecule_objects, models, sampler_config, engine_class=N
             raise ValueError('A sampler task must share one selected state')
         if not hasattr(models, 'evaluate_states'):
             raise ValueError('Excited-state sampling requires a multi-state evaluator')
-        policy = states['policy']
-        configured = [] if policy is None else ([policy['state']] if policy['mode'] == 'fixed' else policy['states'])
-        if any(s >= models.n_states for s in configured):
-            raise ValueError('Configured state is absent from ensemble')
+        _check_selected_states(states['policy'], models.n_states, 'the loaded ensemble')
         for molecule in molecule_objects:
             atoms = molecule.get_atoms()
             if states['gap_pair'] is not None:
@@ -940,14 +938,30 @@ def _validate_loader_options(path, options):
 def _batched_calculator_options(config):
     """Check that the worker will pass scoring options to a loader. The loader owns their values."""
     options = config.get('batched_calculator_options')
+    # A window can override the dynamics settings, but the loader's scoring options stay fixed.
+    locations = [('top-level ', config), ('MLMD_calculator_options.', config.get('MLMD_calculator_options'))]
+    for index, window in enumerate(validated_windows(config) or ()):
+        locations.append((f'sampling_windows[{index}].MLMD_calculator_options.', window.get('MLMD_calculator_options')))
     for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes', *ENSEMBLE_PROBE_OPTIONS):
-        if key in config:
-            raise ValueError(f"This sampler does not read top-level {key}={config[key]!r}. "
-                             f"Set batched_calculator_options.{key} instead.")
+        for prefix, block in locations:
+            if isinstance(block, dict) and key in block:
+                raise ValueError(f"This sampler does not read {prefix}{key}={block[key]!r}. "
+                                 f"Set batched_calculator_options.{key} on a compatible batched_calculator instead.")
         if config.get('batched_calculator') is None and isinstance(options, dict) and key in options:
             raise ValueError(f"batched_calculator_options.{key}={options[key]!r} "
                              "requires batched_calculator. Supply a batched loader or remove the option.")
     return options
+
+
+def _check_selected_states(policy, n_states, source):
+    """Check the whole cycle even when this task uses only its first state."""
+    if policy is None:
+        return
+    key = 'state' if policy['mode'] == 'fixed' else 'states'
+    configured = [policy[key]] if key == 'state' else policy[key]
+    if any(state >= n_states for state in configured):
+        raise ValueError(f"state_selection.{key}={policy[key]!r} requests a state absent from {source}. "
+                         f"Choose states from 0 to {n_states - 1}.")
 
 
 def _validate_gap_loader(config, loader, options):
@@ -964,11 +978,17 @@ def _validate_gap_loader(config, loader, options):
     else:
         multi_state = supports(load_module_from_string(loader), 'evaluate_states')
     if not multi_state:
+        if 'gap_uncertainty' not in config:
+            return
         raise ValueError(f"model_mode 'excited_state' with gap_uncertainty requires multiple states, but {loader!r} "
                          "cannot supply them. Choose an excited-state batched_calculator.")
 
-    pair = state_settings(config)['gap_pair']
+    settings = state_settings(config)
     states = derive_state_property_table(options['properties_list'], require_forces=True)
+    _check_selected_states(settings['policy'], len(states), 'batched_calculator_options.properties_list')
+    pair = settings['gap_pair']
+    if pair is None:
+        return
     if len(states) < 2:
         raise ValueError("gap_uncertainty requires at least two states in batched_calculator_options.properties_list. "
                          "Only one was supplied.")
@@ -986,7 +1006,7 @@ def _validate_batched_calculator(config, master_config):
     anomaly_check_settings(config)
     loader, options = config.get('batched_calculator'), _batched_calculator_options(config)
     _validate_loader_options(loader, options)
-    if 'gap_uncertainty' in config:
+    if 'gap_uncertainty' in config or (config.get('model_mode') == 'excited_state' and config.get('state_selection')):
         _validate_gap_loader(config, loader, options)
     if loader is None:
         validate_ase_curvature(config)

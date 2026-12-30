@@ -392,8 +392,10 @@ You can use either setting independently or combine them.
 :ref:`gap-stratified-acquisition` reserves QM labels by predicted gap
 before the split.
 
-For example, to target half of each minibatch below 0.1 eV, add this block
-to the excited-state HIPPYNN ML config. All four fields are required.
+To draw half of each minibatch from frames with an S1–S2 gap below 0.1 eV,
+add this block to the excited-state HIPPYNN ML config. All four fields
+are required. List the lower state index first in ``pair``. This example
+requires states 0, 1 and 2. For a two-state model use ``[0, 1]``.
 
 .. code-block:: json
 
@@ -424,13 +426,13 @@ frames fit in one combined batch, every frame appears and the weights
 cannot change which frames are included.
 
 Compare each bin's target share with its size before you raise its weight.
-If the bin has enough frames to fill its share of a batch, each frame is
-drawn on average (share × training frames / frames in the bin) times per
-epoch. With 1,000 training frames and batches of 32, a half share for a bin
-of 20 draws each of its frames about 25 times per epoch. The model can
-overfit frames repeated that often. Lower the weight of a sparse bin, move
-its edge, or label more frames there. After a training with this setting,
-``bin_counts`` in ``training_input_manifest.json`` gives the bin sizes.
+If **every** bin can fill its share, a frame in a given bin is drawn about
+(share × training frames / frames in that bin) times per epoch. With 1,000
+training frames and batches of 32, a half share for 20 frames gives about
+25 draws per frame. If another bin runs short, those 20 frames can appear
+even more often. Frequent repeats can lead to overfitting. Check
+``bin_counts`` in ``training_input_manifest.json`` after training. To reduce
+repeats, lower a bin's weight, adjust its edges or label more frames in it.
 
 A larger share for one gap range leaves fewer draws for the others, so their
 energies and forces can become less accurate. The validation loss does not
@@ -527,8 +529,9 @@ its selected state, and ``Es`` and ``Fs`` uncertainty is measured on that state.
      - Which state each trajectory uses. ``{"mode": "fixed", "state": 1}`` uses one
        state. ``{"mode": "batch_cycle", "states": [0, 1]}`` assigns the listed
        states in turn as structures are admitted. Add ``"block_size": N`` to give each
-       state to N structures in a row; see :ref:`batching-excited-state-batches`. A
-       ``selected_state`` value in a molecule's metadata takes priority over either.
+       state to N structures in a row. See :ref:`batching-excited-state-batches`.
+       The built-in loaders check the fixed state or the entire cycle at startup.
+       A ``selected_state`` value in a molecule's metadata takes priority over either.
    * - ``batched_calculator``, ``batched_calculator_options``
      - The model loader, which must provide every state. Options must include the
        ``properties_list`` used in training, and can include ``hippynn_kernel``.

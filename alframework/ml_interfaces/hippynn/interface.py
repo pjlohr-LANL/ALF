@@ -2097,8 +2097,11 @@ def load_hippynn_excited_state_ensemble(model_directory, device, properties_list
 load_hippynn_excited_state_ensemble.validate_settings = _excited_ensemble_settings
 
 
+@declares("ensemble_curvature", "excited_state_curvature", "evaluate_states")
 class HippynnExcitedStateEnsemble:
     """Ordered member/state/system predictions; packed forces keep caller atom order."""
+
+    validate_settings = staticmethod(_excited_ensemble_settings)
 
     def __init__(self, model_directory, device, properties_list, hippynn_kernel="auto", *,
                  hessian_probes=0, hessian_probe_seed=0, hessian_targets=None,
