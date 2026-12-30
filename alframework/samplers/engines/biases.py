@@ -19,6 +19,7 @@ from typing import NamedTuple
 
 from alframework.ml_interfaces.ensemble_curvature import is_curvature_signal
 from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator, energy_spread
+from alframework.samplers.batched_loaders import external_loader
 from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, ensemble_spread, evaluator_spreads, spread_names
 from alframework.tools.config import finite_float
 
@@ -140,8 +141,7 @@ def sampler_udd(config, *, allow_legacy=False, **checks):
     check_udd_placement(config, allow_legacy=allow_legacy)
     if checks.get('n_models') == 1:
         # Only a state-aware loader can reserve state names. A custom loader declares its outputs on the worker.
-        from alframework.samplers.batched_mlmd import _external_loader
-        if config.get('model_mode') != 'excited_state' or _external_loader(config.get('batched_calculator')):
+        if config.get('model_mode') != 'excited_state' or external_loader(config.get('batched_calculator')):
             checks['spreads'] = spread_names()
     return configured_udd(config.get('MLMD_calculator_options'), legacy_weight=config.get('udd_bias_weight'), **checks)
 

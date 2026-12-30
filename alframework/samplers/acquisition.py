@@ -66,6 +66,7 @@ from bisect import bisect_right
 import numpy as np
 
 from alframework.ml_interfaces.ensemble_curvature import is_curvature_signal
+from alframework.samplers.batched_loaders import supports_ensemble_curvature
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.tools.config import finite_float, integer
 from alframework.tools.excited_state_schema import gap_edges_eV, gap_key_for_pair
@@ -145,10 +146,9 @@ def used_signals(settings, sampler_config):
 def uses_spread(sampler_config):
     """Whether scoring needs two or more members, including scores only recorded for diagnostics."""
     options = sampler_config.get('batched_calculator_options')
-    if isinstance(options, dict) and options.get('hessian_probes'):
-        from alframework.samplers.batched_mlmd import supports_ensemble_curvature
-        if supports_ensemble_curvature(sampler_config.get('batched_calculator')):
-            return True
+    if (isinstance(options, dict) and options.get('hessian_probes')
+            and supports_ensemble_curvature(sampler_config.get('batched_calculator'))):
+        return True
     signals = used_signals(acquisition_settings(sampler_config), sampler_config)
     spreads = {signal for signal, _, _ in SCORE_TERMS.values()} | {ENSEMBLE_FORCE_SELECTED}
     return any(signal in spreads or is_curvature_signal(signal) for signal in signals)

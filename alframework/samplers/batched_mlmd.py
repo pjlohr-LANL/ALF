@@ -56,6 +56,9 @@ from alframework.samplers.acquisition import (acquisition_settings, assess_frame
                                               selected_force_diagnostics, top_k, worker_retention_limit)
 from alframework.samplers.adaptive_ntk import HESSIAN_SCORES
 # Keep the old paths importable, including for previously pickled calculators.
+from alframework.samplers.batched_loaders import (EXCITED_NTK, GROUND_STATE_NTK_LOADERS, LOCAL_NOVELTY,
+                                                  WORKER_LOADER_REQUIRED, WORKER_NTK_LOADERS, external_loader,
+                                                  supports_ensemble_curvature)
 from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _PredictedMember,
                                              _StateMeanCalculator, has_fixed_atoms)
 from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, spread_names
@@ -853,42 +856,6 @@ def sample_trajectories(molecule_objects, models, sampler_config, engine_class=N
         if audit is not None:audit.write()
 
 
-# These modules expose their loader signatures without importing the worker's ML stack.
-_LOADER_MODULES = (
-    'alframework.ml_interfaces.hippynn',
-    'alframework.ml_interfaces.hippynn.interface',
-    'alframework.ml_interfaces.hippynn_interface',
-    'alframework.ml_interfaces.hippynn.ntk_basis',
-    'alframework.ml_interfaces.fine_tuning.mace',
-    'alframework.ml_interfaces.fine_tuning.uma',
-)
-# These loaders import PyTorch at module scope. Check only the required arguments and
-# misplaced options we can diagnose on a coordinator without PyTorch.
-_LOCAL_NOVELTY = 'alframework.samplers.local_novelty.load_local_novelty_batched'
-_EXCITED_NTK = 'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk'
-_WORKER_NTK_LOADERS = ('alframework.ml_interfaces.ntk.mace.load_mace_ntk',
-                       'alframework.ml_interfaces.ntk.uma.load_uma_ntk')
-_GROUND_STATE_NTK_LOADERS = (*_WORKER_NTK_LOADERS,
-                             'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk')
-_WORKER_LOADER_REQUIRED = {
-    _LOCAL_NOVELTY: ('base_loader', 'reference_path'),
-    _EXCITED_NTK: ('properties_list',),
-    **dict.fromkeys(_WORKER_NTK_LOADERS, ()),
-}
-
-
-def supports_ensemble_curvature(path):
-    """Whether a loader the coordinator can inspect reports ensemble Hessian uncertainty."""
-    return (isinstance(path, str) and path.rpartition('.')[0] in _LOADER_MODULES
-            and supports(load_module_from_string(path), 'ensemble_curvature'))
-
-
-def _external_loader(path):
-    """Custom loaders supply their own settings and signals and may exist only on the worker."""
-    return (isinstance(path, str) and path not in _WORKER_LOADER_REQUIRED
-            and path.rpartition('.')[0] not in _LOADER_MODULES)
-
-
 def _excited_ntk_force_probes(options, n_states):
     # The excited-state loader fits force rows unless force_scale is explicitly null.
     energy_only = 'force_scale' in options and options['force_scale'] is None
@@ -934,32 +901,32 @@ def _validate_loader_options(path, options):
     if 'device' in options:
         raise ValueError(f"{path} receives device from the worker. Set device at the top level of the sampler "
                          "configuration, outside batched_calculator_options and base_options.")
-    if _external_loader(path):
+    if external_loader(path):
         return
     if 'model_directory' in options:
         raise ValueError(f"{path} receives model_directory from the worker. Remove it from the loader options.")
     for key in ('hessian_probes', 'pick_hessian_probes'):
         if key in options:
-            if path in (_LOCAL_NOVELTY, _EXCITED_NTK):
-                nested = 'base_options' if path == _LOCAL_NOVELTY else 'scores'
+            if path in (LOCAL_NOVELTY, EXCITED_NTK):
+                nested = 'base_options' if path == LOCAL_NOVELTY else 'scores'
                 raise ValueError(f"{path} cannot take batched_calculator_options.{key}={options[key]!r}. "
                                  f"Check the options supported under {nested} or remove this setting.")
             integer(options[key], f'{path} batched_calculator_options.{key}', minimum=0)
-    if path in _WORKER_LOADER_REQUIRED:
-        for key in _WORKER_LOADER_REQUIRED[path]:
+    if path in WORKER_LOADER_REQUIRED:
+        for key in WORKER_LOADER_REQUIRED[path]:
             if key not in options:
                 raise ValueError(f"{path} requires {key} in batched_calculator_options.")
         for key in ('compile_networks', 'warn_low_distances', 'ntk_batch_size', *ENSEMBLE_PROBE_OPTIONS):
             if key in options:
                 hint = "Remove the option or choose a loader that supports it."
-                if path == _LOCAL_NOVELTY and key in ('compile_networks', 'warn_low_distances'):
+                if path == LOCAL_NOVELTY and key in ('compile_networks', 'warn_low_distances'):
                     hint = "Put options for the wrapped loader in base_options."
                 raise ValueError(f"{path} cannot take batched_calculator_options.{key}={options[key]!r}. {hint}")
-        if path == _EXCITED_NTK:
+        if path == EXCITED_NTK:
             _validate_ntk_scores(options)
-        if path in _WORKER_NTK_LOADERS:
+        if path in WORKER_NTK_LOADERS:
             validate_ground_ntk_scores(options, prefix=f'{path} batched_calculator_options.')
-        if path == _LOCAL_NOVELTY:
+        if path == LOCAL_NOVELTY:
             base, settings = options['base_loader'], options.get('base_options')
             _validate_loader_options(base, settings)
             if settings and settings.get('hessian_probes') and supports_ensemble_curvature(base):
@@ -1012,10 +979,10 @@ def _validate_gap_loader(config, loader, options):
         if not isinstance(loader, str) or not loader.startswith('alframework.ml_interfaces.'):
             return  # An engine or an external calculator can supply its own state predictions.
         multi_state = False
-    elif _external_loader(loader):
+    elif external_loader(loader):
         return
-    elif loader in _WORKER_LOADER_REQUIRED:
-        multi_state = loader == _EXCITED_NTK
+    elif loader in WORKER_LOADER_REQUIRED:
+        multi_state = loader == EXCITED_NTK
     else:
         multi_state = supports(load_module_from_string(loader), 'evaluate_states')
     if not multi_state:
@@ -1040,22 +1007,22 @@ def _validate_gap_loader(config, loader, options):
 
 def _loader_signals(path, options, states, signal):
     """What ALF's own loaders can bias dynamics with. None for a custom loader, which only the worker can ask."""
-    if _external_loader(path):
+    if external_loader(path):
         return None
-    loader = None if path in _WORKER_LOADER_REQUIRED else load_module_from_string(path)
-    excited = path == _EXCITED_NTK or (loader is not None and supports(loader, 'evaluate_states'))
+    loader = None if path in WORKER_LOADER_REQUIRED else load_module_from_string(path)
+    excited = path == EXCITED_NTK or (loader is not None and supports(loader, 'evaluate_states'))
     required = 'excited_state' if excited else 'ground_state'
     mode = 'excited_state' if states is not None else 'ground_state'
     if mode != required:
         raise ValueError(f"MLMD_calculator_options.udd_bias_signal={signal!r} with {path} requires "
                          f"model_mode {required!r}. Received {mode!r}. Choose a loader that matches the model mode.")
-    if path == _LOCAL_NOVELTY:
+    if path == LOCAL_NOVELTY:
         return ('local_novelty_max',)
-    if path in _GROUND_STATE_NTK_LOADERS:
+    if path in GROUND_STATE_NTK_LOADERS:
         forces = {'projected': ('force_rms',), 'exact': ('force_rms', 'force_max')}
         return tuple(ntk_signals(('energy',), forces=forces.get(options.get('force_score', 'projected'), ()),
                                  hessian=bool(options.get('hessian_probes'))))
-    if path == _EXCITED_NTK:
+    if path == EXCITED_NTK:
         scores = options.get('scores') or {}
         table = derive_state_property_table(options['properties_list'], require_forces=True)
         probes = _excited_ntk_force_probes(options, len(table))
@@ -1111,7 +1078,7 @@ def _validate_batched_calculator(config, master_config):
         validate_ase_curvature(config)
         return
     # External providers can supply their own scores. Built-in loaders share the scoring count.
-    if _external_loader(loader):
+    if external_loader(loader):
         return
     options = options or {}
     count = options.get('hessian_probes', 0)
@@ -1123,7 +1090,7 @@ def _validate_batched_calculator(config, master_config):
         if mode != required:
             raise ValueError(f"batched_calculator_options.hessian_probes={count!r} with {loader} requires "
                              f"model_mode {required!r}. Received {mode!r}.")
-    ntk = loader in _GROUND_STATE_NTK_LOADERS
+    ntk = loader in GROUND_STATE_NTK_LOADERS
     for name, term in custom_terms(config).items():
         signal = term['uncertainty']
         if is_curvature_signal(signal, include_unknown_targets=True):
@@ -1159,7 +1126,7 @@ def _check_adaptive_rows(loader, options, score, master):
     from alframework.qm_interfaces.hessian_labels import hessian_form
 
     rows = None
-    if loader not in _WORKER_NTK_LOADERS and isinstance(master.get('ntk_rows'), (list, tuple)):
+    if loader not in WORKER_NTK_LOADERS and isinstance(master.get('ntk_rows'), (list, tuple)):
         from alframework.ml_interfaces.hippynn.ntk_basis import BASIS_FILE
         if options.get('basis_file', BASIS_FILE) == BASIS_FILE:
             rows = master['ntk_rows']
@@ -1168,7 +1135,7 @@ def _check_adaptive_rows(loader, options, score, master):
                          "to update the Hessian rows in fine_tune.ntk.rows.")
     if score not in HESSIAN_SCORES or options.get('hessian_probes', 0):
         return
-    if (loader in _WORKER_NTK_LOADERS or not hessian_form(master.get('properties_list'))
+    if (loader in WORKER_NTK_LOADERS or not hessian_form(master.get('properties_list'))
             or options.get('pick_hessian_probes') == 0 or (rows is not None and 'hessian' not in rows)):
         detail = f" fine_tune.ntk.rows is {list(rows)!r}." if rows is not None else ""
         raise ValueError(f"acquisition.selection.ntk_score {score!r} needs curvature rows.{detail} "
