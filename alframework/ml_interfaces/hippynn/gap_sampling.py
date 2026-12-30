@@ -13,27 +13,27 @@ from alframework.tools.splits import frame_gaps
 def sampling_settings(options, states, properties):
     """Validate the ML setting without loading the training framework or reading labels."""
     if not isinstance(options, dict) or options.get('method') != 'gap_stratified':
-        raise ValueError(f"training_sampling requires method 'gap_stratified'. Received {options!r}.")
+        raise ValueError(f"minibatch_sampling requires method 'gap_stratified'. Received {options!r}.")
     unknown = set(options) - {'method', 'pair', 'gap_edges_eV', 'gap_weights'}
     if unknown:
-        raise ValueError(f"Unknown training_sampling settings: {sorted(unknown)}.")
+        raise ValueError(f"Unknown minibatch_sampling settings: {sorted(unknown)}.")
     pair = options.get('pair')
     if not isinstance(pair, (list, tuple)) or len(pair) != 2:
-        raise ValueError(f"training_sampling.pair must name two ordered states. Received {pair!r}.")
-    pair = [integer(i, 'training_sampling.pair', minimum=0, maximum=len(states) - 1) for i in pair]
+        raise ValueError(f"minibatch_sampling.pair must name two ordered states. Received {pair!r}.")
+    pair = [integer(i, 'minibatch_sampling.pair', minimum=0, maximum=len(states) - 1) for i in pair]
     if pair[0] >= pair[1]:
-        raise ValueError(f"training_sampling.pair must give the lower state first. Received {pair!r}.")
+        raise ValueError(f"minibatch_sampling.pair must give the lower state first. Received {pair!r}.")
     # The state schema already checks that all energies have the same scale.
     energy = properties[states[pair[0]]['energy_key']]
     scale = float(energy[2]) if len(energy) > 2 else 1.
     if scale <= 0:
-        raise ValueError(f"training_sampling requires a positive energy scale to recover eV. Received {scale!r}.")
-    edges = gap_edges_eV(options.get('gap_edges_eV'), 'training_sampling.gap_edges_eV')
+        raise ValueError(f"minibatch_sampling requires a positive energy scale to recover eV. Received {scale!r}.")
+    edges = gap_edges_eV(options.get('gap_edges_eV'), 'minibatch_sampling.gap_edges_eV')
     weights = options.get('gap_weights')
     if not isinstance(weights, (list, tuple)) or len(weights) != len(edges) + 1:
-        raise ValueError(f"training_sampling.gap_weights needs {len(edges) + 1} weights, one for each interval. "
+        raise ValueError(f"minibatch_sampling.gap_weights needs {len(edges) + 1} weights, one for each interval. "
                          f"Received {weights!r}.")
-    weights = [finite_float(w, 'training_sampling.gap_weights', positive=True) for w in weights]
+    weights = [finite_float(w, 'minibatch_sampling.gap_weights', positive=True) for w in weights]
     return dict(method='gap_stratified', pair=pair, gap_edges_eV=edges, gap_weights=weights), scale
 
 
@@ -43,7 +43,7 @@ def training_bins(arrays, states, settings, scale):
     energies = {i: np.asarray(arrays[states[i]['energy_db_name']]).reshape(-1) for i in pair}
     gaps = frame_gaps(energies, [pair]) / scale
     if not np.isfinite(gaps).all():
-        raise ValueError(f"training_sampling.pair {pair} has nonfinite reference gaps. Check the training labels.")
+        raise ValueError(f"minibatch_sampling.pair {pair} has nonfinite reference gaps. Check the training labels.")
     return np.searchsorted(settings['gap_edges_eV'], gaps, side='right')
 
 

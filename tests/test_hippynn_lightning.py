@@ -81,7 +81,7 @@ def test_excited_state_member_stratifies_minibatches_across_two_devices(tmp_path
     config = dict(n_models=1, cell_key=None, train_forces=True, network_choice=0, valid_size=0.25, test_size=0.25,
                   device_string="cpu", exports={"pdf": False, "png": False, "csv": False}, max_epochs=3,
                   batch_size=4, eval_batch_size=4, termination_patience=10, torch_threads=1,
-                  random_seed=17, training_sampling=sampling,
+                  random_seed=17, minibatch_sampling=sampling,
                   fraction_train_eval=1.0, network_params=TINY_NETWORK, gpus_per_member=2, hippynn_kernel="sparse")
     from alframework.ml_interfaces.hippynn.compat import plain_pytorch_kernels
     with plain_pytorch_kernels():
@@ -89,7 +89,7 @@ def test_excited_state_member_stratifies_minibatches_across_two_devices(tmp_path
                                             properties_list=STATES, ML_config=config)
     _check_member(member)
     manifest = json.loads((member / "training_input_manifest.json").read_text())
-    assert manifest["training_sampling"] == dict(sampling, seed=17, bin_counts=[3, 2, 3])
+    assert manifest["minibatch_sampling"] == dict(sampling, seed=17, bin_counts=[3, 2, 3])
     # Each E0 identifies a distinct frame. Uniform shuffling would use the three small gaps only once.
     orders = []
     steps = len(manifest["splits"]["train"]) // config["batch_size"]

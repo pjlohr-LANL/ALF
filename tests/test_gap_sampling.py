@@ -66,15 +66,22 @@ def test_distributed_padding_preserves_global_batch_shares_and_equal_rank_length
             assert np.bincount(bins[batch]).tolist() == [len(batch) // 2] * 2
 
 
-def test_single_device_minibatches_work_without_torch_distributed(monkeypatch):
+def test_single_device_minibatches_reshuffle_every_epoch_without_torch_distributed(monkeypatch):
     torch = pytest.importorskip("torch")
     # A build with USE_DISTRIBUTED=0 exposes is_available but has no process-group API.
     monkeypatch.setattr(torch.distributed, "is_available", lambda: False)
     monkeypatch.delattr(torch.distributed, "is_initialized", raising=False)
-    loader = torch.utils.data.DataLoader(torch.arange(8), batch_size=4)
-    bins = np.array([0, 0, 1, 1, 1, 1, 1, 1])
+    loader = torch.utils.data.DataLoader(torch.arange(40), batch_size=4)
+    bins = np.repeat([0, 1], [8, 32])
     weighted = training_loader(SimpleNamespace(dataloader_kwargs={}), loader, bins, {"gap_weights": [1, 1]}, seed=17)
-    batches = list(weighted)
-    assert len(batches) == 2
-    for batch in batches:
-        assert sorted(bins[batch.numpy()]) == [0, 0, 1, 1]
+    epochs = []
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(5)
+        for _ in range(2):
+            batches = [batch.numpy() for batch in weighted]
+            assert len(batches) == 10
+            for batch in batches:
+                assert sorted(bins[batch]) == [0, 0, 1, 1]
+            epochs.append(set(np.concatenate(batches)))
+    # Each epoch has places for 20 of the 32 wide gaps. A new order within the bin changes which ones it sees.
+    assert epochs[0] != epochs[1]

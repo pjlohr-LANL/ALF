@@ -351,7 +351,7 @@ differences:
        training. The default is ``{"method": "random"}``.
        Optional :ref:`training_selection <training-selection>` applies only to the training frames
        after this split. A checkpoint restart reuses the saved split.
-   * - ``training_sampling``
+   * - ``minibatch_sampling``
      - Optional. Use :ref:`gap-stratified-training` to control how often each
        range of reference gaps appears in optimization batches. Omit this
        setting to keep the usual shuffle.
@@ -386,7 +386,7 @@ Gap-Stratified Minibatch Sampling
 
 The ML ``split`` setting assigns labeled frames to training, validation and
 test sets. Its ``gap_stratified`` method uses equal-count bins to keep gap
-distributions similar across those sets. Use ``training_sampling`` to change
+distributions similar across those sets. Use ``minibatch_sampling`` to change
 how often the optimizer sees each gap range **within the training set**.
 You can use either setting independently or combine them.
 :ref:`gap-stratified-acquisition` reserves QM labels by predicted gap
@@ -398,7 +398,7 @@ to the excited-state HIPPYNN ML config. All four fields are required.
 .. code-block:: json
 
    {
-     "training_sampling": {
+     "minibatch_sampling": {
        "method": "gap_stratified",
        "pair": [1, 2],
        "gap_edges_eV": [0.1, 0.2],
@@ -422,6 +422,20 @@ unused. To avoid repeats within a batch, ALF redistributes unfilled places
 among bins with frames left in proportion to their weights. If all training
 frames fit in one combined batch, every frame appears and the weights
 cannot change which frames are included.
+
+Compare each bin's target share with its size before you raise its weight.
+If the bin has enough frames to fill its share of a batch, each frame is
+drawn on average (share × training frames / frames in the bin) times per
+epoch. With 1,000 training frames and batches of 32, a half share for a bin
+of 20 draws each of its frames about 25 times per epoch. The model can
+overfit frames repeated that often. Lower the weight of a sparse bin, move
+its edge, or label more frames there. After a training with this setting,
+``bin_counts`` in ``training_input_manifest.json`` gives the bin sizes.
+
+A larger share for one gap range leaves fewer draws for the others, so their
+energies and forces can become less accurate. The validation loss does not
+use the weights. Compare errors for each gap range on held-out frames with
+those of a model trained without this setting.
 
 ALF shuffles each bin at the start of every epoch and cycles through its
 rows. Sampling preserves the number of draws per epoch and the scheduled
@@ -459,7 +473,7 @@ directory per member. Each member directory contains:
      - What the member trained on: the HDF5 files and their hashes, every frame, the frames
        filtered out, and the train, validation, and test splits. With training selection,
        ``unselected_indices`` lists frames that passed filtering but were left out of the training subset.
-       With gap-stratified minibatch sampling, ``training_sampling`` records the settings, seed
+       With gap-stratified minibatch sampling, ``minibatch_sampling`` records the settings, seed
        and number of available training frames in each bin (``bin_counts``).
    * - ``member_composition.json``
      - Only the member's atomic numbers. Sampling reads this on every task, so it doesn't have
