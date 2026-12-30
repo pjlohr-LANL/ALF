@@ -14,7 +14,8 @@ from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.mixing import Mixer
 
 from alframework.ml_interfaces.ensemble_inference import (calculator_signal, calculator_signals,
-                                                          calculator_uncertainties, force_spreads)
+                                                          calculator_uncertainties, energy_spread, force_spreads,
+                                                          member_deviations)
 from alframework.samplers.engines.bias_signals import (ENSEMBLE_ENERGY, ensemble_spread, finite_difference_response,
                                                        force_spread_slopes, spread_names)
 from alframework.samplers.engines.biases import udd_coefficients, udd_settings, well_atom_energies_forces
@@ -110,10 +111,10 @@ class MLMD_calculator(Calculator):
         # Adding a well must not turn it into a member when the caller reuses this ensemble.
         self.models = list(models)
         self.weights = [1/self.N_models for _ in range(self.N_models)]
-        spreads = spread_names() if self.N_models > 1 else ()
+        self._own_signals = calculator_signals(self.models)
         self.udd_bias_weight, self.udd_bias_eps, self.udd_bias_signal = udd_settings(
             udd_bias_weight, udd_bias_eps, udd_bias_signal, n_models=self.N_models,
-            signals=spreads + calculator_signals(self.models), source='The ASE ensemble')
+            spreads=spread_names(), signals=self._own_signals, source='The ASE ensemble')
         self.calculator_properties = list(set.intersection(*(set(calc.implemented_properties) for calc in self.models)))
         if debug_print:
             print("calculator properties:" + str(self.calculator_properties))
@@ -170,7 +171,7 @@ class MLMD_calculator(Calculator):
         # even for identical members, or distort a small spread on top of a large total energy.
         if 'energy_stdev' in properties or self.udd_bias_weight is not None:
             energies = np.asarray(results['energy_contributions'][:self.N_models], dtype=float)
-            results['energy_stdev'] = np.std(energies)
+            _, results['energy_stdev'] = energy_spread(energies)
 
         if need_force_spreads or self.udd_bias_weight is not None:
             forces = np.asarray(results['forces_contributions'][:self.N_models], dtype=float)
@@ -193,9 +194,9 @@ class MLMD_calculator(Calculator):
     def _signal_gradient(self, atoms, forces):
         """The value and gradient of a ``udd_bias_signal`` other than the energy spread."""
         members = self.models[:self.N_models]
-        spread = ensemble_spread(self.udd_bias_signal)
-        if spread is None:
+        if self.udd_bias_signal in self._own_signals:
             return calculator_signal(members, self.udd_bias_signal, atoms)
+        spread = ensemble_spread(self.udd_bias_signal)
         system = np.zeros(len(atoms), dtype=int)
         [value], slopes = force_spread_slopes(forces, spread.reduce, system, 1)
 
@@ -213,7 +214,7 @@ class MLMD_calculator(Calculator):
         if self.udd_bias_signal == ENSEMBLE_ENERGY or not self.udd_bias_weight:
             coefficients, energy_bias = udd_coefficients(energy_contributions, self.udd_bias_weight, self.udd_bias_eps)
             force_bias = np.sum(coefficients[:, np.newaxis, np.newaxis]
-                                * (force_contributions - np.mean(force_contributions, axis=0)), axis=0)
+                                * member_deviations(force_contributions), axis=0)
         else:
             value, gradient = self._signal_gradient(atoms, force_contributions)
             energy_bias, force_bias = ase_signal_bias(self.udd_bias_signal, self.udd_bias_weight, self.udd_bias_eps,

@@ -16,7 +16,7 @@ from alframework.ml_interfaces.ntk.sketch import Sketch
 from alframework.tools.config import finite_float, integer
 from alframework.tools.excited_state_schema import gap_key_for_pair
 from alframework.tools.label_validation import validate_hessian_probes
-from alframework.tools.ntk_scores import (ntk_force_probe_count, ntk_gap_pairs, ntk_signals,
+from alframework.tools.ntk_scores import (ntk_force_probe_count, ntk_gap_pairs, ntk_signals, packed_ntk_reports_rows,
                                           validate_ground_ntk_scores)
 from alframework.tools.probes import gaussian_probes
 
@@ -611,7 +611,7 @@ class NTKPackedEvaluator:
     def reports_ntk_rows(self):
         """Whether :meth:`observe_uncertainty` reports the ``ntk_rows`` adaptive selection needs: only an
         energy-only (AdaptNTK) estimator of one state does."""
-        return self.estimator.energy_only and self.n_states == 1
+        return packed_ntk_reports_rows(self.n_states, energy_only=self.estimator.energy_only)
 
     @property
     def ntk_pick_kinds(self):

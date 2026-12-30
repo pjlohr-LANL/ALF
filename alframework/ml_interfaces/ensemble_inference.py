@@ -308,6 +308,22 @@ def merge_own_uncertainty(signals, own):
     return signals
 
 
+def member_deviations(values):
+    """Center a NumPy array or tensor over members after removing their common offset.
+
+    The unshifted mean can round to one of two nearby energies. Dividing by the resulting tiny spread
+    can then produce a full bias force even below the intended threshold.
+    """
+    offsets = values - values[0]
+    return offsets - offsets.mean(0)
+
+
+def energy_spread(energies):
+    """Return the members' energy deviations and population spread for each system."""
+    deviations = member_deviations(energies)
+    return deviations, (deviations ** 2).mean(0) ** 0.5
+
+
 def force_spreads(force_std):
     """Mean, maximum and RMS over atoms and Cartesian components of the ensemble force spread."""
     return float(np.mean(force_std)), float(np.max(force_std)), float(np.sqrt(np.mean(force_std ** 2)))
@@ -330,6 +346,7 @@ def ensemble_statistics(prediction):
         if (not isinstance(force_stds, (list, tuple, np.ndarray)) or getattr(force_stds, "ndim", None) == 0
                 or len(force_stds) != len(prediction["forces"])):
             raise ValueError("An evaluator's force_std must hold one [atoms, 3] array per structure.")
+    _, spreads = energy_spread(energies)
     rows = []
     for system, forces in enumerate(prediction["forces"]):
         if force_stds is None:
@@ -343,14 +360,12 @@ def ensemble_statistics(prediction):
                 raise ValueError("An evaluator's force_std must be finite and nonnegative.")
         mean, maximum, rms = force_spreads(force_std)
         rows.append({
-            "Es": float(np.std(energies[:, system])),
+            "Es": float(spreads[system]),
             "Fs": mean,
             "Fsmax": maximum,
             "Fsrms": rms,
             "energy": float(np.mean(energies[:, system])),
         })
-    for row, values in zip(rows, own or ()):
-        merge_own_uncertainty(row, values)
     if 'state_energies' in prediction:
         from alframework.tools.excited_state_schema import gap_key_for_pair
         state_energies = np.asarray(prediction['state_energies'], dtype=float)
@@ -369,10 +384,11 @@ def ensemble_statistics(prediction):
         for lower in range(state_energies.shape[1]):
             for upper in range(lower+1, state_energies.shape[1]):
                 gaps = state_energies[:, upper] - state_energies[:, lower]
+                _, gap_spreads = energy_spread(gaps)
                 key = gap_key_for_pair(lower, upper)
                 for index, row in enumerate(rows):
                     row[key+'_mean'] = float(gaps[:, index].mean())
-                    row[key+'_stdev'] = float(gaps[:, index].std())
+                    row[key+'_stdev'] = float(gap_spreads[index])
         if isinstance(prediction.get('gap_pair'), str) and prediction['gap_pair'] == ADJACENT_GAPS:
             keys = [gap_key_for_pair(lower, lower + 1) + '_stdev' for lower in range(state_energies.shape[1] - 1)]
             for row in rows:
@@ -385,4 +401,6 @@ def ensemble_statistics(prediction):
                 if key+'_stdev' not in row:
                     raise ValueError('Gap pair is absent from state predictions')
                 row['gap_std'] = row[key+'_stdev']
+    for row, values in zip(rows, own or ()):
+        merge_own_uncertainty(row, values)
     return rows

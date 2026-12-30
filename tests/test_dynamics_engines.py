@@ -424,21 +424,57 @@ def test_any_state_or_gap_spread_biases_dynamics(engine, gap_pair):
         assert np.abs(forces).max() > 1e-3
 
 
+@pytest.mark.science
+def test_the_propagated_state_and_its_named_spread_agree_across_the_bias_threshold():
+    class NearlyTied(QuadraticStateEnsemble):
+        def evaluate_states(self, *args):
+            energies, forces = super().evaluate_states(*args)
+            energies[:, 1] = -10000.
+            energies[1, 1] += difference
+            forces[:, 1] = 0.
+            forces[0, 1, :, 0] = forces.new_tensor([1., -1.])
+            forces[1, 1] = -forces[0, 1]
+            return energies, forces
+
+    # The unshifted mean rounds to a member for a one-step difference, enough to cross 1e-12 eV.
+    frames = hydrogen(1.)
+    models = SelectedStateEvaluator(NearlyTied(), 1)
+    for steps, force in ((1, 0.), (3, 1.)):
+        difference = steps * np.spacing(10000.)
+        row, = ensemble_statistics(models.predict(frames))
+        for signal in ("Es", "E1_stdev"):
+            assert row[signal] == difference / 2
+            options = {"udd_bias_weight": 1., "udd_bias_signal": signal}
+            _, forces = bias_energy_and_forces("ase", frames, models, options)
+            np.testing.assert_array_equal(forces[:, 0], [-force, force])
+
+
+def test_a_model_signal_cannot_replace_a_spread_of_the_same_state():
+    model = QuadraticStateEnsemble()
+    model.bias_signals = ("E1_stdev",)
+    evaluator = SelectedStateEvaluator(model, 1)
+    options = {"udd_bias_weight": -0.5, "udd_bias_signal": "E1_stdev"}
+    with pytest.raises(ValueError, match="E1_stdev.*distinct name"):
+        ASEEngine([WATER.copy()], evaluator, 0.5, [0.0], [np.random.RandomState(0)], calculator_options=options)
+    prediction = evaluator.predict([WATER])
+    with pytest.raises(ValueError, match="E1_stdev.*built-in"):
+        ensemble_statistics(dict(prediction, uncertainty=[{"E1_stdev": 0.5}]))
+
+
 class ScoredSpring(PairSpringCalculator):
     """A spring with an uncertainty of its own, the summed distance over ``scale``, and its gradient."""
 
-    bias_signals = ("extent",)
-
-    def __init__(self, k, scale):
+    def __init__(self, k, scale, name="extent"):
         super().__init__(k)
-        self.scale = scale
+        self.scale, self.score_name = scale, name
+        self.bias_signals = (name,)
 
     def calculate(self, *arguments, **options):
         super().calculate(*arguments, **options)
-        self.results["alf_uncertainty"] = {"extent": self.evaluate_signal("extent", self.atoms)[0]}
+        self.results["alf_uncertainty"] = {self.score_name: self.evaluate_signal(self.score_name, self.atoms)[0]}
 
     def evaluate_signal(self, name, atoms):
-        assert name == "extent"
+        assert name == self.score_name
         vectors = atoms.positions[:, None] - atoms.positions
         lengths = np.linalg.norm(vectors, axis=-1)
         return lengths.sum() / 2 / self.scale, (vectors / np.where(lengths, lengths, 1)[..., None]).sum(1) / self.scale
@@ -532,12 +568,14 @@ def test_ase_requires_one_state_signal_per_structure_and_one_gradient_vector_per
 def test_an_ase_calculators_own_uncertainty_biases_dynamics(engine):
     require_engine(engine)
     frames = [WATER.copy(), Atoms("H2", positions=[[0, 0, 0], [0.9, 0.5, 0]])]
-    options = {"udd_bias_weight": -0.2, "udd_bias_signal": "extent"}
-    # Acquisition averages a score over the members that report it, so the bias does too.
-    for models, share in (([ScoredSpring(3.0, 1.0)], 1.0),
-                          ([ScoredSpring(3.0, 1.0), ScoredSpring(4.0, 2.0), PairSpringCalculator(2.0)], 0.75)):
+    # A ground-state evaluator can report E1_stdev itself. It has no state axis for a built-in spread.
+    name = "E1_stdev"
+    options = {"udd_bias_weight": -0.2, "udd_bias_signal": name}
+    # Only members reporting the score enter its mean.
+    first = ScoredSpring(3.0, 1.0, name)
+    for models, share in (([first], 1.0), ([first, ScoredSpring(4.0, 2.0, name), PairSpringCalculator(2.0)], 0.75)):
         energy, forces = bias_energy_and_forces(engine, frames, models, options)
-        reported = [row["extent"] for row in ensemble_statistics(ASEEnsembleEvaluator(models).predict(frames))]
+        reported = [row[name] for row in ensemble_statistics(ASEEnsembleEvaluator(models).predict(frames))]
         np.testing.assert_allclose(energy, -0.2 * np.array(reported), atol=1e-10)
         unit = np.array([0.9, 0.5, 0]) / np.hypot(0.9, 0.5)
         np.testing.assert_allclose(forces[3:], 0.2 * share * np.array([-unit, unit]), atol=1e-10)

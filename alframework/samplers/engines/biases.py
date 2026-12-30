@@ -18,8 +18,8 @@ engines and LAMMPS's ML-IAP ensemble apply the same formulas.
 from typing import NamedTuple
 
 from alframework.ml_interfaces.ensemble_curvature import is_curvature_signal
-from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator
-from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, ensemble_spread, evaluator_signals
+from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator, energy_spread
+from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, ensemble_spread, evaluator_spreads, spread_names
 from alframework.tools.config import finite_float
 
 CALCULATOR_OPTIONS = ('well_params', 'udd_bias_weight', 'udd_bias_eps', 'udd_bias_signal', 'debug_print')
@@ -51,11 +51,11 @@ def _signal_hint(signal, signals):
     return ''
 
 
-def udd_settings(weight, eps=1e-12, signal=None, *, n_models=None, signals=None, source='', prefix=''):
+def udd_settings(weight, eps=1e-12, signal=None, *, n_models=None, signals=None, spreads=None, source='', prefix=''):
     """Check the signed bias, its force threshold and its signal before dynamics.
 
-    ``signals`` lists everything that ``source``, the engine or model named in the error, can bias with. Leave it at
-    None where that isn't known yet.
+    ``signals`` lists what ``source`` supplies (None if unknown). For a loaded model, pass its own signals and
+    the ``spreads`` of its outputs separately so a name cannot select both.
     """
     if weight is not None:
         weight = finite_float(weight, prefix + 'udd_bias_weight')
@@ -68,10 +68,17 @@ def udd_settings(weight, eps=1e-12, signal=None, *, n_models=None, signals=None,
                          f'ensemble energy spread. Received {signal!r}.')
     eps = finite_float(eps, prefix + 'udd_bias_eps', minimum=0,
                        unit='in eV' if signal == ENSEMBLE_ENERGY else 'in the unit of udd_bias_signal')
-    if weight and n_models is not None and n_models < 2 and ensemble_spread(signal, gap_pair=(0, 1)) is not None:
-        raise ValueError(f'{prefix}udd_bias_weight={weight} needs at least two ensemble members to measure their '
-                         f'disagreement ({signal!r}). Received {n_models}. Supply an ensemble, disable the bias, or '
-                         "name an uncertainty of the model's own in udd_bias_signal.")
+    if weight and signal in (spreads or ()) and signal in (signals or ()):
+        raise ValueError(f"{prefix}udd_bias_signal={signal!r} names both an ensemble spread and a model signal. "
+                         "Give the model signal a distinct name in bias_signals and acquisition.")
+    if weight and n_models is not None and n_models < 2:
+        is_spread = signal in spreads if spreads is not None else ensemble_spread(signal, gap_pair=(0, 1)) is not None
+        if is_spread:
+            raise ValueError(f'{prefix}udd_bias_weight={weight} needs at least two ensemble members to measure their '
+                             f'disagreement ({signal!r}). Received {n_models}. Supply an ensemble, disable the bias, or '
+                             "name an uncertainty of the model's own in udd_bias_signal.")
+    elif spreads is not None and signals is not None:
+        signals = (*spreads, *signals)
     if weight and signals is not None and signal not in signals:
         raise ValueError(f'{source} cannot bias dynamics with {prefix}udd_bias_signal={signal!r}. It supports '
                          f'{list(signals)!r}.{_signal_hint(signal, signals)}')
@@ -102,10 +109,11 @@ def configured_udd(options, *, legacy_weight=None, evaluator=None, **checks):
             raise ValueError(f'Top-level udd_bias_weight={legacy_weight} conflicts with '
                              f'MLMD_calculator_options.udd_bias_weight={weight!r}. Keep only the nested setting.')
     if evaluator is not None:
-        checks.update(n_models=evaluator.n_models, signals=evaluator_signals(evaluator))
+        checks.update(n_models=evaluator.n_models, spreads=evaluator_spreads(evaluator),
+                      signals=getattr(evaluator, 'bias_signals', ()))
     udd = udd_settings(weight, options.get('udd_bias_eps', 1e-12), options.get('udd_bias_signal'),
                        prefix='MLMD_calculator_options.', **checks)
-    if udd.weight and isinstance(evaluator, SelectedStateEvaluator):
+    if udd.weight and isinstance(evaluator, SelectedStateEvaluator) and udd.signal not in evaluator.bias_signals:
         states = energy_bias_states(udd.signal, evaluator.gap_pair, (evaluator.selected_state,))
         validate = getattr(evaluator.evaluator, 'validate_energy_bias', None)
         if callable(validate) and states:
@@ -130,6 +138,11 @@ def check_udd_placement(config, *, allow_legacy=False):
 def sampler_udd(config, *, allow_legacy=False, **checks):
     """Check bias placement before loading models, then check the ensemble size and signals when known."""
     check_udd_placement(config, allow_legacy=allow_legacy)
+    if checks.get('n_models') == 1:
+        # Only a state-aware loader can reserve state names. A custom loader declares its outputs on the worker.
+        from alframework.samplers.batched_mlmd import _external_loader
+        if config.get('model_mode') != 'excited_state' or _external_loader(config.get('batched_calculator')):
+            checks['spreads'] = spread_names()
     return configured_udd(config.get('MLMD_calculator_options'), legacy_weight=config.get('udd_bias_weight'), **checks)
 
 
@@ -188,8 +201,7 @@ def udd_coefficients(member_energies, weight, eps):
         ``sigma`` the members' population standard deviation. The coefficients are zero where ``sigma <= eps``.
     """
     count = member_energies.shape[0]
-    deviations = member_energies - member_energies.mean(0)
-    spread = ((deviations ** 2).mean(0)) ** 0.5
+    deviations, spread = energy_spread(member_energies)
     active = spread > eps
     scale = weight * active / (count * (spread + ~active))
     return deviations * scale, weight * spread

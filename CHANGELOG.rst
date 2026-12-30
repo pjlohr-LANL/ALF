@@ -745,7 +745,13 @@ Sampling And Uncertainty
   trained without force labels can supply forces for packed dynamics.
 - A single-state energy-only ``NTKPackedEvaluator`` honors explicit force
   requests and preserves the adaptive energy row. Without a request or
-  separate force diagnostics it continues to score energy only.
+  separate force diagnostics it continues to score energy only. ALF checks
+  for these scores before starting a force-biased trajectory.
+- Acquisition and UDD compute energy spreads from differences between
+  members. When total energies nearly coincide on a large common offset,
+  rounding their mean could push the spread above ``udd_bias_eps`` and
+  apply a spurious bias force. To reproduce earlier trajectories affected
+  by this rounding, use the ALF revision that generated them.
 - Prepared packed HIPPYNN inference checks atomic numbers and periodicity
   together once per evaluation. The single-structure MLMD sampler accepts
   missing or null calculator options as an empty dictionary.

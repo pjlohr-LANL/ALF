@@ -44,7 +44,7 @@ from ase.io.trajectory import Trajectory
 
 from alframework.ml_interfaces.ensemble_inference import (ASEEnsembleEvaluator, add_observed_uncertainty,
                                                           atomic_uncertainty_batch, batched_uncertainty_observations,
-                                                          calculator_signal, calculator_signals,
+                                                          calculator_signal, calculator_signals, member_deviations,
                                                           merge_uncertainty_observations, minimum_distance_array)
 from alframework.tools.geometry import batched_minimum_distances, minimum_distance
 from alframework.samplers.engines import biases
@@ -274,7 +274,7 @@ class PackedMLMDEngine:
         elif weight is not None:
             coefficients, energy_bias = biases.udd_coefficients(energies, weight, self._options["udd_bias_eps"])
             energy = energy + energy_bias
-            force = force + (coefficients[:, state.system_idx, None] * (forces - forces.mean(0))).sum(0)
+            force = force + (coefficients[:, state.system_idx, None] * member_deviations(forces)).sum(0)
         state.energy, state.forces = energy, self._project_motion(force)
         bad = ~self._finite(energy, force)
         return [self._rows[row] for row in torch.nonzero(bad).flatten().tolist()]

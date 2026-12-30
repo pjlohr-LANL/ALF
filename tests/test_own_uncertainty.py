@@ -114,6 +114,10 @@ def test_the_default_udd_bias_needs_an_ensemble_even_when_acquisition_uses_only_
 def test_one_model_can_drive_udd_with_an_uncertainty_of_its_own():
     options = {"udd_bias_weight": -0.45, "udd_bias_signal": "ntk_energy"}
     require_members([object()], {"acquisition": OWN, "MLMD_calculator_options": options})
+    options["udd_bias_signal"] = "E1_stdev"
+    require_members([object()], {"acquisition": OWN, "MLMD_calculator_options": options})
+    with pytest.raises(ValueError, match="two ensemble members"):
+        require_members([object()], {**STATES, "acquisition": OWN, "MLMD_calculator_options": options})
     options["udd_bias_signal"] = "Es"
     with pytest.raises(ValueError, match="two ensemble members.*udd_bias_signal"):
         require_members([object()], {"acquisition": OWN, "MLMD_calculator_options": options})

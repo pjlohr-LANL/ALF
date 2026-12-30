@@ -239,19 +239,20 @@ def _check_bias_signals(evaluator, atoms_list, rows, step=0.005):
     Each structure moves along its gradient plus a random direction of equal length, so that a wrong sign, a wrong
     atom order and a missing gradient all change the comparison.
     """
-    counts = [len(atoms) for atoms in atoms_list]
-    numbers, positions, cells, _ = _packed(atoms_list)
+    from alframework.samplers.engines.bias_signals import validate_signal_tensors
+
+    numbers, positions, cells, counts = _packed(atoms_list)
     pbc = atoms_list[0].pbc
     index = np.repeat(np.arange(len(counts)), counts)
 
     def evaluate(name, coordinates):
-        result = evaluator.evaluate_signal(name, numbers, positions.new_tensor(coordinates), cells,
-                                           positions.new_tensor(pbc).bool(), counts)
-        values, gradients = (np.asarray(value.detach().cpu() if hasattr(value, 'detach') else value, dtype=float)
-                             for value in result)
-        if values.shape != (len(counts),) or gradients.shape != coordinates.shape:
-            raise ContractError(f'evaluate_signal({name!r}) returned shapes {values.shape} and {gradients.shape}. '
-                                f'Supply {(len(counts),)} values and {coordinates.shape} gradients.')
+        values, gradients = evaluator.evaluate_signal(name, numbers, positions.new_tensor(coordinates), cells,
+                                                      positions.new_tensor(pbc).bool(), counts)
+        try:
+            validate_signal_tensors(name, values, gradients, counts)
+        except ValueError as exc:
+            raise ContractError(str(exc)) from exc
+        values, gradients = (np.asarray(value.detach().cpu(), dtype=float) for value in (values, gradients))
         if not (np.isfinite(values).all() and np.isfinite(gradients).all()):
             raise ContractError(f'evaluate_signal({name!r}) returned non-finite values or gradients. '
                                 'Check the response at these structures and small displacements around them.')

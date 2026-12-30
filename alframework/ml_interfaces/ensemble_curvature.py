@@ -186,6 +186,13 @@ def _component_count(n_atoms, probes, method):
     return size * (min(probes, size) if method == "orthogonal" else probes)
 
 
+def _observable_gradient(value, positions, finite):
+    """Update ``finite`` on device since a nonfinite constant or slope can have zero curvature."""
+    gradient = _position_derivative(value.sum(), positions, create_graph=True)
+    finite &= value.detach().isfinite().all() & gradient.detach().isfinite().all()
+    return gradient
+
+
 def _product_center(gradients, positions, directions):
     """The first member's products and the mean offset from them for one block of directions.
 
@@ -220,11 +227,12 @@ def curvature_gradient(energies, positions, counts, probes, seed, method=DEFAULT
     probes = integer(probes, "probes", minimum=1)
     counts = tuple(map(int, counts))
     targets = None if target is None else dict([target])
+    finite = torch.ones((), dtype=torch.bool, device=positions.device)
 
     def gradients():
         for energy in energies():
             [value] = _observables(energy, targets)
-            yield _position_derivative(value.sum(), positions, create_graph=True)
+            yield _observable_gradient(value, positions, finite)
 
     squared, total = torch.zeros_like(positions), torch.zeros_like(positions)
     for directions in _probe_blocks(counts, probes, seed, positions, method):
@@ -240,7 +248,7 @@ def curvature_gradient(energies, positions, counts, probes, seed, method=DEFAULT
     scale = torch.where(scores > 0, 1 / (averaged * scores), 0)
     repeats = torch.as_tensor(counts, device=positions.device)
     total *= scale.repeat_interleave(repeats, output_size=len(positions))[:, None]
-    if not (scores.isfinite().all() & total.isfinite().all()):
+    if not (finite & scores.isfinite().all() & total.isfinite().all()):
         raise FloatingPointError("Nonfinite ensemble curvature gradient. Check the model derivatives and geometry.")
     return scores, total
 
@@ -290,9 +298,7 @@ def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT
         members = 0
         for members, energy in enumerate(energies(), 1):
             for i, value in enumerate(_observables(energy, targets)):
-                gradient = _position_derivative(value.sum(), positions, create_graph=True)
-                # A constant or linear term can have a nonfinite value but a zero second derivative.
-                finite &= value.detach().isfinite().all() & gradient.detach().isfinite().all()
+                gradient = _observable_gradient(value, positions, finite)
                 products = _products(gradient, positions, directions, more_targets=i + 1 < size)
                 for mean, product in zip(means[i], products, strict=True):
                     # Welford's update avoids subtracting two large squared products for nearly identical members.

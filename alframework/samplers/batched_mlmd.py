@@ -73,7 +73,7 @@ from alframework.tools.annealing import annealing_schedule, check_step as md_che
 from alframework.tools.capabilities import supports
 from alframework.tools.config import finite_float, integer, load_module_from_config, load_module_from_string
 from alframework.tools.excited_state_schema import derive_state_property_table, ntk_state_scales
-from alframework.tools.ntk_scores import (ntk_force_probe_count, ntk_gap_pairs, ntk_signals,
+from alframework.tools.ntk_scores import (ntk_force_probe_count, ntk_gap_pairs, ntk_signals, packed_ntk_reports_rows,
                                           validate_ground_ntk_scores)
 from alframework.tools.tasks import alf_task
 from alframework.tools.sampling_windows import validated_windows
@@ -889,6 +889,15 @@ def _external_loader(path):
             and path.rpartition('.')[0] not in _LOADER_MODULES)
 
 
+def _excited_ntk_force_probes(options, n_states):
+    # The excited-state loader fits force rows unless force_scale is explicitly null.
+    energy_only = 'force_scale' in options and options['force_scale'] is None
+    rows = packed_ntk_reports_rows(n_states, energy_only=energy_only)
+    scores = options.get('scores') or {}
+    return ntk_force_probe_count(scores.get('forces'), scores.get('force_probes', 0), default_exact=not rows,
+                                 prefix='batched_calculator_options.scores.')
+
+
 def _validate_ntk_scores(options):
     """Check excited-state NTK scales and score options without importing the worker's ML stack."""
     from alframework.ml_interfaces.hippynn.interface import validate_excited_state_training_properties
@@ -908,7 +917,7 @@ def _validate_ntk_scores(options):
     for key in ('hessian_probes', 'hvp_probes'):
         if key in scores:
             integer(scores[key], f'{name}.{key}', minimum=0)
-    ntk_force_probe_count(scores.get('forces'), scores.get('force_probes', 0), default_exact=True, prefix=name + '.')
+    _excited_ntk_force_probes(options, len(states))
     if scores.get('gap_pairs') is not None:
         ntk_gap_pairs(scores['gap_pairs'], len(states), prefix=name + '.')
 
@@ -1048,9 +1057,9 @@ def _loader_signals(path, options, states, signal):
                                  hessian=bool(options.get('hessian_probes'))))
     if path == _EXCITED_NTK:
         scores = options.get('scores') or {}
-        probes = ntk_force_probe_count(scores.get('forces'), scores.get('force_probes', 0), default_exact=True)
-        forces = () if probes is None else ('force_rms',) if probes else ('force_rms', 'force_max')
         table = derive_state_property_table(options['properties_list'], require_forces=True)
+        probes = _excited_ntk_force_probes(options, len(table))
+        forces = () if probes is None else ('force_rms',) if probes else ('force_rms', 'force_max')
         names = [row['energy_key'] for row in table]
         return tuple(ntk_signals(names, forces=forces, hessian=bool(scores.get('hessian_probes'))))
     n_states = len(derive_state_property_table(options['properties_list'])) if excited else 0

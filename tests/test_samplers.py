@@ -311,16 +311,17 @@ def test_mlmd_calculator_applies_udd_bias(fixed_calculator_factory):
 
 
 @pytest.mark.science
-def test_float32_members_resolve_a_one_step_energy_difference():
-    # The mean lies halfway between adjacent float32 numbers. Rounding it back to float32
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_members_resolve_a_one_step_energy_difference(dtype):
+    # The mean lies halfway between adjacent numbers. Rounding it to the member precision
     # overstates the spread by sqrt(2) and weakens the bias force by the same factor.
-    energy = np.float32(10000.0)
+    energy = dtype(10000.0)
     step = np.spacing(energy)
     models = [FixedCalculator(energy, [[1., 0., 0.]]), FixedCalculator(energy + step, [[-1., 0., 0.]])]
-    calc = MLMD_calculator(models, udd_bias_weight=-0.45)
+    calc = MLMD_calculator(models, udd_bias_weight=-0.45, udd_bias_eps=0.)
     calc.calculate(Atoms("H"), ["energy", "forces"])
     assert calc.results["energy_stdev"] == float(step) / 2
-    assert calc.results["E_en_bias"] == pytest.approx(-0.45 * float(step) / 2)
+    assert calc.results["E_en_bias"] == pytest.approx(-0.45 * float(step) / 2, abs=0.)
     assert calc.results["F_en_bias"][0, 0] == pytest.approx(0.45)
 
 

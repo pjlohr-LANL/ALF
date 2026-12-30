@@ -1447,6 +1447,24 @@ def test_ground_ntk_settings_are_checked_before_loading_the_basis(key, value, pr
         load_hippynn_ground_state_ntk("missing", device="cpu", **options)
 
 
+@pytest.mark.parametrize("signal", ["ntk_force_rms", "ntk_force_max"])
+def test_one_state_energy_only_ntk_needs_explicit_force_scores_for_bias(signal):
+    from alframework.tools.capabilities import validate_task_config
+
+    options = {"properties_list": {"E0": ["E0", "system", 1.0], "F0": ["F0", "atomic", 1.0]}}
+    config = dict(model_mode="excited_state", state_selection={"mode": "fixed", "state": 0},
+                  batched_calculator="alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk",
+                  batched_calculator_options=options,
+                  MLMD_calculator_options={"udd_bias_weight": -0.5, "udd_bias_signal": signal})
+    task = batched_mlmd.mlmd_trajectories_task
+    validate_task_config(task, config, {})
+    options["force_scale"] = None
+    with pytest.raises(ValueError, match=rf"{signal}.*\['ntk_energy'\]"):
+        validate_task_config(task, config, {})
+    options["scores"] = {"forces": True}
+    validate_task_config(task, config, {})
+
+
 def test_excited_ntk_checks_all_force_scales_before_loading_a_model():
     from alframework.tools.capabilities import validate_task_config
 

@@ -124,6 +124,7 @@ def test_an_evaluator_can_stack_the_force_spread_of_equal_sized_structures():
 @pytest.mark.parametrize("mistake, message", [
     (None, None), ("sign", "without a force's minus sign"), ("order", "the values change by"),
     ("zero", "the values change by"), ("shape", "returned shapes"), ("name", "One name must mean one quantity"),
+    ("array values", "must return tensors"), ("array gradients", "must return tensors"),
     ("nan", "non-finite"), ("moved", "non-finite"),
 ])
 def test_check_evaluator_verifies_the_value_and_gradient_of_a_bias_signal(mistake, message):
@@ -148,6 +149,10 @@ def test_check_evaluator_verifies_the_value_and_gradient_of_a_bias_signal(mistak
 
         def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
             values, gradients = self.scores(positions, counts)
+            if mistake == "array values":
+                return values.numpy(), gradients
+            if mistake == "array gradients":
+                return values, gradients.numpy()
             if mistake == "moved" and not torch.equal(positions, self.start):
                 values[0] = float("nan")
             changed = {"sign": -gradients, "order": gradients.flip(0), "zero": 0 * gradients,

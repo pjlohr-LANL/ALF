@@ -23,6 +23,11 @@ def validate_ground_ntk_scores(options, *, prefix=""):
         raise ValueError(f"{prefix}energy_score must be true or false. Received {options['energy_score']!r}.")
 
 
+def packed_ntk_reports_rows(n_states, *, energy_only):
+    """A one-state energy-only basis supplies adaptive pick rows and omits force scores by default."""
+    return n_states == 1 and energy_only
+
+
 def ntk_force_probe_count(forces, force_probes, *, default_exact, prefix=""):
     """Resolve the same NTK force scores on the coordinator and worker, without loading PyTorch.
 
@@ -70,5 +75,5 @@ def ntk_signals(state_names, *, forces=(), hessian=False, gap_pairs=None) -> dic
     pairs = combinations(states, 2) if gap_pairs is None else gap_pairs
     for lower, upper in pairs:
         signals[f"ntk_{gap_key_for_pair(lower, upper)}"] = "energy", tuple(
-            float((state == upper) - (state == lower)) for state in states)
+            float(state == upper) - float(state == lower) for state in states)
     return signals

@@ -254,10 +254,11 @@ uncertainty.
   coordinates, cells or atom counts. Wrappers that preserve the geometry and ordering can forward this method.
 
   An evaluator can let its own uncertainty bias the dynamics (:ref:`samplers-udd-model-signal`). List the names in
-  ``bias_signals`` and define ``evaluate_signal(name, numbers, positions, cells, pbc, counts)``. Return the uncertainty
-  of each structure, ``[structures]``, and its gradient in the positions, ``[atoms, 3]``, in the uncertainty's unit and
-  that unit per Å. The engine applies ``udd_bias_weight`` and the minus sign of the force. It calls the method after
-  ``evaluate`` at every step and leaves out structures whose energy or forces aren't finite. If a derivative
+  ``bias_signals`` and define ``evaluate_signal(name, numbers, positions, cells, pbc, counts)``. Return two PyTorch
+  tensors, the uncertainty of each structure, ``[structures]``, and its gradient in the positions, ``[atoms, 3]``,
+  in the uncertainty's unit and that unit per Å. The engine applies ``udd_bias_weight`` and the minus sign of the
+  force. It calls the method after ``evaluate`` at every step and leaves out structures whose energy or
+  forces aren't finite. If a derivative
   raises ``FloatingPointError``, the packed engines retry the remaining structures individually and retire the
   trajectories that fail. The selected-state ASE and packed engines check both shapes.
   Return a separate gradient vector for each atom, even when all the vectors are equal.
@@ -282,8 +283,9 @@ Either can report uncertainty of its own, an ASE calculator in ``results["alf_un
 :ref:`acquisition-own-uncertainty`. To let it bias the dynamics as well, an ASE calculator lists the name in
 ``bias_signals`` and defines ``evaluate_signal(name, atoms)``, which returns the value and its gradient ``[atoms, 3]``.
 ALF averages both over the members that supply the name. A signal can drive dynamics alone. If you also
-report the score in ``alf_uncertainty``, the same members must report it and supply its gradient. See
-:doc:`excited_states` for the additional outputs of an excited-state model.
+report the score in ``alf_uncertainty``, the same members must report it and supply its gradient.
+Choose names distinct from the spreads ALF computes for your model. For example, ``E1_stdev`` is reserved
+when the model supplies S1 energies. See :doc:`excited_states` for the outputs of an excited-state model.
 
 At or below ``udd_bias_eps`` the bias keeps its energy and adds zero force.
 Return a finite score and a finite gradient. If the calculation fails,

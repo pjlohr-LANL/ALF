@@ -19,7 +19,8 @@ The formulas take NumPy arrays or torch tensors and return the same kind, so the
 import re
 from typing import NamedTuple
 
-from alframework.ml_interfaces.ensemble_inference import ADJACENT_GAPS, SelectedStateEvaluator
+from alframework.ml_interfaces.ensemble_inference import (ADJACENT_GAPS, SelectedStateEvaluator, energy_spread,
+                                                          member_deviations)
 from alframework.tools.excited_state_schema import gap_key_for_pair, parse_gap_key
 
 #: The spread of the propagated state's total energies, the default bias.
@@ -71,14 +72,11 @@ def spread_names(n_states=0, gap_pair=None):
     return (*names, 'gap_std') if gap_pair is not None else tuple(names)
 
 
-def evaluator_signals(evaluator):
-    """Every signal an evaluator's dynamics can be biased with."""
-    own = tuple(getattr(evaluator, 'bias_signals', ()))
-    if evaluator.n_models < 2:
-        return own
+def evaluator_spreads(evaluator):
+    """The built-in spread names for this evaluator's outputs."""
     if isinstance(evaluator, SelectedStateEvaluator):
-        return spread_names(evaluator.evaluator.n_states, evaluator.gap_pair) + own
-    return spread_names() + own
+        return spread_names(evaluator.evaluator.n_states, evaluator.gap_pair)
+    return spread_names()
 
 
 # -- formulas for NumPy arrays or torch tensors ----------------------------------------------------------------
@@ -100,22 +98,12 @@ def _nonzero(values):
     return values + (values == 0)
 
 
-def _deviations(values):
-    """Center differences to the first member so agreement is exact even if the unshifted mean would round.
-
-    A rounding error alone can give a full bias force when divided by an equally small spread.
-    """
-    offsets = values - values[0]
-    return offsets - offsets.mean(0)
-
-
 def energy_spread_gradient(energies, forces, system_idx):
     """The spread of member energies ``[members, systems]`` and its gradient, from forces ``[members, atoms, 3]``."""
-    deviations = _deviations(energies)
-    spread = (deviations ** 2).mean(0) ** 0.5
+    deviations, spread = energy_spread(energies)
     slopes = deviations / (len(energies) * _nonzero(spread))
     # The slopes add up to zero. Subtracting the mean force first avoids a difference of large numbers.
-    return spread, -(slopes[:, system_idx, None] * _deviations(forces)).sum(0)
+    return spread, -(slopes[:, system_idx, None] * member_deviations(forces)).sum(0)
 
 
 def force_spread_slopes(forces, reduce, system_idx, n_systems):
@@ -124,7 +112,7 @@ def force_spread_slopes(forces, reduce, system_idx, n_systems):
     ``forces`` is ``[members, atoms, 3]``. Returns values ``[systems]`` and slopes shaped like ``forces``. A component
     on which the members agree contributes no slope. Tied maxima share it.
     """
-    deviations = _deviations(forces)
+    deviations = member_deviations(forces)
     variance = (deviations ** 2).mean(0)
     spread = variance ** 0.5
     if reduce == 'max':
@@ -206,21 +194,26 @@ def signal_gradient(evaluator, name, numbers, positions, cells, pbc, counts, ene
     ``energies`` and ``forces`` are the member predictions of ``evaluator`` at this geometry, on the device and in the
     precision of ``positions``. ``states`` are the same with a state axis after the members, for a state-aware model.
     """
-    import torch
-
     geometry = (numbers, positions, cells, pbc, counts)
-    spread = ensemble_spread(name, getattr(evaluator, 'gap_pair', None)) if evaluator.n_models > 1 else None
-    if spread is None:
+    spread = ensemble_spread(name, getattr(evaluator, 'gap_pair', None))
+    if spread is None or name in getattr(evaluator, 'bias_signals', ()):
         values, gradients = evaluator.evaluate_signal(name, *geometry)
     else:
         values, gradients = _spread_gradient(evaluator, spread, geometry, energies, forces, states)
+    validate_signal_tensors(name, values, gradients, counts)
+    return values, gradients
+
+
+def validate_signal_tensors(name, values, gradients, counts):
+    """Check that a packed signal supplies one tensor value per system and one gradient vector per atom."""
+    import torch
+
     if not torch.is_tensor(values) or not torch.is_tensor(gradients):
         raise ValueError(f"evaluate_signal({name!r}) must return tensors for the values and gradients.")
     if values.shape != (len(counts),) or gradients.shape != (sum(counts), 3):
         raise ValueError(f"evaluate_signal({name!r}) returned shapes {tuple(values.shape)} and "
                          f"{tuple(gradients.shape)} for {len(counts)} systems with {sum(counts)} atoms. "
                          "Supply one value per system and one gradient vector per atom.")
-    return values, gradients
 
 
 def _spread_gradient(evaluator, spread, geometry, energies, forces, states):

@@ -226,6 +226,7 @@ def test_packed_energy_only_ntk_keeps_the_pick_row_when_requesting_force_scores(
     observed = evaluator.observe_uncertainty(*inputs)
     assert len(calls) == 1
     payload, scores = observed["ntk_rows"], observed["uncertainty"]
+    assert set(evaluator.bias_signals) == set(scores)
     assert payload["basis_id"] == basis.basis_id and "forces" not in payload
     np.testing.assert_allclose(payload["energy"]["rows"], reference["energy"]["rows"], rtol=1e-10, atol=1e-14)
     assert scores["ntk_energy"] ** 2 == pytest.approx(initial_score(observed))
@@ -1097,7 +1098,7 @@ def test_hippynn_ntk_calculator_reports_every_state(hippynn_ntk, atoms):
     assert set(calculator.results["alf_atomic_uncertainty"]) == {"ntk_force_E0", "ntk_force_E1", "ntk_force_E2"}
     assert calculator.results["energy"] == pytest.approx(float(estimator.predict(atoms, forces=False)["energy"][1]))
     # An ASE ensemble must use the same members for each gap's bias and acquisition score.
-    other = NTKASECalculator(estimator, gap_pairs=[[0, 2]], forces=False)
+    other = NTKASECalculator(estimator, gap_pairs=[[np.int32(0), np.int64(2)]], forces=False)
     other.calculate(atoms)
     for member, expected in ((calculator, {"ntk_dE01", "ntk_dE12"}), (other, {"ntk_dE02"})):
         assert {key for key in member.results["alf_uncertainty"] if key.startswith("ntk_dE")} == expected
