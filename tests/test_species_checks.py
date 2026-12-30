@@ -10,13 +10,14 @@ import numpy as np
 import pytest
 from ase import Atoms
 from ase.build import molecule
-from ase.io import read
+from ase.io import read, write
 from parsl import python_app
 
 from alframework.qm_interfaces.ase.kpoints import spacing_kpoints
 from alframework.samplers.batched_mlmd import mlmd_trajectories_task
 from alframework.samplers.mlmd_sampling import simple_mlmd_sampling_task
 from alframework.samplers.species_relaxation import relax_species
+from alframework.tools.labeling_coordinator import LabelingCoordinator
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.sampler_coordinator import SamplerCoordinator
 from alframework.tools.species import BOND_SCALES, molecules
@@ -121,7 +122,8 @@ def test_a_species_is_confirmed_when_qm_forces_are_small_at_the_geometry_the_mod
     run.label([water], force=-0.1 / 27 * 1.01)
     run.label([nitrogen], force=-0.1 / 27 * 0.99, energy=-4.0)
     (hydrogen,), (broken,) = {name for name, _ in molecules(Atoms('H'))}, run.checks[name_of(H2)]
-    assert broken == {'model': 1, 'outcome': 'changed', 'charge': 0, 'mult': 1, 'became': [hydrogen] * 2}
+    assert broken == {'model': 1, 'outcome': 'changed', 'charge': 0, 'mult': 1,
+                      'max_force_eV_A': 0.1, 'became': [hydrogen] * 2}
     assert run.outcomes(WATER) == [(1, 'large_force')] and run.outcomes(N2) == [(1, 'confirmed')]
     [saved] = run.confirmed()
     assert saved.info['species'] == name_of(N2) and saved.info['molecule_id'] == nitrogen.get_moleculeid()
@@ -170,18 +172,112 @@ def test_a_restart_keeps_finished_checks_and_repeats_the_unfinished_ones(tmp_pat
         Run(tmp_path, executor)
 
 
-def test_a_label_that_is_late_is_waited_for_and_a_lost_one_is_calculated_again(tmp_path, executor):
-    run = Run(tmp_path, executor, [box(N2)])
+@pytest.mark.integration
+def test_a_pending_species_check_reserves_its_place_until_the_label_arrives(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(N2)], max_checks_per_species=1)
     late = run.relaxed(0)
-    assert len(late) == 1 and run.relaxed(1) == []
-    [again] = run.relaxed(2)
+    assert len(late) == 1
+    for model in (1, 2, 3):
+        assert run.relaxed(model) == []
     run.label(late, force=1.0)
-    assert run.outcomes(N2) == [(0, 'large_force')]
-    run.label([again])
-    assert run.outcomes(N2) == [(0, 'large_force'), (2, 'confirmed')]
-    unrelated = MoleculesObject(N2.copy(), 'mol-0002-0000000005')
-    run.label([unrelated])
-    assert len(run.outcomes(N2)) == 2
+    assert run.outcomes(N2) == [(0, 'large_force')] and run.relaxed(4) == []
+    run.label([MoleculesObject(N2.copy(), 'mol-0002-0000000005')])
+    assert len(run.outcomes(N2)) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('batched', [False, True])
+def test_a_failed_qm_task_or_an_omitted_result_releases_the_species_check(tmp_path, executor, batched):
+    @python_app(executors=['alf_sampler_executor'])
+    def single(molecule_object):
+        raise RuntimeError('no QM result')
+
+    @python_app(executors=['alf_sampler_executor'])
+    def batch(molecule_objects):
+        return [fixed_label(molecule_objects[1])]
+
+    run = Run(tmp_path, executor, [box(N2, WATER) if batched else box(N2)])
+    config = {'batching': {'mode': 'native', 'batch_size': 2}} if batched else {}
+    labeling = LabelingCoordinator(batch if batched else single, 'qm', config)
+    labeling.queue.on_harvested_inputs = run.coordinator.species_checks.harvested
+    for structure in sorted(run.relaxed(0), key=len):
+        labeling.submit(structure, [])
+    labeling.submit_ready([], flush=True)
+    for task in list(executor.tasks.values()):
+        task['app_fu'].exception()
+    labels, failed = labeling.queue.get_task_results()
+    assert failed == int(not batched)
+    run.coordinator.species_labeled(labels)
+    assert run.outcomes(N2) == [(0, 'failed')]
+    if batched:
+        assert run.outcomes(WATER) == [(0, 'confirmed')]
+    assert formulas(run.relaxed(1)) == ['N2']
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('problem', ['missing', 'wrong', 'atoms'])
+def test_a_wrong_or_missing_state_rejects_only_that_species_label(tmp_path, executor, problem):
+    run = Run(tmp_path, executor, [box(O2, WATER)], states={'O2': {'mult': 3}})
+    oxygen, water = sorted(run.relaxed(0), key=len)
+    if problem == 'missing':
+        oxygen = MoleculesObject(oxygen.get_atoms().copy(), oxygen.get_moleculeid())
+    elif problem == 'wrong':
+        oxygen.update_metadata({'mult': 1})
+    else:
+        oxygen.get_atoms().info['mult'] = 1
+    run.label([oxygen, water])
+    assert not oxygen.check_convergence() and 'qm_error' in oxygen.get_metadata()
+    assert water.check_convergence() and run.outcomes(WATER) == [(0, 'confirmed')]
+    [check] = run.checks[name_of(O2)]
+    assert (check['outcome'], check['charge'], check['mult']) == ('failed', 0, 3)
+    assert [atoms.info['species'] for atoms in run.confirmed()] == [name_of(WATER)]
+
+
+@pytest.mark.integration
+def test_a_restart_requires_compatible_species_states_and_force_limits(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(O2)])
+    run.label(run.relaxed(0), force=0.08)
+    original = {path: path.read_bytes() for path in tmp_path.glob('*')}
+    assert not Run(tmp_path, executor, states={'OH': {'charge': -1}}).relaxed(1)
+    with pytest.raises(ValueError, match='states.*O2'):
+        Run(tmp_path, executor, states={'O2': {'mult': 3}})
+    with pytest.raises(ValueError, match='max_force_eV_A.*0.01.*0.1'):
+        Run(tmp_path, executor, max_force_eV_A=0.01)
+    assert all(path.read_bytes() == data for path, data in original.items())
+    checks = run.checks
+    checks[name_of(O2)][0].pop('max_force_eV_A')
+    (tmp_path / 'species_checks.json').write_text(json.dumps(checks))
+    with pytest.raises(ValueError, match='max_force_eV_A.*Move species_checks.json'):
+        Run(tmp_path, executor)
+
+
+@pytest.mark.integration
+def test_a_restart_refuses_a_geometry_saved_for_another_state(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(O2)], states={'O2': {'mult': 3}})
+    run.label(run.relaxed(0))
+    [oxygen] = run.confirmed()
+    oxygen.info['mult'] = 1
+    write(tmp_path / 'confirmed_species.xyz', oxygen)
+    with pytest.raises(ValueError, match='confirmed_species.xyz.*O2.*mult'):
+        Run(tmp_path, executor, states={'O2': {'mult': 3}})
+
+
+@pytest.mark.integration
+def test_species_without_cell_flags_wait_for_a_new_observation(tmp_path, executor, capsys):
+    frame = box(N2, length=20.0)
+    run = Run(tmp_path, executor, [frame])
+    for path in tmp_path.glob('*.xyz'):
+        example = read(path)
+        del example.info['boxed'], example.info['periodic']
+        write(path, example)
+    run = Run(tmp_path, executor)
+    assert not run.relaxed(0) and 'cell' in capsys.readouterr().out
+    run.record([frame])
+    run.coordinator.write_species(final=True)
+    restarted = Run(tmp_path, executor)
+    [nitrogen] = restarted.relaxed(1)
+    assert nitrogen.get_atoms().pbc.all() and nitrogen.get_atoms().cell.rank == 3
+    assert read(tmp_path / 'common_species.xyz').info['frames'] == 2
 
 
 def test_a_failed_qm_calculation_or_relaxation_ends_only_its_own_check(tmp_path, executor, monkeypatch, capsys):
@@ -261,6 +357,8 @@ def test_listed_states_set_charge_and_multiplicity_by_formula_or_by_name(tmp_pat
     ({'max_checks_per_species': 1.5}, 'species_tracking.confirm.max_checks_per_species'),
     ({'states': ['O2']}, 'species_tracking.confirm.states must map'),
     ({'states': {'O2': 3}}, "states\\['O2'\\] must give charge, mult or both"),
+    ({'states': {'OH-': {'charge': -1}}}, "'OH-', which is neither a formula"),
+    ({'states': {'OH': {'charge': -1}, 'HO': {'mult': 2}}}, "states.*'OH'.*'HO'"),
     ({'states': {'oxygen': {'mult': 3}}}, "'oxygen', which is neither a formula"),
     ({'states': {'O2': {'mult': 2}}}, "states\\['O2'\\]: Multiplicity 2 is impossible with 16 electrons"),
 ])
@@ -356,7 +454,8 @@ def test_without_confirm_the_coordinator_checks_nothing(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_a_species_that_forms_in_sampling_is_confirmed_and_its_label_trained_on(tmp_path, monkeypatch):
+@pytest.mark.parametrize('wrong_state', [False, True], ids=['large-force', 'wrong-spin'])
+def test_a_species_that_forms_in_sampling_is_confirmed_and_its_label_trained_on(tmp_path, monkeypatch, wrong_state):
     @python_app(executors=['alf_builder_executor'])
     def builder(moleculeid):
         return MoleculesObject(WATER.copy(), moleculeid)
@@ -369,9 +468,11 @@ def test_a_species_that_forms_in_sampling_is_confirmed_and_its_label_trained_on(
     @python_app(executors=['alf_QM_executor'])
     def qm(molecule_object):
         label = fixed_label(molecule_object)
-        # The first model's geometry is wrong by QM's measure, and the second one's is right.
-        wrong = label.get_moleculeid().startswith('mol-0001-species-')
-        label.store_results({'forces': np.full((len(label), 3), 0.3 if wrong else 0.001)})
+        # A large force gives useful training data. A label for another electronic state does not.
+        first = label.get_moleculeid().startswith('mol-0001-species-')
+        if first and wrong_state:
+            label.update_metadata({'mult': 3})
+        label.store_results({'forces': np.full((len(label), 3), 0.3 if first and not wrong_state else 0.001)})
         return label
 
     @python_app(executors=['alf_ML_executor'])
@@ -386,12 +487,14 @@ def test_a_species_that_forms_in_sampling_is_confirmed_and_its_label_trained_on(
         tmp_path, monkeypatch, builder=builder, sampler=sampler, qm=qm, ml=ml, bootstrap_set=2, parallel_samplers=2,
         target_queued_QM=4, sampler_config=SAMPLER, retraining={'after': 4}, gpus_per_node=0,
         species_tracking={'directory': 'species', 'confirm': {}},
-        stop_when=lambda status: len(stored()) >= 2, killed=False)
+        stop_when=lambda status: len(stored()) >= (1 if wrong_state else 2), killed=False)
     [saved] = read(tmp_path / 'species' / 'confirmed_species.xyz', ':')
     checks = json.loads((tmp_path / 'species' / 'species_checks.json').read_text())
     assert list(checks) == [name_of(N2)]  # The builder's water is no new species.
     first, second = checks[name_of(N2)]
-    assert (first['model'], first['outcome'], second['outcome']) == (1, 'large_force', 'confirmed')
+    assert (first['model'], first['outcome'], second['outcome']) == (
+        1, 'failed' if wrong_state else 'large_force', 'confirmed')
     assert second['model'] > 1  # Model 2, unless it arrived before the first label did.
     assert saved.get_distance(0, 1) == pytest.approx(SPRING, abs=0.02)
-    assert stored() == [f"mol-{check['model']:04d}-species-{name_of(N2)}" for check in (first, second)]
+    usable = [second] if wrong_state else [first, second]
+    assert stored() == [f"mol-{check['model']:04d}-species-{name_of(N2)}" for check in usable]

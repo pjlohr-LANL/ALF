@@ -183,6 +183,8 @@ adaptive_recipes = AdaptiveRecipes.for_run(builder_task, builder_config, status,
 trajectories = TrajectoryCounts(status, held)
 if sampling.pool is not None:
     QM_task_queue.trajectory_counts = trajectories
+if sampling.species_checks is not None:
+    QM_task_queue.on_harvested_inputs = sampling.species_checks.harvested
 write_status(master_config['status_path'], status)
 
 # Read once, so that a mistaken edit can't stop or crash a long run.

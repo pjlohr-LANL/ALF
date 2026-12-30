@@ -234,6 +234,13 @@ NTK Bases And Force Scores
 Sampling And Run Completion
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- **Check saved species confirmations before restarting.** Run
+  ``--check_config`` with the original charge, multiplicity and force limit.
+  ALF stops if those settings conflict with saved checks or if an older
+  check lacks ``max_force_eV_A``. To repeat the checks, move
+  ``species_checks.json`` and any ``confirmed_species.xyz`` out of the
+  tracking directory. Keep the counts and examples. For examples without
+  cell information, ALF waits for a new observation.
 - **Check neighbor searches in batched HIPPYNN and MACE runs.**
   ``batched_calculator_options.neighbor_backend`` defaults to ``"auto"``,
   including for ground-state HIPPYNN NTK. ALF uses ALCHEMI's cell list
@@ -553,12 +560,15 @@ Run Diagnostics And Tests
   how many frames contain each species and save examples of new molecules.
   By default, ``common_species.xyz`` lists new species seen in at least 1%
   of recorded frames. Adjust ``species_tracking.common_fraction`` to change
-  that threshold. Tracking leaves sampling and label selection unchanged.
+  that threshold. Tracking alone leaves sampling and label selection unchanged.
 - Add ``confirm`` to ``species_tracking`` to check recurring new species with
-  QM during the run. ALF relaxes each one with the current model, compares its
-  bonds and runs one QM calculation at the relaxed geometry.
-  ``confirmed_species.xyz`` collects those with small QM forces. The labels
-  join the training data, and ALF retries the rest with later models.
+  QM during the run. ALF relaxes eligible molecules with the current model.
+  Only converged relaxations that preserve the bonds proceed to a QM
+  calculation. ALF saves molecules with small QM forces in
+  ``confirmed_species.xyz``. Usable labels enter training and count toward
+  label limits even if the forces are too large for confirmation.
+  ALF waits for pending checks across model changes and rejects labels
+  with missing or mismatched charge or multiplicity.
 - When retraining produces no model, ALF lists the incomplete members or
   reports the task error and increments ``lifetime_failed_ML_tasks``.
   Sampling continues with the previous model while the run is still

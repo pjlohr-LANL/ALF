@@ -142,6 +142,11 @@ def molecules(atoms, bond_scales=BOND_SCALES, unbonded_elements=()):
     return found
 
 
+def has_cell_flags(example):
+    """Older examples have no record of the cell or periodicity of the original frame."""
+    return all(isinstance(example.info.get(key), (bool, np.bool_)) for key in ('boxed', 'periodic'))
+
+
 def species_settings(master_config):
     """Return the validated ``species_tracking`` settings of a master configuration, or ``None`` when it has none."""
     from ase.data import atomic_numbers
@@ -388,7 +393,7 @@ class SpeciesRecord:
             self.species[name]['last_molecule_id'] = moleculeid
             example.info.update(species=name, molecule_id=moleculeid, periodic=bool(atoms.pbc.any()),
                                 boxed=bool(atoms.cell.rank))
-            if name not in self._common and self._is_common(name):
+            if (name not in self._common or not has_cell_flags(self._common[name])) and self._is_common(name):
                 self._common[name] = example
         return new
 
