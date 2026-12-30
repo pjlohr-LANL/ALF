@@ -310,10 +310,12 @@ Hessian Labels And Checkpoints
   projected labels, one probe count. Fit separate bases for incompatible
   labels. Older bases with Hessian rows but no recorded label form still
   work for scoring. Refit them before using adaptive selection.
-- **Recheck Hessian cutoffs for UMA copies fine-tuned with LoRA.** PyTorch's
+- **Recheck Hessian cutoffs for some UMA and MACE models.** PyTorch's
   ``layer_norm`` has a wrong third derivative, which changed ``ntk_hessian``
-  and ``ntk_hvp_rms``. ALF computes the norm from basic operations instead.
-  Energy and force scores are unaffected.
+  and ``ntk_hvp_rms``. This affects UMA copies fine-tuned with LoRA, and MACE
+  models built from ``RealAgnosticResidualNonLinearInteractionBlock`` when
+  ``fine_tune.ntk.parameters`` is ``"trainable"``. ALF computes the norm from
+  basic operations instead. Energy and force scores are unaffected.
 
 Upgrading Your Environment
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -1,10 +1,10 @@
 """What a potential provides to the NTK core."""
 
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import numpy as np
 import torch
+from torch.overrides import TorchFunctionMode
 
 # Keep the original import path for existing NTK adapters.
 from alframework.tools.probes import gaussian_probes
@@ -51,6 +51,29 @@ class Structure:
     @property
     def n_atoms(self):
         return len(self.numbers)
+
+
+class ComposedLayerNorm(TorchFunctionMode):
+    """Build ``layer_norm`` from basic operations, whose derivatives are exact to every order.
+
+    PyTorch's own ``layer_norm`` gives a wrong third derivative in reverse and forward mode (seen in 2.13 and 2.15).
+    UMA's radial networks and MACE's ``RealAgnosticResidualNonLinearInteractionBlock`` use it. The gradients of force
+    and Hessian scores need that derivative, as do Hessian scores that cover parameters below the norm. Remove this
+    once ``test_ntk_hessian_rows_of_a_model_with_layer_norm_match_parameter_finite_differences`` passes without it.
+    """
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        if func is torch.nn.functional.layer_norm:
+            func = self._layer_norm
+        return func(*args, **(kwargs or {}))
+
+    @staticmethod
+    def _layer_norm(input, normalized_shape, weight=None, bias=None, eps=1e-5):
+        dims = tuple(range(-len(normalized_shape), 0))
+        centered = input - input.mean(dims, keepdim=True)
+        output = centered / (centered.square().mean(dims, keepdim=True) + eps).sqrt()
+        output = output if weight is None else output * weight
+        return output if bias is None else output + bias
 
 
 class NTKAdapter:
@@ -127,12 +150,18 @@ class NTKAdapter:
         raise NotImplementedError
 
     def forward_context(self):
-        """A context in which :meth:`energies` is valid inside ``torch.func`` transforms."""
-        return nullcontext()
+        """A context in which :meth:`energies` is valid inside ``torch.func`` transforms.
+
+        An override for a model with ``layer_norm`` must also enter :class:`ComposedLayerNorm`.
+        """
+        return ComposedLayerNorm()
 
     def reverse_context(self):
-        """A context in which :meth:`energies` supports reverse mode to third order."""
-        return nullcontext()
+        """A context in which :meth:`energies` supports reverse mode to fourth order.
+
+        An override for a model with ``layer_norm`` must also enter :class:`ComposedLayerNorm`.
+        """
+        return ComposedLayerNorm()
 
     @torch.inference_mode(False)
     def predict_batch(self, numbers, positions, cells, pbc, counts):

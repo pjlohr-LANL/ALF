@@ -12,7 +12,6 @@ import sys
 from time import perf_counter
 
 import torch
-from torch.overrides import TorchFunctionMode
 
 from alframework.ml_interfaces.fine_tuning import ntk_estimator_options
 from alframework.ml_interfaces.fine_tuning.uma import BASIS_FILE, LORA_FILE, MODEL_NAME, SPLIT_FILE, TASKS
@@ -22,28 +21,6 @@ from alframework.ml_interfaces.torchsim_ensemble import packed_state
 from alframework.tools.files import cached_sha256
 
 __all__ = ['load_uma_ntk', 'load_uma_ntk_estimator', 'prepare_uma_ntk']
-
-
-class _ComposedLayerNorm(TorchFunctionMode):
-    """Build ``layer_norm`` from basic operations, whose derivatives are exact to every order.
-
-    PyTorch's own ``layer_norm`` gives a wrong third derivative (seen in 2.13 and 2.15). UMA's radial networks use it,
-    and the Hessian rows of a LoRA fine-tune and the gradients of force and Hessian scores need that derivative.
-    Remove this once PyTorch's passes ``test_uma_ntk_bias_signals_match_finite_differences``.
-    """
-
-    def __torch_function__(self, func, types, args=(), kwargs=None):
-        if func is torch.nn.functional.layer_norm:
-            func = self._layer_norm
-        return func(*args, **(kwargs or {}))
-
-    @staticmethod
-    def _layer_norm(input, normalized_shape, weight=None, bias=None, eps=1e-5):
-        dims = tuple(range(-len(normalized_shape), 0))
-        centered = input - input.mean(dims, keepdim=True)
-        output = centered / (centered.square().mean(dims, keepdim=True) + eps).sqrt()
-        output = output if weight is None else output * weight
-        return output if bias is None else output + bias
 
 
 class UMANTKAdapter(NTKAdapter):
@@ -108,9 +85,6 @@ class UMANTKAdapter(NTKAdapter):
         data.pos = positions
         energy = self.normalizer.denorm(self.model(data)['energy']['energy'])
         return self.references.undo_refs(data, energy) if self.references is not None else energy
-
-    def reverse_context(self):
-        return _ComposedLayerNorm()
 
     def energies(self, structure, positions, params=None):
         if params is not None:

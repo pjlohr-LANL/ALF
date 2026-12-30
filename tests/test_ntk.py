@@ -52,6 +52,25 @@ def parameter_step(adapter, sketch, step):
     return moved
 
 
+def assert_rows_match_parameter_steps(adapter, structure, sketch, engine="auto"):
+    """Compare energy, force and Hessian rows with finite differences along the sketch's first direction."""
+    probes = gaussian_probes(1, len(structure.positions), seed=3, device="cpu", dtype=torch.float64)
+    _, rows = compute_rows(adapter, structure, RowRequest(forces=True, hvp_probes=probes), sketch, engine=engine)
+
+    def predict(step):
+        shifted = parameter_step(adapter, sketch, step)
+        x = structure.positions.clone().requires_grad_(True)
+        energy = shifted.energies(structure, x)[0]
+        gradient, = torch.autograd.grad(energy, x, create_graph=True)
+        hvp, = torch.autograd.grad((gradient * probes[0]).sum(), x)
+        return energy.detach(), -gradient.detach(), hvp
+
+    plus, minus = predict(1e-5), predict(-1e-5)
+    for key, (a, b) in zip(("energy", "forces", "hvp"), zip(plus, minus), strict=True):
+        row = rows[key][0, 0, ..., 0] if key == "hvp" else rows[key][0, ..., 0]
+        torch.testing.assert_close(row, (a - b) / 2e-5, atol=1e-6, rtol=1e-4)
+
+
 # --- Core -------------------------------------------------------------------------------------------
 # A pair potential linear in its weights, whose NTK posterior has a closed form.
 
@@ -134,6 +153,31 @@ def test_ntk_scores_equal_bayesian_linear_regression(engine):
     [sigma], gradient = evaluator.evaluate_signal("ntk_energy", *_packed_inputs([query]))
     torch.testing.assert_close(sigma, result["energy_uncertainty_score"][0])
     torch.testing.assert_close(gradient, -0.05 / sigma * (g @ S.T @ torch.linalg.solve(precision, S @ f)))
+
+
+class LayerNormPairAdapter(LinearPairAdapter):
+    """The energy of a small network of the pair features, with the ``LayerNorm`` that UMA and some MACE models use."""
+
+    def __init__(self):
+        with torch.random.fork_rng():
+            torch.manual_seed(0)
+            self.module = torch.nn.Sequential(torch.nn.Linear(5, 4), torch.nn.LayerNorm(4), torch.nn.SiLU(),
+                                              torch.nn.Linear(4, 1)).double()
+
+    def live_parameters(self):
+        return dict(self.module.named_parameters())
+
+    def energies(self, structure, positions, params=None):
+        params = self.live_parameters() if params is None else params
+        return torch.func.functional_call(self.module, params, (self.basis(positions),))
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("engine", ["forward", "reverse"])
+def test_ntk_hessian_rows_of_a_model_with_layer_norm_match_parameter_finite_differences(engine):
+    adapter = LayerNormPairAdapter()
+    estimator = NTKEstimator(adapter, [molecule(1)], energy_scale=0.3, sketch_dim=8, seed=4)
+    assert_rows_match_parameter_steps(adapter, estimator.structure_from_atoms(molecule(2)), estimator.sketch, engine)
 
 
 @pytest.mark.science
@@ -1830,22 +1874,7 @@ def mace_case(model, periodic):
 @pytest.mark.parametrize("periodic", [False, True])
 def test_mace_ntk_rows_match_parameter_finite_differences(mace_model, periodic):
     atoms, adapter, estimator = mace_case(mace_model, periodic)
-    structure = estimator.structure_from_atoms(atoms)
-    probes = gaussian_probes(1, len(atoms), seed=3, device="cpu", dtype=torch.float64)
-    _, rows = compute_rows(adapter, structure, RowRequest(forces=True, hvp_probes=probes), estimator.sketch)
-
-    def predict(step):
-        shifted = parameter_step(adapter, estimator.sketch, step)
-        x = structure.positions.clone().requires_grad_(True)
-        energy = shifted.energies(structure, x)[0]
-        gradient, = torch.autograd.grad(energy, x, create_graph=True)
-        hvp, = torch.autograd.grad((gradient * probes[0]).sum(), x)
-        return energy.detach(), -gradient.detach(), hvp
-
-    plus, minus = predict(1e-5), predict(-1e-5)
-    for key, (a, b) in zip(("energy", "forces", "hvp"), zip(plus, minus), strict=True):
-        row = rows[key][0, 0, ..., 0] if key == "hvp" else rows[key][0, ..., 0]
-        torch.testing.assert_close(row, (a - b) / 2e-5, atol=1e-6, rtol=1e-4)
+    assert_rows_match_parameter_steps(adapter, estimator.structure_from_atoms(atoms), estimator.sketch)
 
 
 @pytest.mark.real_model
@@ -1864,6 +1893,21 @@ def test_mace_ntk_packed_evaluator_predicts_like_the_rows(mace_model, periodic):
     evaluator = estimator_module.GroundStateNTKPackedEvaluator(estimator, force_probes=1, hessian_probes=1)
     assert set(assert_signal_gradients(evaluator, moved, atol=1e-6, rtol=1e-3)) == {
         "ntk_energy", "ntk_force_rms", "ntk_hessian", "ntk_hvp_rms"}
+
+
+@pytest.mark.real_model
+@pytest.mark.science
+@pytest.mark.slow
+def test_mace_ntk_bias_signals_of_a_model_with_layer_norm_match_finite_differences():
+    pytest.importorskip("mace")
+    from tests.helpers.mace import tiny_mace
+
+    # This block's radial network uses LayerNorm, whose third derivative PyTorch gets wrong.
+    model = tiny_mace([1, 8], interaction="RealAgnosticResidualNonLinearInteractionBlock", radial_MLP=[8, 8])
+    atoms, _, estimator = mace_case(model, periodic=False)
+    atoms.rattle(0.05, seed=4)
+    evaluator = estimator_module.GroundStateNTKPackedEvaluator(estimator, force_probes=1, hessian_probes=1)
+    assert_signal_gradients(evaluator, atoms, atol=1e-6, rtol=1e-3)
 
 
 @pytest.mark.real_model
