@@ -47,6 +47,7 @@ import time
 import numpy as np
 from ase import units
 
+from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_CURVATURE_SIGNALS, ENSEMBLE_PROBE_OPTIONS
 from alframework.ml_interfaces.ensemble_inference import atomic_uncertainty_batch, ensemble_statistics, SelectedStateEvaluator
 from alframework.samplers.acquisition import (acquisition_settings, assess_frame, custom_terms, frame_id,
                                               require_members, resolve_force_atom_indices,
@@ -57,7 +58,7 @@ from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _P
                                              _StateMeanCalculator, has_fixed_atoms)
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.samplers.engines.factory import BUILT_IN_ENGINES, engine_class as named_engine_class, make_engine
-from alframework.samplers.mlmd_sampling import NONPERIODIC_DENSITY, langevin_friction
+from alframework.samplers.mlmd_sampling import NONPERIODIC_DENSITY, langevin_friction, validate_ase_curvature
 from alframework.tools.gap_seeking import adjacent_pairs, gap_seeking_settings, select_trigger
 from alframework.tools.geometry import minimum_distance
 from alframework.tools.molecules import MoleculesObject
@@ -65,7 +66,8 @@ from alframework.tools.gpu import sampling_device, use_device
 from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_settings, state_settings,
                                                   resolve_selected_state)
 from alframework.tools.annealing import annealing_schedule, check_step as md_check_step, md_steps
-from alframework.tools.config import finite_float, integer, load_module_from_config
+from alframework.tools.capabilities import supports
+from alframework.tools.config import finite_float, integer, load_module_from_config, load_module_from_string
 from alframework.tools.tasks import alf_task
 from alframework.tools.velocities import initialize_velocities, kinetic_temperature, seeded_rng
 
@@ -866,6 +868,18 @@ _WORKER_LOADER_REQUIRED = {
 }
 
 
+def supports_ensemble_curvature(path):
+    """Whether a loader the coordinator can inspect reports ensemble Hessian uncertainty."""
+    return (isinstance(path, str) and path.rpartition('.')[0] in _LOADER_MODULES
+            and supports(load_module_from_string(path), 'ensemble_curvature'))
+
+
+def _external_loader(path):
+    """Custom loaders supply their own settings and signals and may exist only on the worker."""
+    return (isinstance(path, str) and path not in _WORKER_LOADER_REQUIRED
+            and path.rpartition('.')[0] not in _LOADER_MODULES)
+
+
 def _validate_loader_options(path, options):
     """Check ALF's loaders before submission. External loaders may exist only on workers."""
     if options is None:
@@ -878,7 +892,7 @@ def _validate_loader_options(path, options):
     if 'device' in options:
         raise ValueError(f"{path} receives device from the worker. Set device at the top level of the sampler "
                          "configuration, outside batched_calculator_options and base_options.")
-    if path not in _WORKER_LOADER_REQUIRED and path.rpartition('.')[0] not in _LOADER_MODULES:
+    if _external_loader(path):
         return
     if 'model_directory' in options:
         raise ValueError(f"{path} receives model_directory from the worker. Remove it from the loader options.")
@@ -893,19 +907,21 @@ def _validate_loader_options(path, options):
         for key in _WORKER_LOADER_REQUIRED[path]:
             if key not in options:
                 raise ValueError(f"{path} requires {key} in batched_calculator_options.")
-        for key in ('compile_networks', 'warn_low_distances', 'ntk_batch_size'):
+        for key in ('compile_networks', 'warn_low_distances', 'ntk_batch_size', *ENSEMBLE_PROBE_OPTIONS):
             if key in options:
                 hint = "Remove the option or choose a loader that supports it."
-                if path == _LOCAL_NOVELTY and key != 'ntk_batch_size':
+                if path == _LOCAL_NOVELTY and key in ('compile_networks', 'warn_low_distances'):
                     hint = "Put options for the wrapped loader in base_options."
                 raise ValueError(f"{path} cannot take batched_calculator_options.{key}={options[key]!r}. {hint}")
         if path == _LOCAL_NOVELTY:
-            _validate_loader_options(options['base_loader'], options.get('base_options'))
+            base, settings = options['base_loader'], options.get('base_options')
+            _validate_loader_options(base, settings)
+            if settings and settings.get('hessian_probes') and supports_ensemble_curvature(base):
+                raise ValueError(f"base_options.hessian_probes={settings['hessian_probes']!r} needs an ensemble, "
+                                 "but local novelty requires a single member. Remove the probes or the wrapper.")
         return
 
     import inspect
-    from alframework.tools.config import load_module_from_string
-
     loader = load_module_from_string(path)
     try:
         # Mirror worker_ensemble's positional model directory and keyword device.
@@ -918,9 +934,9 @@ def _validate_loader_options(path, options):
 
 
 def _batched_calculator_options(config):
-    """Check that NTK options reach a batched loader."""
+    """Check that the worker will pass scoring options to a loader. The loader owns their values."""
     options = config.get('batched_calculator_options')
-    for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes'):
+    for key in ('ntk_batch_size', 'hessian_probes', 'pick_hessian_probes', *ENSEMBLE_PROBE_OPTIONS):
         if key in config:
             raise ValueError(f"This sampler does not read top-level {key}={config[key]!r}. "
                              f"Set batched_calculator_options.{key} instead.")
@@ -939,18 +955,43 @@ def _validate_batched_calculator(config, master_config):
     anomaly_check_settings(config)
     loader, options = config.get('batched_calculator'), _batched_calculator_options(config)
     _validate_loader_options(loader, options)
-    # A prepared basis can carry update rows without a scalar score. Custom loaders define their own signals.
-    if loader in (*_WORKER_NTK_LOADERS, 'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk'):
-        options = options or {}
-        count = options.get('hessian_probes', 0)
-        for name, term in custom_terms(config).items():
-            if term['uncertainty'] in ('ntk_hessian', 'ntk_hvp_rms') and not count:
-                raise ValueError(f"acquisition.terms.{name} requests {term['uncertainty']!r}, but "
-                                 f"batched_calculator_options.hessian_probes is {count!r}. Set a positive count.")
-        selection = (config.get('acquisition') or {}).get('selection') or {}
-        score = selection.get('ntk_score')
+    if loader is None:
+        validate_ase_curvature(config)
+        return
+    # External providers can supply their own scores. Built-in loaders share the scoring count.
+    if _external_loader(loader):
+        return
+    options = options or {}
+    count = options.get('hessian_probes', 0)
+    ensemble = supports_ensemble_curvature(loader)
+    ntk = loader in (*_WORKER_NTK_LOADERS, 'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk')
+    for name, term in custom_terms(config).items():
+        signal = term['uncertainty']
+        if signal in ENSEMBLE_CURVATURE_SIGNALS:
+            if not ensemble:
+                raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but batched_calculator={loader!r} "
+                                 "cannot supply it. Use a batched loader that supports ensemble curvature.")
+        elif signal in ('ntk_hessian', 'ntk_hvp_rms'):
+            if ensemble:
+                raise ValueError(f"acquisition.terms.{name} requests {signal!r} from an ensemble loader. "
+                                 "Use an NTK loader or select 'ensemble_hessian' or 'ensemble_hvp_rms'.")
+            if not ntk:
+                continue
+        else:
+            continue
+        if not count:
+            raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but "
+                             f"batched_calculator_options.hessian_probes is {count!r}. Set a positive count.")
+    selection = (config.get('acquisition') or {}).get('selection') or {}
+    if ensemble and count:
+        if config.get('model_mode') == 'excited_state':
+            raise ValueError(f"batched_calculator_options.hessian_probes={count!r} with {loader} requires "
+                             "model_mode 'ground_state'. Remove the probes for model_mode 'excited_state'.")
         if selection.get('selector') == 'adaptive_ntk':
-            _check_adaptive_rows(loader, options, score, master_config or {})
+            raise ValueError(f"acquisition.selection.selector 'adaptive_ntk' needs NTK rows, but {loader} reports "
+                             "ensemble curvature. Use 'top_k' or 'fps' instead.")
+    if ntk and selection.get('selector') == 'adaptive_ntk':
+        _check_adaptive_rows(loader, options, selection.get('ntk_score'), master_config or {})
 
 
 def _check_adaptive_rows(loader, options, score, master):

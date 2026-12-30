@@ -64,6 +64,13 @@ and :doc:`uncertainty_sources`.
 ``Escut`` is in eV and applies to the spread of the members' total energies, which
 grows with the size of the structure. ``Fscut`` is in eV/Å.
 
+In the frame metadata, ``Ecrit``, ``Fcrit`` and ``Fmcrit`` record whether
+the energy, mean-force and maximum-force spreads exceed their respective
+cutoffs. Each flag is false if its signal or cutoff is missing. For example,
+with ``Fscut`` alone, ``Fmcrit`` still reports a spread above three times
+``Fscut``. Use ``acquisition_trigger_flags`` to see which of the configured
+eligibility terms crossed their cutoffs.
+
 To choose different terms, list them in ``eligibility``. Each listed term then
 needs a positive cutoff:
 
@@ -89,9 +96,9 @@ Two settings also apply, whichever terms you choose:
 Named Terms
 ~~~~~~~~~~~
 
-Besides the ensemble spread, a run can label frames by other uncertainty values: a
-model's own reported uncertainty, local-environment novelty, or NTK scores. Each
-source and its setup is described in :doc:`uncertainty_sources`.
+Named terms can use :ref:`ensemble curvature <ensemble-curvature>`, a model's
+own reported uncertainty, local-environment novelty, or NTK scores. See
+:doc:`uncertainty_sources` for the loader and settings each source needs.
 
 ``terms`` names each value, with the cutoff that normalizes it
 like the built-in terms, and ``eligibility`` and the ranking can then use it:
@@ -114,6 +121,8 @@ needed only when a built-in term is used, as it is by default.
 eligibility and ranking use only the model's own uncertainty and ensemble
 UDD is off. A single member's spread is zero. Giving a spread signal such
 as ``Es`` or ``Fsrms`` a custom term name still requires an ensemble.
+Ensemble curvature also requires two or more members, even when you only
+record the scores.
 ALF checks both the configured member count and the loaded model.
 
 **Records.** Each trajectory records the largest value each of these reached during
@@ -121,8 +130,8 @@ the trajectory, as ``max_uncertainty`` in its metadata and ``max_uncertainty_<na
 in the trajectory summary. The run report adds a panel for each beside the spread
 (see :doc:`monitoring`).
 
-Named terms work with the single-structure and multi-trajectory MLMD samplers, with
-every engine. UDD dynamics use the
+Both MLMD samplers accept named terms. Choose an engine and loader that
+supply the requested scores. UDD dynamics use the
 ensemble's spread as their bias and still need an ensemble. Gap-seeking moves on the
 mean state energies and forces, so one multi-state model can drive it.
 

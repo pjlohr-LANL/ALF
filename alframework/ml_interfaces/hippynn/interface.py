@@ -33,7 +33,9 @@ import traceback
 from pathlib import Path
 from typing import Any, NamedTuple
 from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS, canonical_orders
+from alframework.tools.capabilities import declares
 from alframework.tools import ensemble_training
+from alframework.ml_interfaces.ensemble_curvature import DEFAULT_HESSIAN_PROBE_METHOD, curvature_settings
 from alframework.ml_interfaces.hippynn import compat
 from alframework.ml_interfaces.hippynn.training_selection import (apply_training_selection, record_revisit_rows,
                                                                  validate_selection)
@@ -1517,11 +1519,14 @@ def _validate_batched_options(options):
         raise ValueError(f"compile_networks must be true or false, got {options['compile_networks']!r}.")
     if options.get("warn_low_distances") is not None and type(options["warn_low_distances"]) is not bool:
         raise ValueError(f"warn_low_distances must be true, false or null, got {options['warn_low_distances']!r}.")
+    return curvature_settings(options)
 
 
+@declares("ensemble_curvature")
 def load_hippynn_batched_ensemble(model_directory, device="cuda:0", energy_key=None, force_key="forces",
                                   hippynn_kernel="auto", pair_skin=1.0, neighbor_backend="auto",
-                                  compile_networks=False, warn_low_distances=None):
+                                  compile_networks=False, warn_low_distances=None, hessian_probes=0,
+                                  hessian_probe_seed=0, hessian_probe_method=DEFAULT_HESSIAN_PROBE_METHOD):
     """Load a HIPPYNN ensemble for batched evaluation (``batched_calculator`` loader).
 
     ``hippynn_kernel`` and ``pair_skin`` (Angstrom) can be set through the sampler's
@@ -1537,11 +1542,19 @@ def load_hippynn_batched_ensemble(model_directory, device="cuda:0", energy_key=N
     independently of compilation. Its default, ``None``, follows HIPPYNN's setting.
 
     ``energy_key`` defaults to the key each member was trained with. Forces come from the output named
-    ``force_key``, or, for a member without one, from the gradient of its energy.
+    ``force_key``, or, for a member without one, from the negative gradient of its energy.
+
+    A positive ``hessian_probes`` count enables curvature scoring at acquisition checks. The default is zero.
+    Members share orthogonal directions by default. Set ``hessian_probe_method="gaussian"`` for independent
+    Gaussian draws. Both methods use ``hessian_probe_seed`` (default zero) for random directions.
+    The ``ensemble_hvp_rms`` and ``ensemble_hessian`` scores are in eV/Å². Use at least two members
+    with forces derived from their energies and leave ``compile_networks`` off.
     """
     return HippynnBatchedEnsemble(model_directory, device=device, energy_key=energy_key, force_key=force_key,
                                   hippynn_kernel=hippynn_kernel, pair_skin=pair_skin, neighbor_backend=neighbor_backend,
-                                  compile_networks=compile_networks, warn_low_distances=warn_low_distances)
+                                  compile_networks=compile_networks, warn_low_distances=warn_low_distances,
+                                  hessian_probes=hessian_probes, hessian_probe_seed=hessian_probe_seed,
+                                  hessian_probe_method=hessian_probe_method)
 
 
 load_hippynn_batched_ensemble.validate_settings = _validate_batched_options
@@ -1609,10 +1622,12 @@ def _inference_gradient_node():
     return InferenceGradientNode
 
 
-def _forces(model, energy, key):
-    """Keep the member's named force output unless it is the standard negative position gradient or the
-    strain derivative of stress training (see ``_without_strain``)."""
-    from hippynn.graphs import find_unique_relative
+def _force_source(model, energy, key):
+    """Return a custom force output or the positions for differentiating the energy.
+
+    Standard gradients and the strain derivative of stress training can both be recomputed
+    from the energy (see ``_without_strain``).
+    """
     from hippynn.graphs.nodes import physics
     from hippynn.graphs.nodes.inputs import PositionsNode
     from hippynn.layers.physics import Gradient
@@ -1630,7 +1645,17 @@ def _forces(model, energy, key):
                 and isinstance(forces.parents[1], PositionsNode)):
             positions = forces.parents[1]
         elif not isinstance(source, physics.StressForceNode):
-            return forces
+            return forces, None
+    return None, positions
+
+
+def _forces(model, energy, key):
+    from hippynn.graphs import find_unique_relative
+    from hippynn.graphs.nodes.inputs import PositionsNode
+
+    forces, positions = _force_source(model, energy, key)
+    if forces is not None:
+        return forces
 
     if positions is None:
         positions = find_unique_relative(energy, PositionsNode)
@@ -1810,8 +1835,11 @@ class HippynnBatchedEnsemble:
 
     def __init__(self, model_directory, device="cuda:0", energy_key=None, force_key="forces",
                  hippynn_kernel="auto", pair_skin=1.0, neighbor_backend="auto", compile_networks=False,
-                 warn_low_distances=None, *, _member=None):
-        _validate_batched_options(dict(compile_networks=compile_networks, warn_low_distances=warn_low_distances))
+                 warn_low_distances=None, hessian_probes=0, hessian_probe_seed=0,
+                 hessian_probe_method=DEFAULT_HESSIAN_PROBE_METHOD, *, _member=None):
+        self._curvature = _validate_batched_options(dict(
+            compile_networks=compile_networks, warn_low_distances=warn_low_distances, hessian_probes=hessian_probes,
+            hessian_probe_seed=hessian_probe_seed, hessian_probe_method=hessian_probe_method))
         if _member is not None and (compile_networks or warn_low_distances is not None):
             raise ValueError("compile_networks and warn_low_distances require a privately loaded ensemble.")
         import torch
@@ -1843,6 +1871,19 @@ class HippynnBatchedEnsemble:
         else:
             self._members = [_member.to(self.device)]
         self.n_models = len(self._members)
+        if self._curvature[0]:
+            if self.n_models < 2:
+                raise ValueError(f"batched_calculator_options.hessian_probes={hessian_probes!r} requires "
+                                 f"at least two HIPPYNN members. Loaded {self.n_models}.")
+            for model in self._members:
+                energy = _target(model, energy_key or trained_energy_key(model))
+                custom, _ = _force_source(model, energy, force_key)
+                if custom is not None:
+                    raise ValueError(f"batched_calculator_options.force_key={force_key!r} selects a custom output. "
+                                     "Hessian scoring requires the negative gradient of the selected energy. "
+                                     "Set force_key to null to differentiate the energy or set hessian_probes to 0.")
+            self._energy_graphs = {}
+            self.reports_ntk_rows = False
         self._species_mask = compat.species_mask(*self._members)
         self._graphs = {}
 
@@ -1855,6 +1896,10 @@ class HippynnBatchedEnsemble:
                 graph, cutoff = _member_graph(model, self.energy_key, self.force_key, periodic)
                 graph.to(self.device)
                 graph.eval()
+                if self._curvature[0]:
+                    from hippynn.graphs import GraphModule
+                    # Share the modules and pair inputs but omit the inference gradient, which frees the graph.
+                    self._energy_graphs[graph] = GraphModule(graph.input_nodes, graph.nodes_to_compute[:1]).eval()
                 if self.compile_networks:
                     # Only the networks: the number of real atoms, found around them, depends on the data. Members of
                     # one architecture share the compiled code, and dynamic shapes keep it as the batch changes.
@@ -1879,7 +1924,8 @@ class HippynnBatchedEnsemble:
             self._graphs[periodic] = graphs
         return self._graphs[periodic]
 
-    def evaluate(self, numbers, positions, cells, pbc, counts, *, required_periodic=None):
+    def _batch(self, numbers, positions, cells, pbc, counts, required_periodic=None):
+        """Prepare shared inputs at fixed cells, including the periodic pair indices for each cutoff."""
         import torch
         if pbc is None:
             raise ValueError("Supply the periodic boundary flags for the HIPPYNN batch.")
@@ -1889,10 +1935,8 @@ class HippynnBatchedEnsemble:
         n_systems, max_atoms = len(counts), int(max(counts))
         mask = torch.arange(max_atoms, device=self.device).unsqueeze(0) < counts_tensor.unsqueeze(1)
         species = torch.zeros((n_systems, max_atoms), dtype=torch.long, device=self.device)
-        coordinates = torch.zeros((n_systems, max_atoms, 3), dtype=torch.float32, device=self.device)
         single_positions = positions.detach().to(self.device, torch.float32)
         species[mask] = numbers
-        coordinates[mask] = single_positions
         values = {"species": species, "cell": cells.detach().to(self.device, torch.float32)}
         with compat.kernel_lock:
             graphs = self._member_graphs(periodic)
@@ -1902,6 +1946,14 @@ class HippynnBatchedEnsemble:
             listed = self.pairs.get(numbers, positions.detach().to(self.device),
                                     cells.detach().to(self.device), counts)
             pairs.update({cutoff: _pairs_within(cutoff, single_positions, *listed) for cutoff in cutoffs})
+        return graphs, values, pairs, mask, single_positions
+
+    def evaluate(self, numbers, positions, cells, pbc, counts, *, required_periodic=None):
+        import torch
+        graphs, values, pairs, mask, packed = self._batch(numbers, positions, cells, pbc, counts, required_periodic)
+        n_systems, max_atoms = mask.shape
+        coordinates = packed.new_zeros((n_systems, max_atoms, 3))
+        coordinates[mask] = packed
         energies, forces = [], []
         kernels = compat.keep_kernels_uncompiled() if self.compile_networks else compat.kernel_lock
         with kernels, torch.enable_grad():
@@ -1913,6 +1965,35 @@ class HippynnBatchedEnsemble:
                 energies.append(energy.detach().reshape(n_systems))
                 forces.append(force.detach().reshape(n_systems, max_atoms, 3)[mask])
         return torch.stack(energies), torch.stack(forces)
+
+    @property
+    def observe_uncertainty_batch(self):
+        """Expose the optional observer without retaining a bound method when a worker replaces its ensemble."""
+        return self._observe_curvature if self._curvature[0] else None
+
+    def _observe_curvature(self, numbers, positions, cells, pbc, counts, energies, forces):
+        """Differentiate member energies at an acquisition check. The MD predictions are detached."""
+        import torch
+        from alframework.ml_interfaces.ensemble_curvature import ensemble_curvature
+
+        with torch.inference_mode(False), torch.enable_grad(), compat.plain_pytorch_kernels():
+            # Check at the graph's precision before a nonfinite distance can silently exclude a pair.
+            if not (positions.float().isfinite().all() & cells.float().isfinite().all()):
+                raise FloatingPointError("Nonfinite geometry for HIPPYNN curvature. Check the positions and cells.")
+            graphs, values, pairs, mask, packed = self._batch(numbers, positions, cells, pbc, counts)
+            packed = packed.clone().requires_grad_(True)
+            indices = mask.flatten().nonzero().flatten() if mask.numel() != len(packed) else None
+
+            def member_energies():
+                for graph, kinds, cutoff in graphs:
+                    values.update(zip(PAIR_INPUTS, pairs[cutoff]))
+                    # Keep padding in each member's graph so derivatives use only real atoms in packed order.
+                    padded = packed if indices is None else packed.new_zeros((mask.numel(), 3)).index_copy_(
+                        0, indices, packed)
+                    values["positions"] = padded.view(*mask.shape, 3)
+                    yield self._energy_graphs[graph](*(values[kind] for kind in kinds))[0].reshape(len(counts))
+
+            return ensemble_curvature(member_energies, packed, counts, *self._curvature)
 
     def minimum_distances(self, numbers, positions, cells, counts):
         """Each fully periodic system's minimum interatomic distance from the members' shared pair list, or ``None``

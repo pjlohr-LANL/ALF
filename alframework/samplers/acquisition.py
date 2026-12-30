@@ -64,6 +64,7 @@ import hashlib
 
 import numpy as np
 
+from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_CURVATURE_SIGNALS
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.tools.config import finite_float, integer
 
@@ -83,7 +84,7 @@ SCORE_TERMS = {
 }
 UNCERTAINTY_TERMS = ("energy", "force_mean", "force_max")
 WEIGHT_SHORTHAND = {"w_energy": "energy", "w_force": "force_rms"}
-# The settings each built-in term needs, for runs that use only terms of their own.
+#: Each cutoff can be omitted when acquisition does not use its spread.
 SPREAD_CUTOFFS = ("Escut", "Fscut")
 ENSEMBLE_FORCE_SELECTED = "ensemble_force_selected_max"
 NTK_FORCE_SELECTED = "ntk_force_selected_max"
@@ -140,9 +141,14 @@ def used_signals(settings, sampler_config):
 
 
 def uses_spread(sampler_config):
-    """Whether acquisition reads an ensemble spread and therefore needs two or more members."""
+    """Whether scoring needs two or more members, including scores only recorded for diagnostics."""
+    options = sampler_config.get('batched_calculator_options')
+    if isinstance(options, dict) and options.get('hessian_probes'):
+        from alframework.samplers.batched_mlmd import supports_ensemble_curvature
+        if supports_ensemble_curvature(sampler_config.get('batched_calculator')):
+            return True
     settings = acquisition_settings(sampler_config)
-    spreads = {signal for signal, _, _ in SCORE_TERMS.values()} | {ENSEMBLE_FORCE_SELECTED}
+    spreads = {signal for signal, _, _ in SCORE_TERMS.values()} | {ENSEMBLE_FORCE_SELECTED, *ENSEMBLE_CURVATURE_SIGNALS}
     return bool(spreads & used_signals(settings, sampler_config))
 
 
@@ -196,9 +202,9 @@ def selected_force_diagnostics(signals, sources, indices, *, member_forces=None,
     return {"force_atom_indices": list(indices), "selected_force_uncertainty": scores}
 
 
-SINGLE_MEMBER = ("{what} has one member, so no spread, but this run's acquisition reads the ensemble's spread "
-                 "(the default energy and force terms, Escut and Fscut, or another built-in term). Train two or more "
-                 "members, or choose frames by the model's own uncertainty: name it in acquisition.terms, "
+SINGLE_MEMBER = ("{what} has one member, so no spread can be measured. This sampler requires ensemble disagreement "
+                 "in energy, forces, gaps or curvature. Train two or more members, or disable ensemble scores. "
+                 "For one member, name the model's own uncertainty in acquisition.terms, "
                  "use only those terms in acquisition.eligibility, and set acquisition.strategy to "
                  "\"largest\" (the default strategy, \"uncertainty\", reads the spread too).")
 
@@ -385,12 +391,15 @@ def cohort_selection(sampler_config):
 
 
 def uncertainty_flags(signals, Escut, Fscut):
-    """Apply the existing energy, mean-force, and max-force thresholds."""
-    Ecrit = signals["Es"] > Escut
-    Fcrit = signals["Fs"] > Fscut
-    Fmcrit = signals["Fsmax"] > 3 * Fscut
-    return {"Ecrit": bool(Ecrit), "Fcrit": bool(Fcrit), "Fmcrit": bool(Fmcrit),
-            "uncertain": bool(Ecrit or Fcrit or Fmcrit)}
+    """Report each spread above its cutoff independently of the terms used for eligibility."""
+    cutoffs = {"Escut": Escut, "Fscut": Fscut}
+    flags = {}
+    for flag, term in (("Ecrit", "energy"), ("Fcrit", "force_mean"), ("Fmcrit", "force_max")):
+        signal, key, multiplier = SCORE_TERMS[term]
+        cutoff = cutoffs[key]
+        flags[flag] = bool(cutoff is not None and signal in signals and signals[signal] > multiplier * cutoff)
+    flags["uncertain"] = any(flags.values())
+    return flags
 
 
 def score_term(term, signals, sampler_config):
@@ -426,10 +435,7 @@ def assess_frame(signals, min_distance, time_ps, sampler_config, settings, *, tr
         FloatingPointError: The ensemble's spread or the distance between atoms is not a number, so the trajectory
             has failed and its frames can't be labeled.
     """
-    if all(key in sampler_config for key in SPREAD_CUTOFFS) and all(key in signals for key in ("Es", "Fs", "Fsmax")):
-        flags = uncertainty_flags(signals, sampler_config["Escut"], sampler_config["Fscut"])
-    else:  # a run that uses only terms of its own
-        flags = {"Ecrit": False, "Fcrit": False, "Fmcrit": False}
+    flags = uncertainty_flags(signals, **{key: sampler_config.get(key) for key in SPREAD_CUTOFFS})
     terms = settings.get('eligibility', UNCERTAINTY_TERMS)
     trigger_flags, cutoffs = {}, {}
     for term in terms:

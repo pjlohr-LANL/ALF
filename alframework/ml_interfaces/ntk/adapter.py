@@ -6,6 +6,9 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
+# Keep the original import path for existing NTK adapters.
+from alframework.tools.probes import gaussian_probes
+
 
 def resolve_device_dtype(device, dtype):
     """Validate an NTK device and choose float64 on CPU and float32 on GPUs by default."""
@@ -210,16 +213,6 @@ def select_parameters(module, selection="trainable"):
     if not chosen:
         raise ValueError("The model has no trainable parameters for the NTK.")
     return {name: parameter for name, parameter in named if name in chosen}
-
-
-def gaussian_probes(count, n_atoms, *, seed, device, dtype):
-    """``count`` independent standard normal probes ``[count, n_atoms, 3]``, generated on the CPU.
-
-    The probes are not normalized, so E[v vᵀ] = I, as in Hutchinson estimation and Projected Hessian Learning.
-    """
-    generator = torch.Generator(device="cpu").manual_seed(int(seed) & ((1 << 63) - 1))
-    probes = torch.randn(count, n_atoms, 3, generator=generator, dtype=torch.float64)
-    return probes.to(dtype=dtype).to(device)
 
 
 def check_finite(name, *values):

@@ -9,13 +9,13 @@ import numpy as np
 import torch
 from ase.calculators.calculator import Calculator, all_changes
 
-from alframework.ml_interfaces.ntk.adapter import gaussian_probes
 from alframework.ml_interfaces.ntk.posterior import Posterior
 from alframework.ml_interfaces.ntk.rows import RowRequest, compute_rows, packed_force_rows
 from alframework.ml_interfaces.ntk.sketch import Sketch
 from alframework.tools.config import finite_float, integer
 from alframework.tools.excited_state_schema import gap_key_for_pair
 from alframework.tools.label_validation import validate_hessian_probes
+from alframework.tools.probes import gaussian_probes
 
 BASIS_VERSION = 2
 # Offsets that keep the probe streams of different quantities independent.

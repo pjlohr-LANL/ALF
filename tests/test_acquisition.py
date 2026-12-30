@@ -125,6 +125,22 @@ def test_frame_eligibility_follows_the_stopping_rules(Es, Fs, Fsmax, min_distanc
     assert ("ranking_score" in decision) is (expected == "eligible")
 
 
+@pytest.mark.parametrize("term, cutoffs, signals, flags, triggered", [
+    ("force_max", {"Fscut": 0.1}, {"Es": 1., "Fs": 0.05, "Fsmax": 0.4}, (False, False, True), True),
+    ("energy", {"Escut": 0.5}, {"Es": 0.6, "Fs": 0.3, "Fsmax": 1.}, (True, False, False), True),
+    ("force_mean", {"Escut": 0.5, "Fscut": 0.1}, {"Fs": 0.2}, (False, True, False), True),
+    ("force_max", {"Fscut": 0.1}, {"Fs": 0.2, "Fsmax": 0.25}, (False, True, False), False),
+])
+def test_acquisition_reports_each_available_spread_independently(term, cutoffs, signals, flags, triggered):
+    config = {**cutoffs, "acquisition": {"strategy": "largest", "eligibility": [term, "curvature"],
+                                         "terms": {"curvature": {"uncertainty": "ensemble_hvp_rms", "cutoff": 10.}}}}
+    decision = assess_frame({**signals, "ensemble_hvp_rms": 5.}, 2., 0., config, acquisition_settings(config))
+    assert (decision["Ecrit"], decision["Fcrit"], decision["Fmcrit"]) == flags
+    assert decision["acquisition_trigger_flags"] == {term: triggered, "curvature": False}
+    assert decision["uncertain"] is triggered
+    assert decision["outcome"] == ("eligible" if triggered else "continue")
+
+
 def test_negative_cutoffs_trigger_every_frame():
     config = {"Escut": -1.0, "Fscut": -1.0}
     signals = {"Es": 0.0, "Fs": 0.0, "Fsmax": 0.0, "Fsrms": 0.0}
