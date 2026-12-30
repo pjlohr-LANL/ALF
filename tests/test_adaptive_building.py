@@ -522,6 +522,7 @@ def test_builder_recipes_carry_factors_through_models_restarts_and_edits():
     assert current["element"] == pytest.approx({"H": 1 / 3, "He": 1 / 3, "Li": 1 / 3})
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.parametrize("factored", [False, True], ids=["recipes", "factors"])
@@ -565,6 +566,7 @@ def test_adaptive_builder_steers_a_run_toward_settings_that_yield_labels(tmp_pat
     assert probabilities["stretched"] > 0.6 and probabilities["relaxed"] >= 0.1 - 1e-9
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.parametrize("stage", ["builder", "single_sampler", "batched_sampler"])
@@ -609,6 +611,7 @@ def test_adaptive_builder_steers_a_run_away_from_a_recipe_that_fails(tmp_path, m
     assert probabilities["stretched"] < 0.5 < probabilities["relaxed"]
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 def test_adaptive_builder_replaces_bootstrap_seeds_one_recipe_fails_to_build(tmp_path, monkeypatch):
@@ -764,6 +767,7 @@ def test_adaptive_builder_settings_that_cannot_be_read_are_refused_by_name(tmp_p
     assert "builder_config" not in load_workflow_configs(master).builder
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 def test_adaptive_builder_uses_an_edit_to_the_wrapped_builders_file_during_a_run(tmp_path, monkeypatch):

@@ -76,6 +76,7 @@ def test_weighted_complex_and_random_conformer_draws_repeat_by_molecule_id(build
     assert builds[0][1]['parameters'] == {'seed': seeds[0]}
 
 
+@pytest.mark.base_only
 @pytest.mark.slow
 def test_architector_runs_in_a_private_directory_and_returns_only_the_selected_geometry(tmp_path, monkeypatch):
     # A child process must import the optional package itself. Its native input may be mutated in place.
@@ -104,6 +105,7 @@ def build_complex(inputDict):
     assert not Path('scratch').exists() and not Path('result.json').exists()
 
 
+@pytest.mark.base_only
 @pytest.mark.slow
 def test_missing_architector_names_the_interpreter_and_dependency(tmp_path, monkeypatch):
     (tmp_path / 'architector.py').write_text("raise ImportError('missing xtb')")

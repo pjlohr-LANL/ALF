@@ -7,7 +7,7 @@ import pytest
 from alframework.tools.progress_plots import ProgressPlots
 
 # Each test starts Python subprocesses.
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.base_only]
 
 
 def test_an_update_runs_the_utility_in_a_new_process_with_its_arguments(tmp_path):

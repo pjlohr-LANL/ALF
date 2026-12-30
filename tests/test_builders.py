@@ -160,6 +160,7 @@ def _positions(build):
     return np.concatenate([atoms.cell.array.ravel(), atoms.positions.ravel()])
 
 
+@pytest.mark.base_only
 @pytest.mark.slow
 def test_molten_salt_composition_is_the_same_in_every_process_for_the_same_seed():
     """Python randomizes string hashing per process; the composition must not depend on it."""
@@ -180,6 +181,7 @@ def test_molten_salt_composition_is_the_same_in_every_process_for_the_same_seed(
     assert len(outputs) == 1
 
 
+@pytest.mark.base_only
 @pytest.mark.slow
 @pytest.mark.parametrize("module,call", [
     ("reactive_builder", "load_reactive_task.func('mol-0', dict(N_reactions=1, molecule_library_dir='.', "

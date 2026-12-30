@@ -488,6 +488,7 @@ def recording_sampler(built):
     return sampler
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 def test_revisit_builder_starts_trajectories_from_labeled_frames_after_the_first_model(tmp_path, monkeypatch):
@@ -525,6 +526,7 @@ def test_revisit_builder_starts_trajectories_from_labeled_frames_after_the_first
     assert sources and sources <= {frame["id"] for frame in published}
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 def test_a_run_without_a_revisit_recipe_keeps_no_frames(tmp_path, monkeypatch):

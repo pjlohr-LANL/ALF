@@ -253,6 +253,7 @@ def sample_in_groups(groups):
     return results
 
 
+@pytest.mark.base_only
 @pytest.mark.slow
 def test_batching_does_not_change_results():
     inputs = mixed_inputs()
@@ -609,6 +610,7 @@ def test_trajectory_files_still_go_to_the_task_directory_without_metadata_files(
     assert sorted(p.suffix for p in task.iterdir()) == [".traj", ".traj"]
 
 
+@pytest.mark.base_only
 @pytest.mark.slow
 @pytest.mark.parametrize("ncheck", [1, 5, 7, 10, 125])
 def test_step_timing_is_recorded_every_100_steps(tmp_path, ncheck):
@@ -650,6 +652,7 @@ def test_step_timing_does_not_record_unfinished_intervals():
     assert "delta_realtime_step_200" not in meta
 
 
+@pytest.mark.base_only
 @pytest.mark.slow
 @pytest.mark.parametrize("ncheck", [5, 7, 125])
 def test_timing_boundaries_preserve_dynamics_and_selected_frames(monkeypatch, ncheck):
@@ -708,6 +711,7 @@ def test_a_frame_is_checked_at_the_time_it_has_reached(min_time):
     assert legacy.get_atoms() is not None and legacy.get_metadata()["simulationtime"] == pytest.approx(0.0005)
 
 
+@pytest.mark.base_only
 @pytest.mark.slow
 def test_fom_settings_label_the_frame_after_the_full_trajectory():
     """Labeling every trajectory after its full length: ALF does it with cutoffs that always trigger and

@@ -142,6 +142,8 @@ def test_benchmark_runs_on_cpu_and_writes_every_measurement(tmp_path, states, cp
 
 
 @pytest.mark.real_model
+@pytest.mark.hippynn_only
+@pytest.mark.slow
 def test_benchmark_measures_a_periodic_structure_with_its_periodic_images(monkeypatch):
     """Without them an atom has too few neighbors, and the suggested batch sizes don't fit in memory."""
     torch = pytest.importorskip("torch")
