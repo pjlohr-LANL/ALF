@@ -21,6 +21,7 @@ from ase.io import write
 from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator, ensemble_statistics
 from alframework.ml_interfaces.hippynn.interface import HIPNN_ASE_load_ensemble
 from alframework.samplers import batched_mlmd
+from alframework.samplers.acquisition import cohort_selection
 from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator
 from alframework.samplers.batched_mlmd import (
     ASEEngine,
@@ -842,6 +843,44 @@ def test_excited_ase_sampling_follows_the_selected_state(gap):
             sample_trajectories([MoleculesObject(SPRING_WATER.copy(), "bad")], QuadraticStateEnsemble(), config)
 
 
+@pytest.mark.science
+@pytest.mark.parametrize("stratify,cap,expected_steps", [(False, None, [4, 3]), (True, None, [4, 1]), (True, 1, [4])],
+                         ids=["default", "stratified", "capped"])
+def test_gap_stratified_worker_reserves_the_low_scoring_small_gap_for_the_cohort(stratify, cap, expected_steps):
+    pytest.importorskip("torch")
+
+    class ScriptedGaps(ASEEngine):
+        def observe(self, index):
+            observation = super().observe(index)
+            # Only step 1 has a small absolute mean gap, despite its two members disagreeing in sign.
+            mean, spread = [(0.04, 0.12), (0.50, 0.16), (0.40, 0.18), (-0.35, 0.20)][self.steps[index] - 1]
+            energies = observation["prediction"]["state_energies"].copy()
+            energies[:, 2, 0] = energies[:, 1, 0] + np.array([mean - spread, mean + spread])
+            observation["prediction"]["state_energies"] = energies
+            return observation
+
+    selection = dict(mode="cohort_top_k", cohort_size=1, k=2)
+    if stratify:
+        selection.update(selector="gap_stratified", gap_edges_eV=[0.1], gap_quotas=[1, 1])
+    if cap is not None:
+        selection["max_candidates_per_trajectory"] = cap
+    config = dict(GROUP_CONFIG, maxt=0.002, Ncheck=1, model_mode="excited_state",
+                  state_selection={"mode": "fixed", "state": 1}, gap_uncertainty={"pair": [1, 2]}, gap_std_cut=0.01,
+                  acquisition=dict(strategy="largest", eligibility=["gap"], trajectory_policy="continue",
+                                   selection=selection))
+    molecule = MoleculesObject(SPRING_WATER.copy(), "excited")
+    pool = CohortPool(cohort_selection(config))
+    pool.admit(molecule, 0)
+    result = sample_trajectories([molecule], QuadraticStateEnsemble(), config, engine_class=ScriptedGaps)[0]
+    retained = result.get_metadata()["acquisition_candidates"]
+    assert [candidate["step"] for candidate in retained] == expected_steps
+    pool.record(result)
+    frames = [frame.get_metadata() for frame in pool.ready()]
+    assert [frame["step"] for frame in frames] == expected_steps
+    expected_gaps = {1: 0.04, 3: 0.40, 4: -0.35}
+    assert [frame["dE12_mean"] for frame in frames] == pytest.approx([expected_gaps[i] for i in expected_steps])
+
+
 SELECTED_STATE_BIAS = {
     "well": {"well_params": {"r_start": 0.5, "force": 0.1}},
     "udd": {"udd_bias_weight": 0.3},
@@ -1218,6 +1257,72 @@ def test_samplers_refuse_curvature_terms_alf_ase_calculators_cannot_report(signa
             validate_task_config(task, config, {})
         # A custom calculator can report its own score under this name.
         validate_task_config(task, dict(config, ase_calculator="worker_only.custom_calculator"), {})
+
+
+def _gap_acquisition_config():
+    selection = dict(mode="cohort_top_k", selector="gap_stratified", cohort_size=5, k=2,
+                     gap_edges_eV=[0.1], gap_quotas=[1, 1])
+    return dict(model_mode="excited_state", gap_uncertainty={"pair": [1, 2]},
+                acquisition=dict(strategy="random", selection=selection))
+
+
+@pytest.mark.parametrize("loader", ["hippynn.load_hippynn_batched_ensemble",
+                                    "hippynn.ntk_basis.load_hippynn_ground_state_ntk",
+                                    "fine_tuning.mace.load_mace_batched_ensemble", "ntk.uma.load_uma_ntk"])
+def test_gap_stratified_acquisition_rejects_ground_state_loaders_without_probes(loader):
+    from alframework.tools.capabilities import validate_task_config
+
+    config = _gap_acquisition_config()
+    config["batched_calculator"] = f"alframework.ml_interfaces.{loader}"
+    with pytest.raises(ValueError, match=rf"model_mode.*excited_state.*{loader}"):
+        validate_task_config(batched_mlmd.mlmd_trajectories_task, config, {})
+
+
+def test_gap_stratified_acquisition_requires_state_predictions_from_the_ase_calculator():
+    from alframework.tools.capabilities import validate_task_config
+
+    task = batched_mlmd.mlmd_trajectories_task
+    config = dict(_gap_acquisition_config(), ase_calculator="alframework.ml_interfaces.hippynn.HIPNN_ASE_load_ensemble")
+    with pytest.raises(ValueError, match="HIPNN_ASE_load_ensemble.*batched_calculator"):
+        validate_task_config(task, config, {})
+    validate_task_config(task, dict(config, ase_calculator="worker_only.custom_calculator"), {})
+
+
+@pytest.mark.parametrize("loader", ["hippynn.load_hippynn_excited_state_ensemble",
+                                    "hippynn.ntk.load_hippynn_excited_state_ntk"])
+def test_gap_stratified_acquisition_checks_the_loader_state_table(loader):
+    from alframework.tools.capabilities import validate_task_config
+
+    properties = {f"{key}{i:02d}": [f"{key}{i}", scope, 1.0]
+                  for i in range(3) for key, scope in [("E", "system"), ("F", "atomic")]}
+    config = dict(_gap_acquisition_config(), batched_calculator=f"alframework.ml_interfaces.{loader}",
+                  batched_calculator_options=dict(properties_list=properties))
+    task = batched_mlmd.mlmd_trajectories_task
+    validate_task_config(task, config, {})
+    assert cohort_selection(config)["gap_pair"] == [1, 2]
+    config["gap_uncertainty"]["pair"] = [1, 3]
+    with pytest.raises(ValueError, match=r"gap_uncertainty.pair.*1, 3.*properties_list"):
+        validate_task_config(task, config, {})
+
+
+def test_adjacent_gaps_require_two_states_even_without_curvature_probes():
+    from alframework.tools.capabilities import validate_task_config
+
+    properties = {"E0": ["energy", "system", 1.0], "F0": ["forces", "atomic", 1.0]}
+    config = dict(model_mode="excited_state", gap_uncertainty={"pairs": "adjacent"},
+                  batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble",
+                  batched_calculator_options=dict(properties_list=properties))
+    with pytest.raises(ValueError, match="gap_uncertainty.*two states"):
+        validate_task_config(batched_mlmd.mlmd_trajectories_task, config, {})
+
+
+def test_gap_stratified_acquisition_leaves_external_loader_properties_to_the_loader():
+    from alframework.tools.capabilities import validate_task_config
+
+    config = dict(_gap_acquisition_config(), batched_calculator="worker_only.custom_loader",
+                  batched_calculator_options={"properties_list": ["states"]})
+    validate_task_config(batched_mlmd.mlmd_trajectories_task, config, {})
+    assert cohort_selection(config)["gap_pair"] == [1, 2]
 
 
 def test_excited_state_curvature_checks_the_requested_scores_before_sampling():

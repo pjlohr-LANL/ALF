@@ -186,6 +186,36 @@ def returned(trajectory_id, outcome, candidates=()):
     return molecule
 
 
+@pytest.mark.parametrize("cap", [None, 3])
+def test_gap_stratified_workers_preserve_rare_frames_and_report_the_selected_pair(cap):
+    config = cohort_config(2, 4, "continue", cap, selector="gap_stratified")
+    config.update(model_mode="excited_state", gap_uncertainty={"pair": [1, 2]})
+    config["acquisition"]["selection"].update(gap_edges_eV=[0.1, 0.5], gap_quotas=[2, 1, 1])
+    selection = acquisition_settings(config)["selection"]
+    pool = CohortPool(selection)
+    # A score-only worker would drop both small gaps from a. The sign of b's gap must be
+    # preserved on the frame, but both exact boundaries belong to the higher interval.
+    trajectories = {
+        "a": [(10, 0.7), (9, 0.6), (8, 0.8), (7, 0.9), (6, 0.7), (2, 0.01), (1, 0.0)],
+        "b": [(11, -0.5), (5, 0.1), (4, 0.2), (3, 0.3)],
+    }
+    for name in trajectories:
+        pool.admit(member(name), model_id=0)
+    for name in reversed(trajectories):
+        held = []
+        for step, (score, gap) in enumerate(trajectories[name]):
+            frame = candidate(name, step, score)
+            frame["signals"].update(dE12_mean=gap, dE01_mean=0.3, gap_std=0.01)
+            held = batched_mlmd._prune(held + [frame], selection)
+        assert len(held) == (cap or 4)
+        pool.record(returned(name, "eligible", held))
+    metadata = [frame.get_metadata() for frame in pool.ready()]
+    assert [(m["trajectory_id"], m["step"], m["gap_bin"], m["dE12_mean"]) for m in metadata] == [
+        ("b", 0, 2, -0.5), ("b", 1, 1, 0.1), ("a", 5, 0, 0.01), ("a", 6, 0, 0.0)
+    ]
+    assert [m["gap_pair"] for m in metadata] == [[1, 2]] * 4
+
+
 def test_cohort_edge_cases_still_select_correctly():
     pool = CohortPool({"cohort_size": 4, "k": 3})
     for name in ("b", "a", "c", "d"):

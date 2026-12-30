@@ -2048,7 +2048,7 @@ def _excited_ensemble_settings(options):
     return table, scales, probes, targets, states
 
 
-@declares("ensemble_curvature", "excited_state_curvature")
+@declares("ensemble_curvature", "excited_state_curvature", "evaluate_states")
 def load_hippynn_excited_state_ensemble(model_directory, device, properties_list, hippynn_kernel="auto", *,
                                        hessian_probes=0, hessian_probe_seed=0, hessian_targets=None,
                                        hessian_probe_method=DEFAULT_HESSIAN_PROBE_METHOD):
