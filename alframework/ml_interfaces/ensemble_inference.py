@@ -301,7 +301,8 @@ def merge_own_uncertainty(signals, own):
     isn't a finite number."""
     for name, value in (own or {}).items():
         if name in BUILT_IN_SIGNALS or name in signals:
-            raise ValueError(f"An evaluator's uncertainty {name!r} has the name of a built-in signal.")
+            raise ValueError(f"An evaluator's uncertainty {name!r} has the name of a built-in signal. Report it under "
+                             "another name, and use that name in acquisition and udd_bias_signal.")
         if isinstance(value, bool) or not np.isfinite(float(value)):
             raise ValueError(f"An evaluator's uncertainty {name!r} is {value!r}, not a finite number.")
         signals[name] = float(value)

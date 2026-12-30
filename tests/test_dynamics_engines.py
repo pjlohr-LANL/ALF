@@ -457,7 +457,7 @@ def test_a_model_signal_cannot_replace_a_spread_of_the_same_state():
     with pytest.raises(ValueError, match="E1_stdev.*distinct name"):
         ASEEngine([WATER.copy()], evaluator, 0.5, [0.0], [np.random.RandomState(0)], calculator_options=options)
     prediction = evaluator.predict([WATER])
-    with pytest.raises(ValueError, match="E1_stdev.*built-in"):
+    with pytest.raises(ValueError, match="E1_stdev.*built-in.*another name"):
         ensemble_statistics(dict(prediction, uncertainty=[{"E1_stdev": 0.5}]))
 
 

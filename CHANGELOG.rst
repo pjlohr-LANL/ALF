@@ -277,6 +277,13 @@ Sampling And Run Completion
   and the checkpoint's force outputs. If they disagree, disable the bias
   until you have a compatible model.
   Review affected trajectories before reusing them.
+- **Rename custom uncertainties that match a state or gap statistic.** A
+  state-aware evaluator of your own could report an uncertainty under a name
+  that ALF computes, such as ``E1_stdev``, ``dE01_mean`` or ``gap_std``. ALF
+  replaced the reported value without a warning, so acquisition read the
+  ensemble's statistic. These runs stop with an error, as they do for
+  ``Es``. Report the value under another name, and use that name in
+  ``acquisition`` and ``udd_bias_signal``.
 - **Check the final model when a run reaches its label budget.** ALF used
   to exit with code 0 at ``maximum_stored_labels`` even if the last training
   failed or was interrupted. Check the status file. If ``current_model_id``
