@@ -72,10 +72,11 @@ file when you move a run. For ``status.txt``, the directory is
   builder metadata needed to start new trajectories.
 
 Each ensemble member stores ``revisit_rows.json`` in its model directory.
-ALF uses these records to build the index. It ignores older indexes that
-didn't check them. If it cannot verify all members' splits when
-building an index, the other recipes supply the structures until a later
-model has eligible frames.
+On restart, ALF rebuilds older indexes (versions 1 and 2) from the saved
+frames and these records. It includes a frame only if more than half of the
+members trained on its row. Keep every member's records. If ALF cannot
+verify all the splits when building an index, other recipes supply the
+structures until a later model has eligible frames.
 
 ALF removes older saved frames as it promotes models. Increasing ``recent_rounds``
 cannot restore discarded frames. Enabling revisits partway through a run

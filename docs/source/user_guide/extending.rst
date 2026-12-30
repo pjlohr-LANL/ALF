@@ -108,7 +108,8 @@ that doesn't declare it reads them, at startup, rather than letting a task ignor
 
 The settings that need a declaration are the sampler's ``returned_metadata``, ``returned_momenta``,
 ``metadata_files`` and ``frame_spool`` (for ``data_by_reference``), and the trainer's ``shared_training_data``,
-``stream_final_evaluation``, ``training_selection``, ``h5_read_workers`` and ``h5_read_max_inflight_bytes``.
+``stream_final_evaluation``, ``training_selection``, ``minibatch_sampling``, ``h5_read_workers`` and
+``h5_read_max_inflight_bytes``.
 
 To support the :ref:`revisit builder <builders-revisit>`, declare
 ``revisit_frames`` on the sampler task. Preserve the input metadata, tags

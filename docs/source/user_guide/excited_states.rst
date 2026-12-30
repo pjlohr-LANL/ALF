@@ -351,6 +351,10 @@ differences:
        training. The default is ``{"method": "random"}``.
        Optional :ref:`training_selection <training-selection>` applies only to the training frames
        after this split. A checkpoint restart reuses the saved split.
+   * - ``minibatch_sampling``
+     - Optional. Use :ref:`gap-stratified-training` to control how often each
+       range of reference gaps appears in optimization batches. Omit this
+       setting to keep the usual shuffle.
    * - ``optimizer``
      - Must be ``AdamW``.
    * - ``batch_size``, ``eval_batch_size``, ``max_epochs``, ``termination_patience``
@@ -374,6 +378,75 @@ differences:
 The trainer never deletes or overwrites model data, so it doesn't support
 ``remove_existing``. It also doesn't support ``h5_test_dir``; use ``valid_size`` and
 ``test_size``, fractions of all the frames left after filtering, to hold out data.
+
+.. _gap-stratified-training:
+
+Gap-Stratified Minibatch Sampling
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ML ``split`` setting assigns labeled frames to training, validation and
+test sets. Its ``gap_stratified`` method uses equal-count bins to keep gap
+distributions similar across those sets. Use ``minibatch_sampling`` to change
+how often the optimizer sees each gap range **within the training set**.
+You can use either setting independently or combine them.
+:ref:`gap-stratified-acquisition` reserves QM labels by predicted gap
+before the split.
+
+To draw half of each minibatch from frames with an S1–S2 gap below 0.1 eV,
+add this block to the excited-state HIPPYNN ML config. All four fields
+are required. List the lower state index first in ``pair``. This example
+requires states 0, 1 and 2. For a two-state model use ``[0, 1]``.
+
+.. code-block:: json
+
+   {
+     "minibatch_sampling": {
+       "method": "gap_stratified",
+       "pair": [1, 2],
+       "gap_edges_eV": [0.1, 0.2],
+       "gap_weights": [2, 1, 1]
+     }
+   }
+
+ALF bins frames by the absolute difference between the reference energies
+of the two states in ``pair``, in eV. Neither a stored gap nor ``gap_targets``
+is required. Give one or more finite, positive edges in strictly increasing
+order. A gap on an edge goes in the higher bin.
+
+Supply one positive, finite weight per bin. ALF normalizes the weights to
+get the target batch shares. Here a batch of 32 aims for 16 frames below
+0.1 eV, 8 from 0.1 eV up to but excluding 0.2 eV and 8 at or above 0.2 eV.
+
+ALF draws only from the training frames left after filtering, splitting and
+optional ``training_selection``. Only optimization batches use these weights.
+A frame can appear in several batches in one epoch, so another frame may go
+unused. To avoid repeats within a batch, ALF redistributes unfilled places
+among bins with frames left in proportion to their weights. If all training
+frames fit in one combined batch, every frame appears and the weights
+cannot change which frames are included.
+
+Compare each bin's target share with its size before you raise its weight.
+If **every** bin can fill its share, a frame in a given bin is drawn about
+(share × training frames / frames in that bin) times per epoch. With 1,000
+training frames and batches of 32, a half share for 20 frames gives about
+25 draws per frame. If another bin runs short, those 20 frames can appear
+even more often. Frequent repeats can lead to overfitting. Check
+``bin_counts`` in ``training_input_manifest.json`` after training. To reduce
+repeats, lower a bin's weight, adjust its edges or label more frames in it.
+
+A larger share for one gap range leaves fewer draws for the others, so their
+energies and forces can become less accurate. The validation loss does not
+use the weights. Compare errors for each gap range on held-out frames with
+those of a model trained without this setting.
+
+ALF shuffles each bin at the start of every epoch and cycles through its
+rows. Sampling preserves the number of draws per epoch and the scheduled
+batch sizes, including the last partial batch. For fractional shares, ALF
+randomly rounds the counts so their averages follow the target shares.
+With :ref:`distributed training <ml-multinode-training>`, weights apply to
+the combined batch. The last batch is padded to give each rank the same
+number of rows. Padding can repeat a row if the entire training split fits
+in one batch.
 
 What Training Writes
 ^^^^^^^^^^^^^^^^^^^^
@@ -402,6 +475,8 @@ directory per member. Each member directory contains:
      - What the member trained on: the HDF5 files and their hashes, every frame, the frames
        filtered out, and the train, validation, and test splits. With training selection,
        ``unselected_indices`` lists frames that passed filtering but were left out of the training subset.
+       With gap-stratified minibatch sampling, ``minibatch_sampling`` records the settings, seed
+       and number of available training frames in each bin (``bin_counts``).
    * - ``member_composition.json``
      - Only the member's atomic numbers. Sampling reads this on every task, so it doesn't have
        to read the whole summary. Models without this file use the summary instead.
@@ -454,8 +529,9 @@ its selected state, and ``Es`` and ``Fs`` uncertainty is measured on that state.
      - Which state each trajectory uses. ``{"mode": "fixed", "state": 1}`` uses one
        state. ``{"mode": "batch_cycle", "states": [0, 1]}`` assigns the listed
        states in turn as structures are admitted. Add ``"block_size": N`` to give each
-       state to N structures in a row; see :ref:`batching-excited-state-batches`. A
-       ``selected_state`` value in a molecule's metadata takes priority over either.
+       state to N structures in a row. See :ref:`batching-excited-state-batches`.
+       The built-in loaders check the fixed state or the entire cycle at startup.
+       A ``selected_state`` value in a molecule's metadata takes priority over either.
    * - ``batched_calculator``, ``batched_calculator_options``
      - The model loader, which must provide every state. Options must include the
        ``properties_list`` used in training, and can include ``hippynn_kernel``.
@@ -485,8 +561,9 @@ Limits:
 
 To reserve QM labels by predicted energy gap, use
 :ref:`gap-stratified-acquisition` with a single ``gap_uncertainty.pair``.
-The ML ``split`` setting independently partitions already labeled frames into
-training, validation and test sets.
+The ML ``split`` setting partitions labeled frames into training, validation
+and test sets. :ref:`gap-stratified-training` controls how often training
+frames appear in batches.
 
 Cohorts can also be kept separate for each state, with
 ``selection.group_by_selected_state``; see :doc:`acquisition`. To end trajectories that

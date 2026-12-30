@@ -198,12 +198,12 @@ def check_loop_settings(master, *, starting=False):
                         unit='of loop passes')
 
 
-def _check_training_selection(ml, master, ml_config):
-    if 'training_selection' in master:
-        raise ValueError(f"Move training_selection {master['training_selection']!r} from the master configuration "
-                         "to the ML configuration.")
-    if 'training_selection' in ml_config:
-        require(ml, master['ML_task'], 'training_selection')
+def _check_training_settings(ml, master, ml_config):
+    for key in ('training_selection', 'minibatch_sampling'):
+        if key in master:
+            raise ValueError(f"Move {key} {master[key]!r} from the master configuration to the ML configuration.")
+        if key in ml_config:
+            require(ml, master['ML_task'], key)
 
 
 def _sampler_master(master, ml_config):
@@ -230,7 +230,7 @@ def _training_master(master, qm_config):
 def check_reloaded_stages(configs, builder, sampler, qm, ml, status):
     """Refuse reloaded ``configs`` that a stage's task would refuse at startup, or that no longer give it an argument
     it requires. A task's own check can read files, so call this only after an edit."""
-    _check_training_selection(ml, configs.master, configs.ML)
+    _check_training_settings(ml, configs.master, configs.ML)
     for task, stage_config, master, given in (
         (builder, configs.builder, configs.master, ('moleculeid', 'moleculeids', 'builder_config')),
         (sampler, configs.sampler, _sampler_master(configs.master, configs.ML),
@@ -349,7 +349,7 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
         if ml_config.get(key) is not None:
             require(ml, master['ML_task'], key)
             check(ml_config[key])
-    _check_training_selection(ml, master, ml_config)
+    _check_training_settings(ml, master, ml_config)
     validate_task_config(ml, ml_config, _training_master(master, qm_config))
     if sampling.multi_trajectory:
         check_trained_models(sampler_config, ml_config)

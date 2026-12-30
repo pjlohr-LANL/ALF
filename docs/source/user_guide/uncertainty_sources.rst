@@ -25,8 +25,9 @@ probe settings even when you only want to record scores. ALF's ASE ensemble
 loaders and NeuroChem do not supply these scores. A custom ASE calculator
 can report its own scores through ``alf_uncertainty``.
 
-The following sampler fragment selects a frame
-when either the force spread or the curvature score passes its cutoff.
+Put the probe settings in ``batched_calculator_options``. They apply to
+every sampling window. This sampler fragment selects a frame when either
+the force spread or the curvature score passes its cutoff.
 For a model with several states, see :ref:`excited-ensemble-curvature`.
 
 .. code-block:: json
@@ -100,8 +101,10 @@ or ALCHEMI engine to score each target at acquisition checks, independently
 of the state driving the trajectory.
 
 This sampler fragment selects a frame when either the force spread on the
-propagated state or the curvature score of the gap passes its cutoff. It
-also records the scores of half the squared gap.
+propagated state or the curvature score of the gap passes its cutoff.
+The returned frame also carries scores for half the squared gap. To track a
+score's maximum over the trajectory, name it in ``acquisition.terms``.
+Leave it out of ``eligibility`` if it should never trigger selection.
 
 .. code-block:: json
 

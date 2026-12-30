@@ -359,11 +359,13 @@ Use ``"selector": "gap_stratified"`` to reserve part of each cohort's QM budget
 for small gaps while still sampling larger gaps. Set ``model_mode`` to
 ``"excited_state"`` and choose one fixed ``gap_uncertainty.pair``. Both states
 must be available from the :doc:`excited-state loader <excited_states>`.
-ALF checks built-in loaders and their ``properties_list`` before sampling,
-even when the ranking uses only forces.
+At startup, ALF checks both the gap pair and every state in
+``state_selection`` against the built-in loader's ``properties_list``,
+even when ranking uses only forces.
 
-For example, these settings rank frames by S1 force uncertainty above 0.3 eV/Å
-and reserve places by the predicted S1–S2 gap.
+This example ranks frames by S1 force uncertainty above 0.3 eV/Å and
+reserves places by the predicted S1–S2 gap. It requires states 0, 1 and 2.
+For a two-state model use ``[0, 1]`` for the S0–S1 gap.
 
 .. code-block:: json
 

@@ -360,6 +360,12 @@ choose a ``training_selection.method``.
 
 For a custom selector, set ``method`` to the function's dotted import path.
 
+For gap-stratified minibatch sampling in excited-state HIPPYNN, set
+``minibatch_sampling.method`` to ``"gap_stratified"`` and supply ``pair``,
+``gap_edges_eV`` and ``gap_weights`` in the same block. The weights set target
+shares for reference gap ranges within the training split. ALF redistributes
+unfilled places among bins with frames left to draw.
+
 Training Targets And Periodic Stress
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -389,11 +395,12 @@ Batched Sampling
   Scoring is off by default and needs no Hessian training labels. When
   enabled, it uses orthogonal directions. To reproduce a Gaussian run,
   set ``"hessian_probe_method": "gaussian"`` with the same count and seed.
-- **Select frames by excited-state curvature.** With a batched HIPPYNN
-  ensemble, set ``hessian_probes`` and list ``hessian_targets`` in
-  ``batched_calculator_options``. Choose state energies, gaps or half the
-  squared gap. Each target has its own scores, independent of the state
-  driving the trajectory. The half-squared gap uses eV²/Å² for both scores.
+- **Select frames by excited-state curvature.** Set ``model_mode`` to
+  ``"excited_state"`` and use ``load_hippynn_excited_state_ensemble``. In
+  ``batched_calculator_options``, set a positive ``hessian_probes`` count and
+  list the ``hessian_targets``. Choose energies, gaps or half the squared gap.
+  Each target has its own scores, independent of the state driving the
+  trajectory. Both scores for half the squared gap use eV²/Å².
   All targets share orthogonal probes by default. Set
   ``"hessian_probe_method": "gaussian"`` for independent Gaussian draws.
 - **Reserve QM labels by predicted gap.** In excited-state ``cohort_top_k``
@@ -529,6 +536,11 @@ Bug Fixes
 Startup, Storage And Restarts
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- On restart, ALF rebuilds version 1 and 2 revisit indexes from saved
+  frames and member training records. Earlier indexes could include
+  held-out rows or exclude frames that a strict majority trained on.
+  Keep the member records with the model. If any are missing, other
+  recipes supply the structures until a later model has eligible frames.
 - ALF checks stored label settings at startup and with ``--check_config``.
   If the method or label schema conflicts with the stored one, restore
   the original settings or start a separate label directory.
@@ -678,6 +690,13 @@ VASP And Quantum ESPRESSO
 Sampling And Uncertainty
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
+- The multi-trajectory sampler checks the fixed state or the full
+  ``state_selection`` cycle against the built-in excited-state loader's
+  ``properties_list`` at startup. This also works when the configuration
+  names ``HippynnExcitedStateEnsemble`` directly.
+- ALF rejects misplaced probe settings in ``MLMD_calculator_options``,
+  including sampling window overrides. Move them to
+  ``batched_calculator_options`` on a compatible loader.
 - The single-structure MLMD and UDD tasks reject probe settings they would
   otherwise ignore. To score ensemble curvature, use ``mlmd_trajectories_task``
   with a compatible batched loader. ALF's ASE loaders and NeuroChem reject

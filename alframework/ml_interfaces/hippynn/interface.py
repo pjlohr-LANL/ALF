@@ -86,7 +86,7 @@ def __getattr__(name):
                      excited_state_properties=None, retained_indices=None, read_workers=None,
                      max_inflight_bytes=None, split_indices=None, record_frame_groups=False,
                      mixed_molecules=False, stress_key=None, cell_key='cell', selection_replay=None,
-                     property_axes=None, **kwargs):
+                     property_axes=None, minibatch_sampling=None, **kwargs):
             self.directory = directory
             self.inputs, self.targets = inputs, targets
             self.species_key = species_key
@@ -117,7 +117,7 @@ def __getattr__(name):
                     if shard_fingerprint(path) != expected:
                         raise ValueError(f'{path} changed since training selection. Restore the original shard '
                                          'and its parts before reloading this checkpoint.')
-            arr_dict = self.load_arrays(allow_unfound=allow_unfound, quiet=quiet)
+            arr_dict = self.load_arrays(allow_unfound=allow_unfound, quiet=quiet, minibatch_sampling=minibatch_sampling)
             Database.__init__(self, arr_dict, inputs, targets, *args, **kwargs, quiet=quiet,
                               allow_unfound=allow_unfound)
             # HIPPYNN persists this restarter in checkpoints; retain custom schema.
@@ -133,6 +133,8 @@ def __getattr__(name):
             if excited_state_properties is not None:
                 self.restarter.kwargs.update(excited_state_properties=excited_state_properties,
                                             retained_indices=retained_indices, mixed_molecules=mixed_molecules)
+            if minibatch_sampling is not None:
+                self.restarter.kwargs['minibatch_sampling'] = minibatch_sampling
             if selection_replay is not None:
                 self.restarter.kwargs.update(selection_replay=selection_replay, retained_indices=retained_indices,
                                             cell_key=cell_key)
@@ -150,6 +152,26 @@ def __getattr__(name):
             if split_indices is not None:
                 # An explicit (for example gap-stratified) split, replayed exactly on a checkpoint restart.
                 self.apply_split_indices(split_indices)
+                if minibatch_sampling is not None:
+                    self.configure_sampling()
+
+        def configure_sampling(self):
+            """Keep only the final training rows in split order, including on checkpoint reload."""
+            settings = self.restarter.kwargs['minibatch_sampling']
+            self._gap_bins = self._source_bins[self.splits['train']['indices'].cpu().numpy()]
+            del self._source_bins
+            counts = np.bincount(self._gap_bins, minlength=len(settings['gap_weights']))
+            return dict(settings, seed=self.restarter.kwargs['seed'], bin_counts=counts.tolist())
+
+        def make_generator(self, split_name, evaluation_mode, batch_size=None, subsample=False):
+            loader = super().make_generator(split_name, evaluation_mode, batch_size, subsample)
+            if evaluation_mode != 'train' or not hasattr(self, '_gap_bins'):
+                return loader
+            if subsample or batch_size is None:
+                raise ValueError('minibatch_sampling requires a batch size and the complete training split.')
+            from alframework.ml_interfaces.hippynn.gap_sampling import training_loader
+            options = self.restarter.kwargs
+            return training_loader(self, loader, self._gap_bins, options['minibatch_sampling'], options['seed'])
 
         def apply_split_indices(self, split_indices):
             import torch
@@ -321,7 +343,7 @@ def __getattr__(name):
             n_atoms_max = max(b[species_key].shape[-1] for b in selected)
             return selected, n_atoms_max, sum(len(b[self.coordinates_key]) for b in selected)
 
-        def load_arrays(self, allow_unfound=False, quiet=False):
+        def load_arrays(self, allow_unfound=False, quiet=False, minibatch_sampling=None):
             files = sorted(os.path.join(self.directory, file) for file in self.files)
             if not quiet:
                 print('Gathering data from files:\n\t', end='')
@@ -334,6 +356,13 @@ def __getattr__(name):
             axes = atom_axes(files, self.species_key, self.coordinates_key, self.atom_keys)
             axes.update(self.property_axes)
             arrays = assemble_label_arrays(batches, axes, self.species_key, self.coordinates_key)
+            if minibatch_sampling is not None:
+                # Subtract the stored energies before conversion to the model's floating precision.
+                # Original row indices survive both filtering and subset selection.
+                from alframework.ml_interfaces.hippynn.gap_sampling import sampling_settings, training_bins
+                states = validate_excited_state_training_properties(self.excited_state_properties)
+                settings, scale = sampling_settings(minibatch_sampling, states, self.excited_state_properties)
+                self._source_bins = training_bins(arrays, states, settings, scale)
             arrays = self._filter_arrays(arrays, allow_unfound=allow_unfound, quiet=quiet)
             if self.retained_indices is not None:
                 indices = np.asarray(self.retained_indices, dtype=int)
@@ -2124,8 +2153,11 @@ load_hippynn_excited_state_ensemble.validate_settings = _excited_ensemble_settin
 load_hippynn_excited_state_ensemble.validate_energy_bias = _validate_energy_bias
 
 
+@declares("ensemble_curvature", "excited_state_curvature", "evaluate_states")
 class HippynnExcitedStateEnsemble:
     """Ordered member/state/system predictions; packed forces keep caller atom order."""
+
+    validate_settings = staticmethod(_excited_ensemble_settings)
 
     def __init__(self, model_directory, device, properties_list, hippynn_kernel="auto", *,
                  hessian_probes=0, hessian_probe_seed=0, hessian_targets=None,
@@ -2420,6 +2452,9 @@ def validate_excited_state_training_config(
 
     from alframework.tools.splits import split_settings
     split_settings(config.get("split"), len(state_table))
+    if 'minibatch_sampling' in config:
+        from alframework.ml_interfaces.hippynn.gap_sampling import sampling_settings
+        sampling_settings(config['minibatch_sampling'], state_table, properties_list)
 
     gap_config = config.get("gap_targets")
     if gap_config is not None and not isinstance(gap_config, dict):
@@ -2538,7 +2573,8 @@ def _h5_shards(h5_train_dir: str) -> list[str]:
 def load_excited_state_h5_arrays(h5_train_dir, properties_list, *, coordinates_key='coordinates',
                                 species_key='species', configured_n_atoms=None,
                                 configured_possible_species=None, return_database=False, seed=0, shards=None,
-                                read_workers=None, max_inflight_bytes=None, mixed_molecules=False):
+                                read_workers=None, max_inflight_bytes=None, mixed_molecules=False,
+                                minibatch_sampling=None):
     """Load explicit multi-state schemas through the shared restartable reader.
 
     HDF5 values already include properties_list unit conversions; do not apply
@@ -2556,6 +2592,7 @@ def load_excited_state_h5_arrays(h5_train_dir, properties_list, *, coordinates_k
         coordinates_key=coordinates_key, species_key=species_key,
         atom_keys=[row['force_db_name'] for row in states],
         excited_state_properties=properties_list, seed=seed, quiet=True, mixed_molecules=mixed_molecules,
+        minibatch_sampling=minibatch_sampling,
         read_workers=read_workers, max_inflight_bytes=max_inflight_bytes,
     )
     arrays = {key: value.numpy() for key, value in database.arr_dict.items()}
@@ -3117,7 +3154,7 @@ def train_single_excited_state_model(
         configured_possible_species=configured_species, return_database=True, seed=seed,
         shards=shards,
         read_workers=config.get('h5_read_workers'), max_inflight_bytes=config.get('h5_read_max_inflight_bytes'),
-        mixed_molecules=mixed_molecules,
+        mixed_molecules=mixed_molecules, minibatch_sampling=config.get('minibatch_sampling'),
     )
     if "dist_soft_min" not in network_params:
         raise ValueError(
@@ -3300,6 +3337,8 @@ def train_single_excited_state_model(
             if 'training_selection' in config:
                 manifest['retained_indices'] = selected
                 manifest['unselected_indices'] = sorted(set(retained) - set(selected))
+            if 'minibatch_sampling' in config:
+                manifest['minibatch_sampling'] = database.configure_sampling()
             if mixed_molecules:
                 manifest['mixed_molecules'] = True
                 manifest['elemental_energies_eV'] = _initialize_shared_elemental_energies(
@@ -3618,7 +3657,8 @@ def validate_excited_state_task_options(
         )
 
 
-@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection', 'revisit_frames'),
+@alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection', 'minibatch_sampling',
+                          'revisit_frames'),
           validate_config=validate_excited_state_startup_config)
 def train_excited_state_HIPPYNN_ensemble_task(
     ML_config,
@@ -3745,7 +3785,8 @@ def train_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current
 
 
 @alf_join_task('ML', declares=('shared_training_data', 'stream_final_evaluation', 'h5_read_workers',
-                                 'h5_read_max_inflight_bytes', 'training_selection', 'revisit_frames'),
+                                 'h5_read_max_inflight_bytes', 'training_selection', 'minibatch_sampling',
+                                 'revisit_frames'),
                member_layout=_member_layout, validate_config=validate_excited_state_startup_config)
 def train_excited_state_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id,
                                                         gpus_per_node, properties_list, remove_existing=False,

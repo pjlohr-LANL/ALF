@@ -68,7 +68,7 @@ import numpy as np
 from alframework.ml_interfaces.ensemble_curvature import is_curvature_signal
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.tools.config import finite_float, integer
-from alframework.tools.excited_state_schema import gap_key_for_pair
+from alframework.tools.excited_state_schema import gap_edges_eV, gap_key_for_pair
 
 STRATEGIES = ("uncertainty", "summed", "largest", "random")
 TRAJECTORY_POLICIES = ("stop", "continue")
@@ -257,14 +257,7 @@ def _gap_settings(raw, sampler_config, k):
         raise ValueError("acquisition.selection.selector 'gap_stratified' requires model_mode 'excited_state' "
                          "and one gap_uncertainty.pair, for example [1, 2].")
     pair = list(states["gap_pair"])
-    edges = raw.get("gap_edges_eV")
-    if not isinstance(edges, (list, tuple)) or not edges:
-        raise ValueError(f"acquisition.selection.gap_edges_eV must be a nonempty list of positive gap boundaries "
-                         f"in eV, received {edges!r}.")
-    edges = [finite_float(edge, "acquisition.selection.gap_edges_eV", positive=True, unit="in eV")
-             for edge in edges]
-    if any(a >= b for a, b in zip(edges, edges[1:])):
-        raise ValueError(f"acquisition.selection.gap_edges_eV must be strictly increasing, received {edges!r}.")
+    edges = gap_edges_eV(raw.get("gap_edges_eV"), "acquisition.selection.gap_edges_eV")
     quotas = raw.get("gap_quotas")
     if not isinstance(quotas, (list, tuple)) or len(quotas) != len(edges) + 1:
         raise ValueError(f"acquisition.selection.gap_quotas must contain {len(edges) + 1} counts, one per "

@@ -1367,9 +1367,61 @@ def test_excited_state_composition_must_match_the_member_encoders(two_state_ense
 @pytest.mark.slow
 def test_checkpoint_restores_the_training_database(two_state_ensemble):
     manifest = json.loads((two_state_ensemble.member / "training_input_manifest.json").read_text())
+    assert "minibatch_sampling" not in manifest
     database = _reload_checkpoint(two_state_ensemble)["database"]
     assert database.excited_state_properties == _properties(with_gap=True)
     assert {key: values["indices"].tolist() for key, values in database.splits.items()} == manifest["splits"]
+
+
+@pytest.mark.real_model
+@pytest.mark.slow
+def test_gap_stratified_minibatches_resume_from_checkpoints_and_keep_evaluation_in_split_order(tmp_path):
+    pytest.importorskip("hippynn")
+    import torch
+    from alframework.tools.splits import random_split
+    from tests.helpers.hippynn import TINY_NETWORK, write_water_shard
+
+    data, member = tmp_path / "data", tmp_path / "model-00"
+    write_water_shard(data, frames=24, excited=True)
+    # The shard stores twice the energy in eV. No explicit gap target is present.
+    properties = {**_properties(), "E2": ["upper", "system", 2.0], "F2": ["F2", "atomic", 1.0]}
+    properties["E0"][2] = properties["E1"][2] = 2.0
+    with h5py.File(data / "data.h5", "a") as handle:
+        water = handle["water"]
+        # Casting the labels to float32 before binning would put the middle group below 0.1 eV.
+        water["E1"][:] = -4.
+        water["upper"] = water["E1"][:] + 2 * np.tile([0.07, -0.10000001, 0.23], 8)
+        water["F2"] = water["F1"][:]
+    sampling = dict(method="gap_stratified", pair=[1, 2], gap_edges_eV=[0.1, 0.2], gap_weights=[2, 1, 1])
+    config = _config(n_models=1, random_seed=17, valid_size=0.25, test_size=0.25, network_params=TINY_NETWORK,
+                     max_epochs=1, batch_size=4, eval_batch_size=4, fraction_train_eval=1.0,
+                     hippynn_kernel="pytorch", minibatch_sampling=sampling)
+    ml.train_single_excited_state_model(model_id=0, model_dir=str(member), h5_train_dir=str(data),
+                                        properties_list=properties, ML_config=config)
+    manifest = json.loads((member / "training_input_manifest.json").read_text())
+    assert manifest["minibatch_sampling"] == dict(sampling, seed=17, bin_counts=[4, 6, 2])
+    parts = random_split(24, test_size=0.25, valid_size=0.25, seed=17)
+    expected = {name: rows.tolist() for name, rows in zip(("train", "valid", "test"), parts, strict=True)}
+    assert manifest["splits"] == expected
+    assert json.loads((member / "training_summary.json").read_text())["parameters_changed"]
+
+    def restored_batches():
+        database = _reload_checkpoint(SimpleNamespace(member=member))["database"]
+        assert {name: split["indices"].tolist() for name, split in database.splits.items()} == expected
+        columns = database.var_list
+        for name, split in database.splits.items():
+            batches = database.make_generator(name, "eval", batch_size=4)
+            observed = torch.cat([batch[columns.index("coordinates")] for batch in batches])
+            torch.testing.assert_close(observed, split["coordinates"])
+        batches = list(database.make_generator("train", "train", batch_size=4))
+        assert len(batches) == 3
+        for batch in batches:
+            assert len(torch.unique(batch[columns.index("coordinates")], dim=0)) == 4
+            gaps = (batch[columns.index("upper")] - batch[columns.index("E1")]).abs() / 2
+            np.testing.assert_allclose(sorted(gaps.flatten().tolist()), [0.07, 0.07, 0.10000001, 0.23], atol=1e-6)
+        return torch.cat([batch[columns.index("coordinates")] for batch in batches])
+
+    torch.testing.assert_close(restored_batches(), restored_batches())
 
 
 @pytest.mark.slow
@@ -1966,6 +2018,55 @@ def test_unsupported_training_settings_are_rejected(override, message, task):
     validate_task_config(getattr(ml, task), _config(), {"properties_list": _properties()})
     with pytest.raises((ValueError, TypeError), match=message):
         validate_task_config(getattr(ml, task), _config(**override), {"properties_list": _properties()})
+
+
+GAP_SAMPLING = dict(method="gap_stratified", pair=[0, 1], gap_edges_eV=[0.1, 0.2], gap_weights=[2, 1, 0.5])
+
+
+@pytest.mark.parametrize("task", [ml.train_excited_state_HIPPYNN_ensemble_task,
+                                  ml.train_excited_state_HIPPYNN_ensemble_multinode_task])
+def test_excited_state_tasks_accept_minibatch_sampling_without_explicit_gap_labels(task):
+    from alframework.tools.capabilities import supports, validate_task_config
+
+    assert supports(task, "minibatch_sampling")
+    validate_task_config(task, _config(minibatch_sampling=GAP_SAMPLING), {"properties_list": _properties()})
+
+
+@pytest.mark.parametrize("field", ["method", "pair", "gap_edges_eV", "gap_weights"])
+def test_minibatch_sampling_requires_each_setting(field):
+    block = GAP_SAMPLING.copy()
+    del block[field]
+    with pytest.raises(ValueError, match=f"minibatch_sampling.*{field}"):
+        ml.validate_excited_state_training_config(_config(minibatch_sampling=block), _properties())
+
+
+@pytest.mark.parametrize("field, value", [
+    ("method", "random"), ("gap_quotas", [2, 1, 1]),
+    ("pair", [0]), ("pair", [0, 0]), ("pair", [1, 0]), ("pair", [-1, 0]), ("pair", [1, 2]),
+    ("pair", [False, 1]), ("pair", [0, 1.0]),
+    ("gap_edges_eV", []), ("gap_edges_eV", [0, 0.2]), ("gap_edges_eV", [0.2, 0.1]),
+    ("gap_edges_eV", [0.1, 0.1]), ("gap_edges_eV", [0.1, np.inf]), ("gap_edges_eV", [np.nan, 0.2]),
+    ("gap_weights", [1, 2]), ("gap_weights", [2, 1, 0]), ("gap_weights", [1, -1, 2]),
+    ("gap_weights", [2, True, 1]), ("gap_weights", [1, np.nan, 2]), ("gap_weights", [np.inf, 2, 1]),
+])
+def test_minibatch_sampling_rejects_invalid_settings(field, value):
+    block = {**GAP_SAMPLING, field: value}
+    with pytest.raises(ValueError, match=f"minibatch_sampling.*{field}"):
+        ml.validate_excited_state_training_config(_config(minibatch_sampling=block), _properties())
+
+
+@pytest.mark.parametrize("block", [None, "gap_stratified", []])
+def test_minibatch_sampling_requires_an_object_when_present(block):
+    with pytest.raises(ValueError, match="minibatch_sampling"):
+        ml.validate_excited_state_training_config(_config(minibatch_sampling=block), _properties())
+
+
+@pytest.mark.parametrize("scale", [0.0, -1.0])
+def test_minibatch_sampling_requires_a_positive_energy_scale(scale):
+    properties = _properties()
+    properties["E0"][2] = properties["E1"][2] = scale
+    with pytest.raises(ValueError, match="minibatch_sampling.*scale"):
+        ml.validate_excited_state_training_config(_config(minibatch_sampling=GAP_SAMPLING), properties)
 
 
 def test_training_properties_must_be_well_formed():
@@ -3051,6 +3152,8 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
                   network_params=dict(config["network_params"], possible_species=[0, 1, 8, 9]))
     if select:
         config["training_selection"] = {"method": "fps", "max_structures": 5, "features": {"method": "radial"}}
+        config["minibatch_sampling"] = dict(method="gap_stratified", pair=[0, 1], gap_edges_eV=[0.05],
+                                           gap_weights=[2, 1])
     member = tmp_path / "model-00"
     ml.train_single_excited_state_model(model_id=0, model_dir=str(member), h5_train_dir=str(data),
                                         properties_list=_properties(with_gap=True), ML_config=config)
@@ -3061,6 +3164,7 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
         assert selection["split_seed"] == 0
         assert selection["selected_count"] == len(manifest["splits"]["train"]) == 5
         assert selection["eligible_count"] > selection["selected_count"]
+        assert manifest["minibatch_sampling"]["bin_counts"] == [0, 5]
         assert len(manifest["filtered_indices"]) == 1
         assert sorted(manifest["retained_indices"] + manifest["unselected_indices"]
                       + manifest["filtered_indices"]) == list(range(13))
