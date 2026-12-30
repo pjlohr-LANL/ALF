@@ -11,6 +11,8 @@ from ase.md.langevin import Langevin
 
 from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator, add_observed_uncertainty
 from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator
+from alframework.samplers.engines import biases
+from alframework.samplers.engines.bias_signals import evaluator_signals, signal_gradient
 from alframework.tools.gap_seeking import gap_seeking_energy_forces
 from alframework.tools.geometry import minimum_distance
 from alframework.tools.velocities import has_fixed_atoms
@@ -36,7 +38,8 @@ class _PredictedMember(Calculator):
 class _StateMeanCalculator(Calculator):
     """ASE propagation view retaining unbiased member/state observations.
 
-    Wells and UDD go through ``MLMD_calculator``, so that the formulas stay in one place.
+    Wells and UDD on the energy spread go through ``MLMD_calculator``, so that the formulas stay in one place.
+    Any other ``udd_bias_signal`` comes from the evaluator, as in the packed engines.
     ``prediction`` stays unbiased either way, for screening and uncertainty. After ``set_gap_seeking``,
     the gap-seeking surface replaces the selected state's mean, and any well still adds on top.
     """
@@ -45,9 +48,14 @@ class _StateMeanCalculator(Calculator):
     def __init__(self, evaluator, calculator_options=None):
         super().__init__()
         self.evaluator = evaluator
-        options = calculator_options or {}
-        self.bias = None
+        options = dict(calculator_options or {})
+        self.bias = self.signal = None
         self.gap_seeking = None
+        udd = biases.configured_udd(options, n_models=evaluator.n_models, signals=evaluator_signals(evaluator),
+                                    source='The ASE engine')
+        if udd.weight and udd.signal != biases.ENSEMBLE_ENERGY:
+            self.signal = udd
+            options = {key: value for key, value in options.items() if not key.startswith('udd_')}
         if options.get('well_params') is not None or options.get('udd_bias_weight') is not None:
             members = [_PredictedMember(self, member) for member in range(evaluator.n_models)]
             self.bias = MLMD_calculator(members, **options)
@@ -66,6 +74,10 @@ class _StateMeanCalculator(Calculator):
         else:
             self.bias.calculate(atoms, ['energy', 'forces'])
             energy, forces = float(self.bias.results['energy']), self.bias.results['forces']
+        if self.signal is not None:
+            value, gradient = self._signal_gradient(atoms)
+            energy = energy + self.signal.weight * value
+            forces = forces - self.signal.weight * gradient * (value > self.signal.eps)
         if self.gap_seeking is not None:
             lower, upper = self.gap_seeking['pair']
             state_energies = self.prediction['state_energies'][:, :, 0].mean(0)
@@ -75,6 +87,22 @@ class _StateMeanCalculator(Calculator):
                 self.gap_seeking['sigma'], self.gap_seeking['alpha_eV'])
             energy, forces = energy + surface_energy - mean_energy, forces + surface_forces - mean_forces
         self.results = dict(energy=float(energy), forces=forces)
+
+    def _signal_gradient(self, atoms):
+        import torch
+
+        def tensor(values):
+            return torch.as_tensor(np.asarray(values), dtype=torch.float64)
+
+        prediction = self.prediction
+        states = None
+        if 'state_energies' in prediction:
+            states = tensor(prediction['state_energies']), tensor(prediction['state_forces'][0])
+        [value], gradient = signal_gradient(
+            self.evaluator, self.signal.signal, torch.as_tensor(atoms.numbers), tensor(atoms.positions),
+            tensor(atoms.cell.array)[None], torch.as_tensor(atoms.pbc), [len(atoms)], tensor(prediction['energies']),
+            tensor(prediction['forces'][0]), states)
+        return float(value), gradient.cpu().numpy()
 
 
 class ASEEngine:
@@ -91,6 +119,7 @@ class ASEEngine:
 
     # Uses the ase_calculator ensemble (see engines.factory).
     accepts_batched_calculator = False
+    biases_with_model_signals = True
 
     def __init__(self, atoms_list, models, dt, temperatures_K, rngs, calculator_options=None, friction=0.02):
         self._states = isinstance(models, SelectedStateEvaluator)

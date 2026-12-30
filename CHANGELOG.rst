@@ -297,6 +297,10 @@ Hessian Labels And Checkpoints
   projected labels, one probe count. Fit separate bases for incompatible
   labels. Older bases with Hessian rows but no recorded label form still
   work for scoring. Refit them before using adaptive selection.
+- **Recheck Hessian cutoffs for UMA copies fine-tuned with LoRA.** PyTorch's
+  ``layer_norm`` has a wrong third derivative, which changed ``ntk_hessian``
+  and ``ntk_hvp_rms``. ALF computes the norm from basic operations instead.
+  Energy and force scores are unaffected.
 
 Upgrading Your Environment
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -397,16 +401,20 @@ Batched Sampling
   ``gap_uncertainty.pair``. Set ``gap_edges_eV`` and ``gap_quotas`` in ``selection``.
   ALF fills unused places from the highest-ranked remaining eligible frames.
   With ``gap_uncertainty``, ALF checks the built-in loader and available states at startup.
-- **Drive the dynamics of one model with its own uncertainty.** Set
-  ``udd_bias_signal`` in ``MLMD_calculator_options`` beside
-  ``udd_bias_weight``. With TorchSim or ALCHEMI and an NTK loader for
-  HIPPYNN, MACE or UMA, ``ntk_energy`` steers trajectories by the
-  uncertainty of the total energy, without an ensemble. Excited-state
-  HIPPYNN models also offer each state's energy and each gap, such as
-  ``ntk_dE01``. The signal's gradient is computed at every MD step, for
-  groups of ``ntk_batch_size`` ground-state HIPPYNN structures. A model of
-  your own can supply other signals through ``evaluate_signal``. Without
-  the setting, the bias uses the ensemble energy spread.
+- **Bias dynamics with any uncertainty.** Set ``udd_bias_signal`` in
+  ``MLMD_calculator_options`` beside ``udd_bias_weight`` to the name that
+  acquisition reads. Any ensemble can use the spread of its energies or
+  forces, such as ``Fsrms``, and of each state and gap, such as
+  ``dE01_stdev``. HIPPYNN ensembles with ``hessian_probes`` add their
+  Hessian spreads. One HIPPYNN, MACE or UMA model with an NTK basis can
+  use the uncertainty of its energy, forces, Hessian or gaps, such as
+  ``ntk_force_rms``, without an ensemble. ``local_novelty_max`` and scores of
+  your own work too, from an evaluator or an ASE calculator with
+  ``evaluate_signal``. The ASE, TorchSim and ALCHEMI engines accept all of
+  these, the single-structure samplers accept ensemble spreads and the
+  scores of ASE calculators, and LAMMPS accepts the energy spread. Signals
+  other than energy and gap spreads add work to every MD step. Without the
+  setting, the bias uses the ensemble energy spread.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it

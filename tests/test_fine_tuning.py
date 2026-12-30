@@ -795,6 +795,7 @@ def test_torchsim_ensemble_evaluates_every_copy_on_the_batch():
     torch.testing.assert_close(energies, torch.tensor([[1.0, 1.0], [2.0, 2.0]], dtype=torch.float64))
     assert forces.shape == (2, 5, 3)
     torch.testing.assert_close(forces[1], positions * 2)
+    torch.testing.assert_close(ensemble.member_forces(1, numbers, positions, rows, [True, True, True], [3, 2]), forces[1])
     state = seen[0]
     assert state.system_idx.tolist() == [0, 0, 0, 1, 1]
     # TorchSim 0.6 keeps one row of periodic flags, 0.7 one row per system.
@@ -858,6 +859,38 @@ def test_mace_copies_that_read_charge_and_spin_are_sampled_in_the_configured_sta
     assert load_mace_batched_ensemble(str(tmp_path / "plain"), device="cpu").charge is None
     with pytest.raises(ValueError, match="batched_calculator_options.charge is 1, but these MACE copies don't read"):
         load_mace_batched_ensemble(str(tmp_path / "plain"), device="cpu", charge=1)
+
+
+@pytest.mark.real_model
+@pytest.mark.science
+@pytest.mark.parametrize("signal", ["Es", "Fs", "Fsmax", "Fsrms"])
+def test_the_spread_of_mace_copies_has_the_gradient_that_biases_dynamics(tmp_path, signal):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("mace")
+    pytest.importorskip("torch_sim")
+    from alframework.ml_interfaces.fine_tuning.mace import load_mace_batched_ensemble
+    from alframework.samplers.engines.bias_signals import signal_gradient
+    from tests.helpers.mace import tiny_mace
+
+    for seed in (0, 1):
+        path = tmp_path / f"model-{seed:02d}" / "mace.model"
+        path.parent.mkdir()
+        torch.save(tiny_mace([1, 8], seed=seed), path)
+    ensemble = load_mace_batched_ensemble(str(tmp_path), device="cpu", dtype="float64")
+    numbers = torch.tensor([*WATER.numbers, 1, 1])
+    start = torch.tensor(np.concatenate([WATER.positions, [[0, 0, 0], [0.7, 0.8, 0.1]]]))
+    rest = torch.zeros(2, 3, 3, dtype=torch.float64), torch.zeros(3, dtype=torch.bool), [3, 2]
+
+    def score(positions):
+        return signal_gradient(ensemble, signal, numbers, positions, *rest,
+                               *ensemble.evaluate(numbers, positions, *rest))
+
+    _, gradient = score(start)
+    direction = torch.tensor(np.random.default_rng(1).standard_normal((5, 3)))
+    ends = [score(start + step * direction)[0] for step in (1e-4, -1e-4)]
+    slopes = torch.stack([part.sum() for part in (gradient * direction).split([3, 2])])
+    torch.testing.assert_close(slopes, (ends[0] - ends[1]) / 2e-4, rtol=1e-2, atol=1e-6)
+    assert slopes.abs().min() > 1e-3
 
 
 def test_mace_samples_the_second_stage_that_swa_trains(tmp_path):

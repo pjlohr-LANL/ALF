@@ -234,7 +234,7 @@ def _evaluate_packed(evaluator, atoms_list):
 
 def _check_bias_signals(evaluator, atoms_list, rows, step=0.005):
     """``evaluate_signal`` for each of ``bias_signals``: its shapes, its agreement with the value acquisition reads by
-    the same name, and its gradient against a central difference of ``step`` angstroms.
+    the same name, and its gradient against central differences of ``step`` angstroms and half of that.
 
     Each structure moves along its gradient plus a random direction of equal length, so that a wrong sign, a wrong
     atom order and a missing gradient all change the comparison.
@@ -270,13 +270,49 @@ def _check_bias_signals(evaluator, atoms_list, rows, step=0.005):
         size = lengths(gradients)
         direction = gradients / np.where(size > 0, size, 1)[index, None] + random / lengths(random)[index, None]
         slope = np.bincount(index, (gradients * direction).sum(1), len(counts))
-        forward, backward = (evaluate(name, start + sign * step * direction)[0] for sign in (1, -1))
-        measured = (forward - backward) / (2 * step)
-        # Leave room for single precision and for the curvature within a step.
-        if np.any(np.abs(slope - measured) > 0.05 * np.abs(measured) + 0.01 * np.abs(values)):
+        coarse, measured = (np.subtract(*(evaluate(name, start + sign * size * direction)[0] for sign in (1, -1)))
+                            / (2 * size) for size in (step, step / 2))
+        # Leave room for single precision, and for what halving the step shows of its own error.
+        if np.any(np.abs(slope - measured) > 0.05 * np.abs(measured) + 0.01 * np.abs(values)
+                  + np.abs(measured - coarse)):
             raise ContractError(f'{where} gradients give slopes {slope.tolist()}, but the values change by '
                                 f'{measured.tolist()} per angstrom. Return the gradient of the value in the '
                                 'positions, without a force\'s minus sign.')
+
+
+def _check_member_forces(evaluator, atoms_list, step=0.005):
+    """The optional ``member_forces`` and ``force_response``, against ``evaluate`` and central differences of it."""
+    import torch
+
+    from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator
+    from alframework.samplers.engines.bias_signals import finite_difference_response, force_response
+
+    model = evaluator.evaluator if isinstance(evaluator, SelectedStateEvaluator) else evaluator
+    member_forces, response = (getattr(model, name, None) for name in ('member_forces', 'force_response'))
+    if not callable(member_forces) and not callable(response):
+        return
+    numbers, positions, cells, counts = _packed(atoms_list)
+    pbc = torch.as_tensor(atoms_list[0].pbc)
+    index = torch.repeat_interleave(torch.as_tensor(counts))
+    forces = evaluator.evaluate(numbers, positions, cells, pbc, counts)[1].detach().to(positions)
+    options = {} if model is evaluator else {'state': evaluator.selected_state}
+    if callable(member_forces):
+        for member, expected in enumerate(forces):
+            found = member_forces(member, numbers, positions, cells, pbc, counts, **options)
+            if found.shape != expected.shape or not np.allclose(found.detach().cpu(), expected, rtol=1e-3, atol=1e-4):
+                raise ContractError(f'member_forces({member}, ...) differs from the forces evaluate() gives member '
+                                    f'{member}.')
+    if callable(response):
+        slopes = positions.new_tensor(np.random.default_rng(0).standard_normal(forces.shape))
+        found = force_response(evaluator, None, slopes, (numbers, positions, cells, pbc, counts), index)
+        coarse, measured = (finite_difference_response(
+            lambda member, moved: evaluator.evaluate(numbers, moved, cells, pbc, counts)[1][member].to(positions),
+            positions, slopes, index, len(counts), size) for size in (step, step / 2))
+        # Leave room for single precision, and for what halving the step shows of its own error.
+        if found.shape != measured.shape or torch.any(
+                (found - measured).abs() > 0.01 * measured.abs().max() + (measured - coarse).abs() + 1e-6):
+            raise ContractError('force_response(slopes, ...) differs from finite differences of the member forces. '
+                                'Return the gradient of (slopes * forces).sum() in the positions.')
 
 
 def check_evaluator(evaluator, atoms_list):
@@ -289,9 +325,10 @@ def check_evaluator(evaluator, atoms_list):
     ``last_uncertainty`` after ``evaluate``) and optional atom scores (``"atomic_uncertainty"`` or
     ``last_atomic_uncertainty``). For packed evaluators, also check the optional
     ``observe_uncertainty_batch`` or ``observe_uncertainty`` hook and, for fully periodic structures, the optional
-    ``minimum_distances``. For an evaluator with ``bias_signals``, compare each ``evaluate_signal`` gradient with
-    finite differences. Returns the per-structure signals acquisition would read. When both methods
-    are present, keep ``predict``'s values for shared signals and include scores unique to the packed path.
+    ``minimum_distances``. For biased dynamics, compare each ``evaluate_signal`` gradient of an evaluator with
+    ``bias_signals``, and the optional ``force_response``, with finite differences. Returns the per-structure signals
+    acquisition would read. When both methods are present, keep ``predict``'s values for shared signals and include
+    scores unique to the packed path.
     """
     members = getattr(evaluator, 'n_models', None)
     if isinstance(members, bool) or not isinstance(members, int) or members < 1:
@@ -304,6 +341,7 @@ def check_evaluator(evaluator, atoms_list):
     if 'predict' in methods:
         rows = _check_prediction(evaluator.predict(list(atoms_list)), members, atoms_list, 'predict()')
     if 'evaluate' in methods:
+        _check_member_forces(evaluator, list(atoms_list))
         packed = _check_prediction(_evaluate_packed(evaluator, list(atoms_list)), members, atoms_list, 'evaluate()')
         if getattr(evaluator, 'bias_signals', ()):
             _check_bias_signals(evaluator, list(atoms_list), packed)

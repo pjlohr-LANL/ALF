@@ -5,12 +5,11 @@ force ``force`` (eV/Angstrom), times its mass when ``mass_weighted`` (default), 
 (times the mass). For uncertainty-driven dynamics, add ``udd_bias_weight * sigma`` to the energy and its
 negative gradient to the forces. Negative weights favor uncertain structures.
 
-``udd_bias_signal`` names sigma as acquisition does. The default, :data:`ENSEMBLE_ENERGY`, is the population
-standard deviation of the members' total energies in eV, whose gradient follows from the members' forces. Any other
-name is a score the model differentiates itself, such as ``ntk_energy``. The packed engines read it through the
-evaluator's ``evaluate_signal`` (see :mod:`alframework.ml_interfaces.ensemble_inference`). The weight times the
-signal is an energy in eV. ``udd_bias_eps`` (default ``1e-12``) has the signal's unit. At or below it, only the bias
-force is zeroed.
+``udd_bias_signal`` names sigma as acquisition does. The default, ``"Es"``, is the population standard deviation of
+the members' total energies in eV, whose gradient follows from the members' forces.
+:mod:`alframework.samplers.engines.bias_signals` has the others and their gradients. The weight times the signal is
+an energy in eV. ``udd_bias_eps`` (default ``1e-12``) has the signal's unit. At or below it, only the bias force is
+zeroed.
 
 The functions take NumPy arrays or torch tensors and return the same kind, so the ASE calculator, the packed
 engines and LAMMPS's ML-IAP ensemble apply the same formulas.
@@ -18,15 +17,11 @@ engines and LAMMPS's ML-IAP ensemble apply the same formulas.
 
 from typing import NamedTuple
 
+from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, ensemble_spread
 from alframework.tools.config import finite_float
 
 CALCULATOR_OPTIONS = ('well_params', 'udd_bias_weight', 'udd_bias_eps', 'udd_bias_signal', 'debug_print')
 WELL_PARAMS = ('r_start', 'force', 'origin', 'zero_properties', 'mass_weighted')
-#: The spread of the members' total energies, which every engine can bias with.
-ENSEMBLE_ENERGY = 'Es'
-MODEL_SIGNAL_REMEDY = (f"It supports only {ENSEMBLE_ENERGY!r}, the ensemble energy spread. A signal of the model's own "
-                       "needs mlmd_trajectories_task, driver.engine 'torchsim' or 'alchemi', and a batched_calculator "
-                       'that provides it, such as an NTK loader.')
 
 
 class UDDSettings(NamedTuple):
@@ -36,11 +31,26 @@ class UDDSettings(NamedTuple):
     signal: str = ENSEMBLE_ENERGY
 
 
-def udd_settings(weight, eps=1e-12, signal=None, *, n_models=None, model_signals=None, source='', prefix=''):
+def _signal_hint(signal, signals):
+    """What usually makes a signal available."""
+    if tuple(signals) == (ENSEMBLE_ENERGY,):
+        return " For any other uncertainty, set driver.engine to 'ase', 'torchsim' or 'alchemi'."
+    if signal == 'gap_std':
+        return ' Set gap_uncertainty to choose the pair of states.'
+    if signal.startswith(('ensemble_h', 'ntk_hessian', 'ntk_hvp')):
+        return (' Hessian scores need mlmd_trajectories_task with a batched_calculator and a positive hessian_probes '
+                'count.')
+    if signal.startswith('ntk_'):
+        return (' NTK scores need mlmd_trajectories_task with a batched_calculator that loads an NTK basis and reports '
+                'them.')
+    return ''
+
+
+def udd_settings(weight, eps=1e-12, signal=None, *, n_models=None, signals=None, source='', prefix=''):
     """Check the signed bias, its force threshold and its signal before dynamics.
 
-    ``model_signals`` lists the other signals that ``source``, the engine or model named in the error, can bias with.
-    Leave it at None where they aren't known yet.
+    ``signals`` lists everything that ``source``, the engine or model named in the error, can bias with. Leave it at
+    None where that isn't known yet.
     """
     if weight is not None:
         weight = finite_float(weight, prefix + 'udd_bias_weight')
@@ -53,13 +63,13 @@ def udd_settings(weight, eps=1e-12, signal=None, *, n_models=None, model_signals
                          f'ensemble energy spread. Received {signal!r}.')
     eps = finite_float(eps, prefix + 'udd_bias_eps', minimum=0,
                        unit='in eV' if signal == ENSEMBLE_ENERGY else 'in the unit of udd_bias_signal')
-    if weight and signal == ENSEMBLE_ENERGY and n_models is not None and n_models < 2:
-        raise ValueError(f'{prefix}udd_bias_weight={weight} needs at least two ensemble members to measure energy '
-                         f'disagreement. Received {n_models}. Supply an ensemble, disable the bias, or name an '
-                         "uncertainty of the model's own in udd_bias_signal.")
-    if weight and signal != ENSEMBLE_ENERGY and model_signals is not None and signal not in model_signals:
-        remedy = f"Its model's own signals are {list(model_signals)!r}." if model_signals else MODEL_SIGNAL_REMEDY
-        raise ValueError(f'{source} cannot bias dynamics with {prefix}udd_bias_signal={signal!r}. {remedy}')
+    if weight and n_models is not None and n_models < 2 and ensemble_spread(signal, gap_pair=(0, 1)) is not None:
+        raise ValueError(f'{prefix}udd_bias_weight={weight} needs at least two ensemble members to measure their '
+                         f'disagreement ({signal!r}). Received {n_models}. Supply an ensemble, disable the bias, or '
+                         "name an uncertainty of the model's own in udd_bias_signal.")
+    if weight and signals is not None and signal not in signals:
+        raise ValueError(f'{source} cannot bias dynamics with {prefix}udd_bias_signal={signal!r}. It supports '
+                         f'{list(signals)!r}.{_signal_hint(signal, signals)}')
     return UDDSettings(weight, eps, signal)
 
 
@@ -91,13 +101,11 @@ def sampler_udd(config, *, allow_legacy=False, **checks):
     return configured_udd(config.get('MLMD_calculator_options'), legacy_weight=legacy, **checks)
 
 
-def calculator_options(options, engine_name, *, n_models=None, model_signals=()):
+def calculator_options(options, engine_name, *, n_models=None, signals=(ENSEMBLE_ENERGY,)):
     """``MLMD_calculator_options`` checked for an engine: ``well_params`` (a dict or None), ``udd_bias_weight`` (a
-    float or None), ``udd_bias_eps`` and ``udd_bias_signal``. ``model_signals`` lists what the engine's model can
-    bias with besides the ensemble energy spread. ``debug_print`` is accepted and has no effect."""
-    udd = configured_udd(options, n_models=n_models, model_signals=model_signals,
-                         source=f'The {engine_name} engine with this model' if model_signals
-                         else f'The {engine_name} engine')
+    float or None), ``udd_bias_eps`` and ``udd_bias_signal``, one of the ``signals`` the engine can bias with for its
+    model. ``debug_print`` is accepted and has no effect."""
+    udd = configured_udd(options, n_models=n_models, signals=signals, source=f'The {engine_name} engine')
     options = options or {}
     unknown = set(options) - set(CALCULATOR_OPTIONS)
     if unknown:

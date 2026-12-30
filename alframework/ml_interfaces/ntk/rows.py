@@ -244,22 +244,60 @@ def _differentiate(adapter, sketch, keys, n_outputs, functional, reverse, engine
     return values, rows
 
 
-def energy_deviations(adapter, x, evaluate, sketch, posterior):
-    """Posterior standard deviations ``[n]`` of energies and their gradients ``[N, 3]`` in the coordinates.
+def signal_outputs(evaluate, x, system_idx, n_systems, *, forces=None, bilinear=None):
+    """Yield the outputs a signal averages, each with one value ``[n_systems]`` per system and a graph to ``x``.
 
-    ``evaluate`` maps coordinates ``x`` ``[N, 3]`` to energies q ``[n]``, none of which depends on another's atoms. An
-    energy's sketched row is r = S ∂q/∂θ, so ∂σ/∂x = ∂/∂x ⟨∂q/∂θ, Sᵀ ∂σ/∂r⟩ with the second factor held fixed. That
-    takes one more backward pass for all the energies together, however many coordinates there are.
+    ``evaluate(x)`` gives each system's energy, or a combination of its states'. By default that is the only output.
+    ``forces`` ``[k, N, 3]`` holds one direction w per output for the projections wᵀF, and ``bilinear`` a pair
+    ``(u, v)`` of these for uᵀHv.
+    """
+    def derivative(value, direction=None):
+        if value.requires_grad:
+            result, = torch.autograd.grad(value, x, grad_outputs=direction, allow_unused=True, create_graph=True)
+            if result is not None:
+                return result
+        return torch.zeros_like(x)
+
+    def by_system(products):
+        return products.new_zeros(n_systems).index_add(0, system_idx, products.sum(-1))
+
+    energies = evaluate(x)
+    if forces is None and bilinear is None:
+        yield energies
+        return
+    gradient = derivative(energies.sum())  # Systems do not interact, so this holds each one's own.
+    if forces is not None:
+        for w in forces:
+            yield by_system(-gradient * w)
+    else:
+        for u, v in zip(*bilinear):
+            yield by_system(derivative(gradient, v) * u)
+
+
+def deviation_gradient(adapter, x, outputs, divisor, system_idx, sketch, posterior):
+    """σ = sqrt(Σ_j var(q_j) / divisor) over each system's outputs q_j, and its gradient ``[N, 3]`` in ``x``.
+
+    ``outputs(x)`` yields the outputs as :func:`signal_outputs` does. The sketched row of one is r = S ∂q/∂θ, and its
+    posterior variance has the slope ∂var/∂r. So ∂var/∂x = ∂/∂x ⟨∂q/∂θ, Sᵀ ∂var/∂r⟩ with the second factor held fixed.
+    That is one more backward pass per output for all the systems together, however many coordinates there are.
     """
     parameters = _live_parameters(adapter, sketch)
     with torch.inference_mode(False), torch.enable_grad(), adapter.reverse_context():
         x = x.detach().clone().requires_grad_(True)
-        tangents = _flat_gradients(evaluate(x), parameters, adapter, create_graph=True).to(sketch.dtype)
-        deviations, slopes = posterior.deviation(sketch.project(tangents.detach()))
-        gradient = None
-        if tangents.requires_grad:
-            gradient, = torch.autograd.grad((tangents * sketch.lift(slopes)).sum(), x, allow_unused=True)
-    return deviations, torch.zeros_like(x) if gradient is None else gradient
+        variance, gradient = 0, torch.zeros_like(x)
+        for values in outputs(x):
+            tangents = _flat_gradients(values, parameters, adapter, create_graph=True).to(sketch.dtype)
+            contribution, slopes = posterior.variance_slope(sketch.project(tangents.detach()))
+            variance = variance + contribution
+            if tangents.requires_grad:
+                # The outputs share a graph, which is freed with the generator after the last one.
+                part, = torch.autograd.grad((tangents * sketch.lift(slopes)).sum(), x, retain_graph=True,
+                                            allow_unused=True)
+                gradient += 0 if part is None else part
+    deviation = (variance / divisor).sqrt()
+    # The gradient is zero where σ is zero, which has no defined slope.
+    scale = torch.where(deviation > 0, 1 / (2 * divisor * deviation), 0)
+    return deviation, gradient * scale[system_idx, None]
 
 
 def packed_force_rows(adapter, x, evaluate, counts, requests, sketch, *, engine, direction_batch=None):

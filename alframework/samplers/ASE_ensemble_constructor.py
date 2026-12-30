@@ -13,7 +13,10 @@ import sys
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.mixing import Mixer
 
-from alframework.ml_interfaces.ensemble_inference import force_spreads, member_atomic_uncertainty, member_uncertainty
+from alframework.ml_interfaces.ensemble_inference import (calculator_signal, calculator_signals, force_spreads,
+                                                          member_atomic_uncertainty, member_uncertainty)
+from alframework.samplers.engines.bias_signals import (ENSEMBLE_ENERGY, ensemble_spread, finite_difference_response,
+                                                       force_spread_slopes, spread_names)
 from alframework.samplers.engines.biases import udd_coefficients, udd_settings, well_atom_energies_forces
 
 _FORCE_SPREADS = ('forces_stdev_mean', 'forces_stdev_max', 'forces_stdev_rms')
@@ -85,9 +88,11 @@ class MLMD_calculator(Calculator):
             models (list): A list of ASE calculators that are joined to perform MD.
             well_params (dict): Inputs for the well potential which enables constrained MD simulations.
             debug_print (bool): Print debug information if true.
-            udd_bias_weight (float): Signed weight on the energy spread. Negative favors exploration.
-            udd_bias_eps (float): Minimum energy standard deviation used before the UDD force bias is zeroed.
-            udd_bias_signal (str): Only ``"Es"``, the energy spread, which is also the default.
+            udd_bias_weight (float): Signed weight on the uncertainty. Negative favors exploration.
+            udd_bias_eps (float): The uncertainty at or below which the UDD force bias is zeroed.
+            udd_bias_signal (str): The uncertainty: ``"Es"`` (the default), the spread of the energies; ``"Fs"``,
+                ``"Fsmax"`` or ``"Fsrms"``, the mean, largest or RMS spread of the force components; or a name in
+                the calculators' ``bias_signals`` (see :mod:`alframework.ml_interfaces.ensemble_inference`).
 
         """
         Calculator.__init__(self)
@@ -96,9 +101,10 @@ class MLMD_calculator(Calculator):
         # Adding a well must not turn it into a member when the caller reuses this ensemble.
         self.models = list(models)
         self.weights = [1/self.N_models for _ in range(self.N_models)]
-        self.udd_bias_weight, self.udd_bias_eps, _ = udd_settings(
-            udd_bias_weight, udd_bias_eps, udd_bias_signal, n_models=self.N_models, model_signals=(),
-            source='MLMD_calculator')
+        spreads = spread_names() if self.N_models > 1 else ()
+        self.udd_bias_weight, self.udd_bias_eps, self.udd_bias_signal = udd_settings(
+            udd_bias_weight, udd_bias_eps, udd_bias_signal, n_models=self.N_models,
+            signals=spreads + calculator_signals(self.models), source='The ASE ensemble')
         self.calculator_properties = list(set.intersection(*(set(calc.implemented_properties) for calc in self.models)))
         if debug_print:
             print("calculator properties:" + str(self.calculator_properties))
@@ -172,15 +178,36 @@ class MLMD_calculator(Calculator):
             self.results['alf_atomic_uncertainty'] = atomic
 
         if self.udd_bias_weight is not None:
-            self._apply_udd_bias(energies, forces)
+            self._apply_udd_bias(atoms, energies, forces)
 
-    def _apply_udd_bias(self, energy_contributions, force_contributions):
+    def _signal_gradient(self, atoms, forces):
+        """The value and gradient of a ``udd_bias_signal`` other than the energy spread."""
+        members = self.models[:self.N_models]
+        spread = ensemble_spread(self.udd_bias_signal)
+        if spread is None:
+            return calculator_signal(members, self.udd_bias_signal, atoms)
+        system = np.zeros(len(atoms), dtype=int)
+        [value], slopes = force_spread_slopes(forces, spread.reduce, system, 1)
+
+        def member_forces(member, positions):
+            moved = atoms.copy()
+            moved.positions = positions
+            return np.array(members[member].get_forces(moved), dtype=float)
+
+        return value, finite_difference_response(member_forces, atoms.get_positions(), slopes, system, 1)
+
+    def _apply_udd_bias(self, atoms, energy_contributions, force_contributions):
         unbiased_energy = self.results['energy']
         unbiased_forces = self.results['forces'].copy()
 
-        coefficients, energy_bias = udd_coefficients(energy_contributions, self.udd_bias_weight, self.udd_bias_eps)
-        force_bias = np.sum(coefficients[:, np.newaxis, np.newaxis]
-                            * (force_contributions - np.mean(force_contributions, axis=0)), axis=0)
+        if self.udd_bias_signal == ENSEMBLE_ENERGY or not self.udd_bias_weight:
+            coefficients, energy_bias = udd_coefficients(energy_contributions, self.udd_bias_weight, self.udd_bias_eps)
+            force_bias = np.sum(coefficients[:, np.newaxis, np.newaxis]
+                                * (force_contributions - np.mean(force_contributions, axis=0)), axis=0)
+        else:
+            value, gradient = self._signal_gradient(atoms, force_contributions)
+            energy_bias = self.udd_bias_weight * value
+            force_bias = -self.udd_bias_weight * gradient * (value > self.udd_bias_eps)
         self.results['unbiased_energy'] = unbiased_energy
         self.results['unbiased_forces'] = unbiased_forces
         self.results['E_en_bias'] = energy_bias

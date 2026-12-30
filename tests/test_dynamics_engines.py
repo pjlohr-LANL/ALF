@@ -31,10 +31,14 @@ from alframework.ml_interfaces.ensemble_inference import (
 from alframework.ml_interfaces.hippynn.interface import HIPNN_ASE_load_ensemble, load_hippynn_batched_ensemble
 from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator  # noqa: E402
 from alframework.samplers.batched_mlmd import sample_trajectories  # noqa: E402
+from alframework.samplers.engines.ase import ASEEngine  # noqa: E402
+from alframework.samplers.engines.bias_signals import spread_names  # noqa: E402
 from alframework.tools.molecules import MoleculesObject  # noqa: E402
 from tests.helpers.engines import (  # noqa: E402
-    DEVICE, Tether, engine_class, require_lammps, require_lammps_kokkos_cpu, require_lammps_mpi, without_net_force)
+    DEVICE, Tether, engine_class, require_engine, require_lammps, require_lammps_kokkos_cpu, require_lammps_mpi,
+    without_net_force)
 from tests.helpers.fakes import (
+    PairSpringCalculator,
     QuadraticStateEnsemble,
     StateMember,
     spring_ensemble,  # noqa: E402
@@ -308,6 +312,123 @@ def test_an_engine_refuses_a_bias_its_model_cannot_supply(engine_name, options, 
     with pytest.raises(ValueError, match=message):
         engine_class(engine_name)(hydrogen(1.5), StretchUncertainty(), 0.5, [0.0], [np.random.RandomState(0)],
                                   calculator_options=dict(options, udd_bias_weight=-0.45))
+
+
+def bias_energy_and_forces(engine_name, frames, models, options):
+    """What the bias adds to each frame's energy, and to the forces of all their atoms."""
+    results = []
+    for weight in (options["udd_bias_weight"], 0.0):
+        arguments = ([atoms.copy() for atoms in frames], models, 0.5, [0.0] * len(frames),
+                     [np.random.RandomState(0) for _ in frames])
+        settings = dict(options, udd_bias_weight=weight)
+        if engine_name == "ase":
+            engine = ASEEngine(*arguments, calculator_options=settings)
+            moving = [engine.atoms(index) for index in range(len(frames))]
+            results.append((np.array([atoms.get_potential_energy() for atoms in moving]),
+                            np.concatenate([atoms.get_forces(apply_constraint=False) for atoms in moving])))
+        else:
+            state = engine_class(engine_name)(*arguments, calculator_options=settings).state
+            results.append((state.energy.cpu().numpy(), state.forces.cpu().numpy()))
+    return [biased - plain for biased, plain in zip(*results)]
+
+
+def acquisition_gradient(read, frames, step=1e-4):
+    """Finite differences of the signal that ``read(frames)`` returns for each frame, as acquisition reads it."""
+    moved = []
+    for atoms in frames:
+        for coordinate in range(3 * len(atoms)):
+            for sign in (1, -1):
+                moved.append(atoms.copy())
+                moved[-1].positions[divmod(coordinate, 3)] += sign * step
+    values = np.reshape(read(moved), (-1, 2))
+    return ((values[:, 0] - values[:, 1]) / (2 * step)).reshape(-1, 3)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("signal", spread_names())
+@pytest.mark.parametrize("engine", ["ase", "torchsim", "alchemi"])
+def test_any_ensemble_spread_biases_dynamics(engine, signal):
+    require_engine(engine)
+    # The members disagree on the stiffness and on the bond length, so no two spreads have the same gradient.
+    models = [PairSpringCalculator(k, d0) for k, d0 in ((2.0, 1.1), (3.0, 1.3), (4.5, 1.2))]
+    frames = [Atoms("OH2", positions=[[0, 0, 0], [1.4, 0.1, 0], [0.5, 1.3, 0.2]]),
+              Atoms("H2", positions=[[0.2, 0, 0], [0.8, 0.9, 0.3]]),
+              Atoms("NH3", positions=[[0, 0, 0.1], [1.2, 0, 0], [-0.4, 1.1, 0.3], [0.1, -0.5, 1.3]])]
+
+    def read(atoms_list):
+        return [row[signal] for row in ensemble_statistics(ASEEnsembleEvaluator(models).predict(atoms_list))]
+
+    options = {"udd_bias_weight": -0.4, "udd_bias_signal": signal}
+    energy, forces = bias_energy_and_forces(engine, frames, models, options)
+    np.testing.assert_allclose(energy, -0.4 * np.array(read(frames)), atol=1e-10)
+    np.testing.assert_allclose(forces, 0.4 * acquisition_gradient(read, frames), atol=2e-4)
+    assert np.abs(forces).max() > 0.05
+    # At or below the threshold only the forces of the bias stop.
+    muted_energy, muted = bias_energy_and_forces(engine, frames, models, dict(options, udd_bias_eps=max(read(frames))))
+    np.testing.assert_allclose(muted_energy, energy)
+    np.testing.assert_allclose(muted, 0, atol=1e-12)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("gap_pair", [(0, 2), "adjacent"])
+@pytest.mark.parametrize("engine", ["ase", "torchsim", "alchemi"])
+def test_any_state_or_gap_spread_biases_dynamics(engine, gap_pair):
+    require_engine(engine)
+    models = SelectedStateEvaluator(QuadraticStateEnsemble(), 1, gap_pair=gap_pair)
+    rng = np.random.default_rng(2)
+    frames = [Atoms("OH2", positions=rng.normal(size=(3, 3))), Atoms("NH", positions=2 * rng.normal(size=(2, 3)))]
+    signals = spread_names(3, gap_pair)
+    assert {"Es", "Fsrms", "E2_stdev", "F0_stdev_max", "F2_stdev_mean", "dE12_stdev", "gap_std"} < set(signals)
+
+    def read(atoms_list):
+        return np.array([[row[name] for name in signals] for row in ensemble_statistics(models.predict(atoms_list))])
+
+    for index, signal in enumerate(signals):
+        energy, forces = bias_energy_and_forces(engine, frames, models,
+                                                {"udd_bias_weight": 0.3, "udd_bias_signal": signal})
+        np.testing.assert_allclose(energy, 0.3 * read(frames)[:, index], atol=1e-9, err_msg=signal)
+        gradient = acquisition_gradient(lambda atoms_list: read(atoms_list)[:, index], frames)
+        if engine != "ase":  # The packed engines have already removed the net force.
+            gradient = np.concatenate([without_net_force(frames[0], gradient[:3]),
+                                       without_net_force(frames[1], gradient[3:])])
+        np.testing.assert_allclose(forces, -0.3 * gradient, atol=1e-6, err_msg=signal)
+        assert np.abs(forces).max() > 1e-3
+
+
+class ScoredSpring(PairSpringCalculator):
+    """A spring with an uncertainty of its own, the summed distance over ``scale``, and its gradient."""
+
+    bias_signals = ("extent",)
+
+    def __init__(self, k, scale):
+        super().__init__(k)
+        self.scale = scale
+
+    def calculate(self, *arguments, **options):
+        super().calculate(*arguments, **options)
+        self.results["alf_uncertainty"] = {"extent": self.evaluate_signal("extent", self.atoms)[0]}
+
+    def evaluate_signal(self, name, atoms):
+        assert name == "extent"
+        vectors = atoms.positions[:, None] - atoms.positions
+        lengths = np.linalg.norm(vectors, axis=-1)
+        return lengths.sum() / 2 / self.scale, (vectors / np.where(lengths, lengths, 1)[..., None]).sum(1) / self.scale
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("engine", ["ase", "torchsim", "alchemi"])
+def test_an_ase_calculators_own_uncertainty_biases_dynamics(engine):
+    require_engine(engine)
+    frames = [WATER.copy(), Atoms("H2", positions=[[0, 0, 0], [0.9, 0.5, 0]])]
+    options = {"udd_bias_weight": -0.2, "udd_bias_signal": "extent"}
+    # Acquisition averages a score over the members that report it, so the bias does too.
+    for models, share in (([ScoredSpring(3.0, 1.0)], 1.0),
+                          ([ScoredSpring(3.0, 1.0), ScoredSpring(4.0, 2.0), PairSpringCalculator(2.0)], 0.75)):
+        energy, forces = bias_energy_and_forces(engine, frames, models, options)
+        reported = [row["extent"] for row in ensemble_statistics(ASEEnsembleEvaluator(models).predict(frames))]
+        np.testing.assert_allclose(energy, -0.2 * np.array(reported), atol=1e-10)
+        unit = np.array([0.9, 0.5, 0]) / np.hypot(0.9, 0.5)
+        np.testing.assert_allclose(forces[3:], 0.2 * share * np.array([-unit, unit]), atol=1e-10)
 
 
 @pytest.mark.science
@@ -884,6 +1005,31 @@ def test_compiled_hippynn_restores_kernels_even_when_a_member_fails(trained_ense
         compiled.evaluate(*args)
     assert calls[0] is calls[1], "stable wrappers avoid compiler cache misses"
     assert all(getattr(kernels, key) is fn for key, fn in saved.items())
+
+
+@pytest.mark.real_model
+@pytest.mark.slow
+@pytest.mark.science
+@pytest.mark.parametrize("ensemble", ["trained_ensemble", "trained_periodic_ensemble"])
+def test_hippynn_force_spread_bias_is_the_same_from_energies_and_from_displaced_forces(request, engine_name, ensemble):
+    """Compiled networks and custom force outputs can't be differentiated twice, so they take displaced forces."""
+    directory = str(request.getfixturevalue(ensemble))
+    frames = [WATER.copy(), WATER[:2]]
+    if ensemble == "trained_periodic_ensemble":
+        for atoms in frames:
+            atoms.set_cell([8.0, 8.5, 9.0])
+            atoms.pbc = True
+            atoms.positions[1] -= atoms.cell[0]
+    exact, displaced = (load_hippynn_batched_ensemble(directory, device=DEVICE) for _ in range(2))
+    displaced._differentiable = False
+    assert callable(exact.force_response) and displaced.force_response is None
+    for signal in ("Fs", "Fsmax", "Fsrms"):
+        options = {"udd_bias_weight": -0.5, "udd_bias_signal": signal}
+        (energy, forces), (expected_energy, expected) = (
+            bias_energy_and_forces(engine_name, frames, models, options) for models in (exact, displaced))
+        np.testing.assert_allclose(energy, expected_energy, atol=1e-6)
+        np.testing.assert_allclose(forces, expected, atol=0.01 * np.abs(expected).max())
+        assert np.abs(expected).max() > 1e-3
 
 
 def test_compiled_hippynn_requires_supported_torch(monkeypatch):

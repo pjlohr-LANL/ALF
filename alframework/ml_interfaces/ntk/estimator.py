@@ -10,10 +10,11 @@ import torch
 from ase.calculators.calculator import Calculator, all_changes
 
 from alframework.ml_interfaces.ntk.posterior import Posterior
-from alframework.ml_interfaces.ntk.rows import RowRequest, compute_rows, energy_deviations, packed_force_rows
+from alframework.ml_interfaces.ntk.rows import (RowRequest, compute_rows, deviation_gradient, packed_force_rows,
+                                                signal_outputs)
 from alframework.ml_interfaces.ntk.sketch import Sketch
 from alframework.tools.config import finite_float, integer
-from alframework.tools.excited_state_schema import gap_key_for_pair, ntk_energy_signals
+from alframework.tools.excited_state_schema import gap_key_for_pair, ntk_signals
 from alframework.tools.label_validation import validate_hessian_probes
 from alframework.tools.probes import gaussian_probes
 
@@ -41,6 +42,20 @@ def _hessian_uncertainty(norm, n_atoms):
     # elements or 3N product components.
     return {"hessian_rms_uncertainty": norm / (3 * n_atoms),
             "hvp_rms_uncertainty": norm / math.sqrt(3 * n_atoms)}
+
+
+def _component_directions(components, counts, x):
+    """Unit force directions ``[k, N, 3]``: for each entry, one component index for every structure or one apiece.
+    A structure with fewer components than an index gets a zero direction."""
+    directions = x.new_zeros((len(components), 3 * sum(counts)))
+    for row, entry in zip(directions, components):
+        start = 0
+        for index, count in enumerate(counts):
+            component = entry if isinstance(entry, int) else entry[index]
+            if component < 3 * count:
+                row[start + component] = 1
+            start += 3 * count
+    return directions.reshape(len(components), -1, 3)
 
 
 def _gap_pairs(pairs, n_states):
@@ -550,6 +565,15 @@ class NTKASECalculator(Calculator):
         super().__init__()
         self.estimator, self.selected_state, self.scores = estimator, selected_state, scores
         self.crossing_gap_eV = crossing_gap_eV
+        self._signals = _CalculatorSignals(estimator, **scores)
+        self.bias_signals = self._signals.bias_signals
+
+    def evaluate_signal(self, name, atoms):
+        """One of the scores this calculator reports and its gradient ``[N, 3]``, for biased dynamics."""
+        value, gradient = self._signals.evaluate_signal(
+            name, torch.as_tensor(atoms.numbers), torch.as_tensor(atoms.positions),
+            torch.as_tensor(atoms.cell.array)[None], torch.as_tensor(atoms.pbc), [len(atoms)])
+        return float(value), gradient.cpu().numpy()
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
@@ -574,8 +598,8 @@ class NTKPackedEvaluator:
     With ``hessian_probes``, the energy basis also supplies score-only Hessian projections.
     Other estimators report the scores selected by ``scores``.
 
-    Dynamics can be biased with the energy and gap scores in :attr:`bias_signals`, whether or not a check
-    reports them. The biased forces then need :meth:`evaluate_signal` at every step.
+    Dynamics can be biased with the scores in :attr:`bias_signals`, which then need :meth:`evaluate_signal` at every
+    step: any energy or gap score, and the force and Hessian scores this evaluator reports.
     """
 
     n_models = 1
@@ -617,44 +641,95 @@ class NTKPackedEvaluator:
         return self.estimator.pick_kinds
 
     @property
+    def _scored_forces(self):
+        """The estimator that scores forces, and its probe count: 0 for exact scores, None for no force scores."""
+        if self.reports_ntk_rows:
+            return self.force_diagnostics or self.estimator, self._diagnostic_probes
+        return self.estimator, _force_probe_count(self.scores.get("forces"), self.scores.get("force_probes", 0),
+                                                  default_exact=True)
+
+    @property
+    def _bias_quantities(self):
+        probes = self._scored_forces[1]
+        forces = () if probes is None else ("force_rms",) if probes else ("force_rms", "force_max")
+        return ntk_signals(self.estimator.state_names, forces=forces, hessian=self.hessian_probes > 0)
+
+    @property
     def bias_signals(self):
         """The scores :meth:`evaluate_signal` provides, by the names acquisition gives them."""
-        return tuple(ntk_energy_signals(self.estimator.state_names))
+        return tuple(self._bias_quantities)
 
     @torch.inference_mode(False)
     def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
-        """One of :attr:`bias_signals` for each structure (eV) and its gradient for each atom (eV/Å).
+        """One of :attr:`bias_signals` for each structure, in the unit acquisition reads, and its gradient per Å.
 
+        Force and Hessian scores use the probes of an acquisition check, so both give the same value.
         ``ntk_batch_size`` structures share each derivative calculation.
         """
         self._check_packed_atoms(numbers, positions, counts)
-        coefficients = ntk_energy_signals(self.estimator.state_names)[name]
+        quantity = self._bias_quantities[name]
         values, gradients, start = [], [], 0
         for first in range(0, len(counts), self.ntk_batch_size):
             group = slice(first, first + self.ntk_batch_size)
             stop = start + sum(counts[group])
-            value, gradient = self._group_signal(coefficients, numbers[start:stop], positions[start:stop],
+            value, gradient = self._group_signal(*quantity, numbers[start:stop], positions[start:stop],
                                                  None if cells is None else cells[group], pbc, counts[group])
             values.append(value)
             gradients.append(gradient)
             start = stop
         return torch.cat(values), torch.cat(gradients)
 
-    def _group_signal(self, coefficients, numbers, positions, cells, pbc, counts):
-        estimator = self.estimator
+    def _group_signal(self, kind, coefficients, numbers, positions, cells, pbc, counts):
+        estimator, probes = (self.estimator, None) if kind in ("energy", "hessian", "hvp_rms") else self._scored_forces
         adapter = estimator.adapter
         if len(counts) == 1:
             periodic = bool(torch.as_tensor(pbc).any())
             structure = adapter.structure(numbers, positions, cells[0] if periodic else None, pbc)
+            x = structure.positions
 
-            def combined(x):
+            def energies(x):
                 # Some models return energies in double precision from single-precision weights.
                 return sum(c * energy for c, energy in zip(coefficients, adapter.energies(structure, x)) if c)[None]
+        else:
+            # Only one-state models are grouped, and their one coefficient is 1.
+            x, packed = adapter.packed_energies(numbers, positions, cells, pbc, counts)
 
-            return energy_deviations(adapter, structure.positions, combined, estimator.sketch, estimator.posterior)
-        # Only one-state models are grouped, and their one coefficient is 1.
-        x, energies = adapter.packed_energies(numbers, positions, cells, pbc, counts)
-        return energy_deviations(adapter, x, lambda x: energies(x)[0], estimator.sketch, estimator.posterior)
+            def energies(x):
+                return packed(x)[0]
+        sizes = x.new_tensor(counts)
+        system_idx = torch.repeat_interleave(sizes.long())
+        directions, divisor = {}, torch.ones_like(sizes)
+        if kind in ("hessian", "hvp_rms"):
+            blocks = [estimator._bilinear_probes(self.hessian_probes, n) for n in counts]
+            directions["bilinear"] = tuple(torch.cat(parts, dim=1) for parts in zip(*blocks))
+            divisor = self.hessian_probes * (3 * sizes) ** (2 if kind == "hessian" else 1)
+        elif kind == "force_rms":
+            directions["forces"] = (torch.cat([estimator._probes(_FORCE_PROBES, probes, n) for n in counts], dim=1)
+                                    if probes else _component_directions(range(3 * max(counts)), counts, x))
+            divisor = 3 * sizes * max(probes, 1)
+        elif kind == "force_max":
+            directions["forces"] = self._largest_force_directions(estimator, coefficients.index(1.0), numbers,
+                                                                  positions, cells, pbc, counts, x)
+
+        def outputs(x):
+            return signal_outputs(energies, x, system_idx, len(counts), **directions)
+
+        return deviation_gradient(adapter, x, outputs, divisor, system_idx, estimator.sketch, estimator.posterior)
+
+    @staticmethod
+    def _largest_force_directions(estimator, state, numbers, positions, cells, pbc, counts, x):
+        """The three force components of each structure's most uncertain atom."""
+        periodic = bool(torch.as_tensor(pbc).any())
+        first, start = [], 0
+        for index, count in enumerate(counts):
+            stop = start + count
+            structure = estimator.adapter.structure(numbers[start:stop], positions[start:stop],
+                                                    cells[index] if periodic else None, pbc)
+            scores = estimator.score_forces(structure)["force_uncertainty_score"][state]
+            first.append(3 * int(scores.argmax()))
+            start = stop
+        return torch.stack([_component_directions([[atom + axis for atom in first]], counts, x)[0]
+                            for axis in range(3)])
 
     @torch.inference_mode(False)
     def evaluate(self, numbers, positions, cells, pbc, counts):
@@ -749,6 +824,12 @@ class NTKPackedEvaluator:
         return observations
 
 
+class _CalculatorSignals(NTKPackedEvaluator):
+    """The bias signals of an ASE calculator, which reports ordinary scores and no rows for adaptive selection."""
+
+    reports_ntk_rows = False
+
+
 class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):
     """Ordinary one-member dynamics with NTK acquisition checks.
 
@@ -816,6 +897,10 @@ class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):
             if self.hessian_probes != self.pick_hessian_probes:
                 return kinds + ("hessian_score",)
         return kinds
+
+    @property
+    def _scored_forces(self):
+        return self.estimator, None if self.requires_force_atom_indices else self.force_probes
 
     def enable_ntk_rows(self):
         """Report ``ntk_rows`` at every acquisition check, for adaptive selection."""

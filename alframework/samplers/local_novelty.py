@@ -8,6 +8,7 @@ from ase.calculators.calculator import Calculator, all_changes
 from ase.io import read
 from ase.neighborlist import neighbor_list
 
+from alframework.ml_interfaces.ensemble_inference import differentiate_signal
 from alframework.tools.config import load_module_from_string
 from alframework.tools.geometry import neighbor_search
 from alframework.tools.structure_features import RADIAL_BINS, RADIAL_CUTOFF, radial_weights
@@ -89,8 +90,15 @@ class LocalEnvironmentNovelty:
         return self._score(channels, self._ase_descriptor(atoms)).cpu().numpy()
 
     @torch.no_grad()
-    def score_batch(self, numbers, positions, cells, pbc, counts, search):
+    def score_batch(self, *geometry):
         """Return packed atom scores and one maximum per structure on the input device."""
+        return self._packed_scores(*geometry)
+
+    def maximum_gradient(self, numbers, positions, *geometry):
+        """Each structure's maximum and its gradient in the positions, which only that atom's environment feels."""
+        return differentiate_signal(lambda x: self._packed_scores(numbers, x, *geometry)[1], positions)
+
+    def _packed_scores(self, numbers, positions, cells, pbc, counts, search):
         channels = self._channels(numbers)
         n_atoms = torch.as_tensor(counts, device=positions.device)
         system_idx = torch.repeat_interleave(torch.arange(len(counts), device=positions.device), n_atoms,
@@ -99,7 +107,8 @@ class LocalEnvironmentNovelty:
         # partially periodic ASE structure may leave nonperiodic vectors unset.
         if bool(pbc.any()) and bool((torch.linalg.det(cells).abs() < 1e-12).any()):
             raise ValueError('Packed periodic local novelty requires full-rank cells.')
-        mapping, systems, shifts = search(positions, cells, pbc.expand(len(counts), 3), self.cutoff, system_idx)
+        mapping, systems, shifts = search(positions.detach(), cells, pbc.expand(len(counts), 3), self.cutoff,
+                                          system_idx)
         first, second = mapping
         vectors = positions[second] - positions[first] + torch.einsum(
             'pi,pij->pj', shifts.to(positions.dtype), cells[systems])
@@ -109,9 +118,11 @@ class LocalEnvironmentNovelty:
 
 
 class LocalNoveltyEvaluator:
-    """Wrap a single packed potential and score its geometry only at acquisition checks."""
+    """Wrap a single packed potential and score its geometry only at acquisition checks, or at every step of dynamics
+    biased with ``local_novelty_max``."""
 
     n_models = 1
+    bias_signals = ('local_novelty_max',)
 
     def __init__(self, evaluator, novelty, *, neighbor_backend='torch_linked_cell'):
         if evaluator.n_models != 1:
@@ -136,6 +147,9 @@ class LocalNoveltyEvaluator:
     def last_atomic_uncertainty(self):
         return getattr(self._evaluator, 'last_atomic_uncertainty', None)
 
+    def evaluate_signal(self, name, *geometry):
+        return self._novelty.maximum_gradient(*geometry, self._search)
+
     def observe_uncertainty_batch(self, numbers, positions, cells, pbc, counts, energies, forces):
         scores, maxima = self._novelty.score_batch(numbers, positions, cells, pbc, counts, self._search)
         atom_scores = scores.cpu().numpy()
@@ -149,7 +163,9 @@ def _observation(scores, maximum):
 
 
 class LocalNoveltyCalculator(Calculator):
-    """Wrap an ASE potential with the same local environment score."""
+    """Wrap an ASE potential with the same local environment score, which can also bias its dynamics."""
+
+    bias_signals = ('local_novelty_max',)
 
     def __init__(self, calculator, novelty):
         super().__init__()
@@ -166,6 +182,20 @@ class LocalNoveltyCalculator(Calculator):
         observation = _observation(scores, scores.max())
         for name, field in (('alf_uncertainty', 'uncertainty'), ('alf_atomic_uncertainty', 'atomic_uncertainty')):
             self.results[name] = {**self.results.get(name, {}), **observation[field]}
+
+    def evaluate_signal(self, name, atoms):
+        first, second, shifts = neighbor_list('ijS', atoms, self.novelty.cutoff)
+
+        def tensor(values):
+            return torch.as_tensor(np.asarray(values), device=self.novelty.device)
+
+        def search(*_):
+            return tensor([first, second]), tensor(np.zeros_like(first)), tensor(shifts)
+
+        value, gradient = self.novelty.maximum_gradient(tensor(atoms.numbers), tensor(atoms.positions),
+                                                        tensor(atoms.cell.complete().array)[None], tensor(atoms.pbc),
+                                                        [len(atoms)], search)
+        return value.item(), gradient.cpu().numpy()
 
 
 def load_local_novelty_batched(model_directory, device, *, base_loader, reference_path,

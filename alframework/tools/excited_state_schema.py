@@ -92,20 +92,23 @@ def gap_key_for_pair(lower_state: int, upper_state: int) -> str:
     return f"dE{lower}_{upper}"
 
 
-def ntk_energy_signals(state_names) -> dict[str, tuple[float, ...]]:
-    """The NTK scores of a model's energies and gaps, each with the coefficient of every state it combines.
+def ntk_signals(state_names, *, forces=(), hessian=False) -> dict[str, tuple[str, tuple[float, ...]]]:
+    """The NTK scores dynamics can be biased with, by the names acquisition reads.
 
-    Each score is the posterior standard deviation of one state's energy, or of the gap between two states, by the
-    name acquisition reads: ``ntk_energy`` for a one-state model, else ``ntk_energy_E0``, ``ntk_dE01`` and so on.
+    Each maps to the quantity whose posterior standard deviation it is and the coefficient of every state it combines:
+    the ``"energy"`` of a state or gap, and of a single state the ``"force_rms"`` and ``"force_max"`` in ``forces``,
+    and with ``hessian`` the ``"hessian"`` and ``"hvp_rms"``. A one-state model has no state suffix (``ntk_energy``).
     """
 
     states = range(len(state_names))
-    if len(states) == 1:
-        return {"ntk_energy": (1.0,)}
-    signals = {f"ntk_energy_{name}": tuple(float(state == index) for state in states)
-               for index, name in enumerate(state_names)}
+    signals = {}
+    for index, name in enumerate(state_names):
+        suffix = f"_{name}" if len(states) > 1 else ""
+        coefficients = tuple(float(state == index) for state in states)
+        for kind in ("energy", *forces, *(("hessian", "hvp_rms") if hessian else ())):
+            signals[f"ntk_{kind}{suffix}"] = kind, coefficients
     for lower, upper in combinations(states, 2):
-        signals[f"ntk_{gap_key_for_pair(lower, upper)}"] = tuple(
+        signals[f"ntk_{gap_key_for_pair(lower, upper)}"] = "energy", tuple(
             float((state == upper) - (state == lower)) for state in states)
     return signals
 

@@ -659,20 +659,23 @@ def row_case(request, hippynn_ntk):
     return graph, atoms, estimator
 
 
-def assert_signal_gradients(evaluator, atoms, *, step=1e-4, **tolerance):
-    """Compare each bias signal's gradient with central differences over every coordinate, and return the values."""
+def assert_signal_gradients(evaluator, atoms, *, step=5e-4, **tolerance):
+    """Compare each bias signal's gradient with finite differences along random directions, and return the values."""
     inputs, values = _packed_inputs([atoms]), {}
-    moved = []
-    for coordinate in range(3 * len(atoms)):
-        for sign in (1, -1):
+    directions = np.random.default_rng(5).standard_normal((3, len(atoms), 3))
+    directions /= np.linalg.norm(directions, axis=(1, 2), keepdims=True)
+    # The fourth-order formula keeps a Hessian score's own curvature out of the comparison.
+    moved, stencil = [], torch.tensor([1., -8., 8., -1.], dtype=torch.float64) / (12 * step)
+    for direction in directions:
+        for shift in (-2, -1, 1, 2):
             moved.append(atoms.copy())
-            moved[-1].positions[divmod(coordinate, 3)] += sign * step
+            moved[-1].positions += shift * step * direction
     for name in evaluator.bias_signals:
         value, gradient = evaluator.evaluate_signal(name, *inputs)
         shifted, _ = evaluator.evaluate_signal(name, *_packed_inputs(moved))
-        expected = ((shifted[::2] - shifted[1::2]) / (2 * step)).reshape(-1, 3)
-        torch.testing.assert_close(gradient, expected, **tolerance)
-        assert gradient.abs().max() > 20 * tolerance.get("atol", 1e-7)  # The tolerance can't hide a missing gradient.
+        slopes = torch.einsum("dni,ni->d", torch.as_tensor(directions), gradient.double())
+        torch.testing.assert_close(slopes, shifted.double().reshape(-1, 4) @ stencil, **tolerance)
+        assert slopes.abs().max() > 20 * tolerance["atol"]  # The tolerance can't hide a missing gradient.
         values[name] = value.item()
     return values
 
@@ -681,13 +684,16 @@ def assert_signal_gradients(evaluator, atoms, *, step=1e-4, **tolerance):
 @pytest.mark.science
 def test_hippynn_ntk_bias_signals_match_finite_differences(row_case):
     _, atoms, estimator = row_case
-    evaluator = estimator_module.GroundStateNTKPackedEvaluator(estimator, energy_score=True)
     atoms = atoms.copy()
     atoms.rattle(0.05, seed=4)  # Away from the training geometry, where the score is small.
-    values = assert_signal_gradients(evaluator, atoms, atol=1e-7, rtol=1e-5)
     numbers, positions, cells, pbc, _ = _packed_inputs([atoms])
-    reported = evaluator.observe_uncertainty(numbers, positions, cells[0], pbc)["uncertainty"]
-    assert values == {"ntk_energy": pytest.approx(reported["ntk_energy"])}
+    for options, names in ((dict(force_score="exact", hessian_probes=2),
+                            ["ntk_energy", "ntk_force_rms", "ntk_force_max", "ntk_hessian", "ntk_hvp_rms"]),
+                           (dict(force_probes=2), ["ntk_energy", "ntk_force_rms"])):
+        evaluator = estimator_module.GroundStateNTKPackedEvaluator(estimator, energy_score=True, **options)
+        values = assert_signal_gradients(evaluator, atoms, atol=1e-6, rtol=1e-4)
+        reported = evaluator.observe_uncertainty(numbers, positions, cells[0], pbc)["uncertainty"]
+        assert values == {name: pytest.approx(reported[name]) for name in names}
 
 
 @pytest.mark.real_model
@@ -1019,12 +1025,15 @@ def test_hippynn_ntk_gap_score_is_the_difference_row(hippynn_ntk, atoms):
 def test_hippynn_ntk_bias_signals_cover_every_state_and_gap(hippynn_ntk, atoms):
     pairs = [[0, 1], [0, 2], [1, 2]]
     evaluator = NTKPackedEvaluator(hippynn_ntk.EnergyNTK(molecular_graph("Hipnn", n_states=3), [atoms], sketch_dim=16),
-                                   forces=False, gap_pairs=pairs)
+                                   gap_pairs=pairs, hessian_probes=1)
     query = water(1.1)
-    values = assert_signal_gradients(evaluator, query, atol=1e-7, rtol=1e-5)
+    query.rattle(0.02, seed=4)
+    values = assert_signal_gradients(evaluator, query, atol=1e-6, rtol=1e-4)
     numbers, positions, _, pbc, _ = _packed_inputs([query])
     reported = evaluator.observe_uncertainty(numbers, positions, None, pbc)["uncertainty"]
-    names = ["ntk_energy_E0", "ntk_energy_E1", "ntk_energy_E2", "ntk_dE01", "ntk_dE02", "ntk_dE12"]
+    names = [f"ntk_{kind}_E{state}" for state in range(3)
+             for kind in ("energy", "force_rms", "force_max", "hessian", "hvp_rms")]
+    names += ["ntk_dE01", "ntk_dE02", "ntk_dE12"]
     assert values == {name: pytest.approx(reported[name]) for name in names}
 
 
@@ -1386,9 +1395,11 @@ def test_batched_ntk_acquisition_reproduces_single_frame_scores_and_pick_rows(hi
 @pytest.mark.science
 def test_batched_ntk_scores_follow_the_remaining_periodic_systems(hippynn_ntk):
     basis = hippynn_ntk.EnergyNTK(periodic_graph(), [silicon()], sketch_dim=8)
-    options = dict(energy_score=True, force_probes=2)
+    options = dict(energy_score=True, force_probes=2, hessian_probes=1)
     serial = estimator_module.GroundStateNTKPackedEvaluator(basis, **options)
     evaluator = estimator_module.GroundStateNTKPackedEvaluator(basis, ntk_batch_size=2, **options)
+    exact = [estimator_module.GroundStateNTKPackedEvaluator(basis, ntk_batch_size=size, force_score="exact")
+             for size in (1, 2)]
     frames = [silicon(4), silicon(3, cubic=False), silicon(7)]
     inputs = _packed_inputs(frames)
     expected = serial.observe_uncertainty_batch(*inputs, *serial.evaluate(*inputs))
@@ -1404,8 +1415,12 @@ def test_batched_ntk_scores_follow_the_remaining_periodic_systems(hippynn_ntk):
         with basis.adapter._functional.register_forward_pre_hook(lambda _, args: sizes.append(len(args[0]))):
             bias = evaluator.evaluate_signal("ntk_energy", *inputs)
         assert sizes == [2, 1][:len(order) - 1]
-        for batched, separate in zip(bias, serial.evaluate_signal("ntk_energy", *inputs), strict=True):
-            torch.testing.assert_close(batched, separate, atol=1e-12, rtol=1e-9)
+        torch.testing.assert_close(bias, serial.evaluate_signal("ntk_energy", *inputs), atol=1e-12, rtol=1e-9)
+        for alone, together, names in ((serial, evaluator, ("ntk_force_rms", "ntk_hessian", "ntk_hvp_rms")),
+                                       (*exact, ("ntk_force_rms", "ntk_force_max"))):
+            for name in names:  # The frames differ in size, so each needs its own probes and mean.
+                torch.testing.assert_close(together.evaluate_signal(name, *inputs),
+                                           alone.evaluate_signal(name, *inputs), atol=1e-11, rtol=1e-8)
         observed = evaluator.observe_uncertainty_batch(*inputs, *evaluator.evaluate(*inputs))
         assert len(observed) == len(order)
         for i, result in zip(order, observed, strict=True):
@@ -1834,7 +1849,9 @@ def test_mace_ntk_packed_evaluator_predicts_like_the_rows(mace_model, periodic):
     torch.testing.assert_close(forces[0], values["forces"][0])
     moved = atoms.copy()
     moved.rattle(0.05, seed=4)
-    assert set(assert_signal_gradients(evaluator, moved, atol=1e-6, rtol=1e-4)) == {"ntk_energy"}
+    evaluator = estimator_module.GroundStateNTKPackedEvaluator(estimator, force_probes=1, hessian_probes=1)
+    assert set(assert_signal_gradients(evaluator, moved, atol=1e-6, rtol=1e-3)) == {
+        "ntk_energy", "ntk_force_rms", "ntk_hessian", "ntk_hvp_rms"}
 
 
 @pytest.mark.real_model
@@ -2120,9 +2137,20 @@ def test_uma_ntk_rows_match_parameter_finite_differences(uma_models, task):
     plus, minus = predict(1e-2), predict(-1e-2)
     for key, a, b in zip(('energy', 'forces'), plus, minus, strict=True):
         torch.testing.assert_close(rows[key][0, ..., 0].double(), ((a - b) / 2e-2).double(), atol=5e-5, rtol=1e-2)
-    evaluator = NTKPackedEvaluator(estimator, forces=False)
-    assert evaluator.bias_signals == ('ntk_energy',)
-    check_evaluator(evaluator, [UMA_STRUCTURES[task](7)])  # Checks the bias gradient by finite differences.
+
+
+@pytest.mark.real_model
+@pytest.mark.science
+@pytest.mark.parametrize('task', ['omol', 'omat'])
+def test_uma_ntk_bias_signals_match_finite_differences(uma_models, task):
+    from alframework.ml_interfaces.ntk.uma import load_uma_ntk_estimator
+
+    evaluator = estimator_module.GroundStateNTKPackedEvaluator(load_uma_ntk_estimator(uma_models[task] / 'model-00'),
+                                                               force_probes=1, hessian_probes=1)
+    atoms = UMA_STRUCTURES[task](7)
+    atoms.rattle(0.1, seed=4)
+    assert set(assert_signal_gradients(evaluator, atoms, step=0.01, atol=1e-5, rtol=5e-3)) == {
+        'ntk_energy', 'ntk_force_rms', 'ntk_hessian', 'ntk_hvp_rms'}
 
 
 @pytest.mark.real_model

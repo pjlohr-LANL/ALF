@@ -108,7 +108,8 @@ engines. The settings specific to this engine are:
        ``lammps.mliap_member``.
    * - ``MLMD_calculator_options``
      - Optional. A well (``well_params``) and Uncertainty-Driven Dynamics (``udd_bias_weight``,
-       ``udd_bias_eps``), with the same formulas as the other engines. The bias uses the ensemble energy spread.
+       ``udd_bias_eps``), with the same formulas as the other engines. The bias uses the ensemble energy spread,
+       the only ``udd_bias_signal`` this engine accepts.
    * - ``lammps.commands``
      - Optional. LAMMPS commands, run after ALF has set up the box, atoms, potential, integrator and thermostat,
        and before the dynamics. See :ref:`samplers-lammps`.

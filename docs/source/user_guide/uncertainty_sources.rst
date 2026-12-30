@@ -252,7 +252,7 @@ The inputs use the same packed geometry as ``evaluate``, with unbiased energies
 and forces on the engine device. Return one observation mapping per structure in
 the same order. This hook takes precedence if both observation hooks are present.
 
-A packed evaluator can also drive the dynamics with its uncertainty. See
+A packed evaluator or ASE calculator can also bias the dynamics with its scores. See
 :ref:`samplers-udd-model-signal` for the sampler settings and
 :ref:`extending-models` for the method it needs.
 
@@ -285,6 +285,8 @@ synthetic structures.
    python examples/atom_resolved_uncertainty/replay.py
 
 To use these values, name them as acquisition terms; see :ref:`acquisition-named-terms`.
+
+.. _uncertainty-local-novelty:
 
 Local Environment Novelty
 -------------------------
@@ -330,6 +332,9 @@ For ASE, a custom ``ase_calculator`` loader can return a list with one
 ``LocalEnvironmentNovelty(reference_structures, device=device)`` from
 ``alframework.samplers.local_novelty``. The ASE wrapper uses the same radial
 descriptor and nearest-reference scoring with ASE's neighbor search.
+
+Both can also steer the dynamics toward unfamiliar environments, with
+``udd_bias_signal`` set to ``local_novelty_max``. See :ref:`samplers-udd-model-signal`.
 
 .. _uncertainty-ntk:
 

@@ -34,12 +34,20 @@ energies, forces)`` receives the packed geometry and unbiased member predictions
 at a check and returns one observation mapping per structure in batch order.
 The batched hook takes precedence over the single-structure hook.
 
-A packed evaluator can also bias dynamics with an uncertainty of its own (``MLMD_calculator_options.udd_bias_signal``).
-It lists the names it supports in ``bias_signals`` and implements ``evaluate_signal(name, numbers, positions, cells,
-pbc, counts)``, which the packed engines call after every ``evaluate`` of biased dynamics. The method returns the
-uncertainty as a tensor ``[n_systems]`` and its gradient in the positions as ``[n_atoms, 3]``, in the uncertainty's
-unit and that unit per Angstrom. The engine applies the weight and sign. Use the names the evaluator reports to
-acquisition, so that one name means one quantity in both places.
+Dynamics can be biased with the spread of an ensemble's energies, gaps or forces without anything more from the
+evaluator (``MLMD_calculator_options.udd_bias_signal``, see :mod:`alframework.samplers.engines.bias_signals`). Two
+optional methods make the bias on a force spread cheaper or exact. ``member_forces(member, numbers, positions, cells,
+pbc, counts)`` evaluates one member's forces alone. ``force_response(slopes, numbers, positions, cells, pbc, counts)``
+returns the gradient in the positions of ``(slopes * forces).sum()`` at fixed ``slopes`` ``[n_models, n_atoms, 3]``.
+A state-resolved evaluator takes a ``state`` keyword in both.
+
+To bias with an uncertainty of its own, an evaluator lists the names it supports in ``bias_signals`` and implements
+``evaluate_signal(name, numbers, positions, cells, pbc, counts)``, which the engines call after every ``evaluate`` of
+biased dynamics. The method returns the uncertainty as a tensor ``[n_systems]`` and its gradient in the positions as
+``[n_atoms, 3]``, in the uncertainty's unit and that unit per Angstrom. The engine applies the weight and sign. Use
+the names the evaluator reports to acquisition, so that one name means one quantity in both places.
+:func:`differentiate_signal` does this for any uncertainty written in PyTorch. An ASE calculator does the same with
+``evaluate_signal(name, atoms)``, which returns a number and an ``[n_atoms, 3]`` array.
 """
 
 from collections.abc import Mapping
@@ -165,6 +173,40 @@ def member_atomic_uncertainty(results, n_atoms):
             reported.setdefault(name, []).append(array)
     return {name: np.add.reduce([array / len(arrays) for array in arrays])
             for name, arrays in reported.items()}
+
+
+def calculator_signals(calculators):
+    """The uncertainties of their own that ASE calculators can bias dynamics with, in the order first listed."""
+    return tuple(dict.fromkeys(name for calculator in calculators for name in getattr(calculator, "bias_signals", ())))
+
+
+def calculator_signal(calculators, name, atoms):
+    """One such uncertainty and its gradient ``[n_atoms, 3]``, averaged over the members that supply it, as
+    :func:`member_uncertainty` averages the values they report."""
+    reported = [calculator.evaluate_signal(name, atoms) for calculator in calculators
+                if name in getattr(calculator, "bias_signals", ())]
+    gradient = np.mean([np.asarray(gradient, dtype=float) for _, gradient in reported], axis=0)
+    if gradient.shape != (len(atoms), 3):
+        raise ValueError(f"evaluate_signal({name!r}) returned a gradient of shape {gradient.shape} for {len(atoms)} "
+                         "atoms. Supply one vector per atom.")
+    return float(np.mean([float(value) for value, _ in reported])), gradient
+
+
+def differentiate_signal(uncertainty, positions):
+    """Values ``[n_systems]`` of an uncertainty and their gradient in ``positions`` ``[n_atoms, 3]``, as
+    ``evaluate_signal`` returns them.
+
+    ``uncertainty(positions)`` computes the values with PyTorch. Each may depend only on its own system's atoms.
+    """
+    import torch
+
+    with torch.inference_mode(False), torch.enable_grad():
+        positions = positions.detach().clone().requires_grad_(True)
+        values = uncertainty(positions)
+        gradient = None
+        if values.requires_grad:
+            gradient, = torch.autograd.grad(values.sum(), positions, allow_unused=True)
+    return values.detach(), torch.zeros_like(positions) if gradient is None else gradient
 
 
 def add_observed_uncertainty(prediction, evaluator, frames):

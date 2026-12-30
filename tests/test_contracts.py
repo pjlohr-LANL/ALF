@@ -159,6 +159,38 @@ def test_an_evaluator_whose_bias_gradient_is_not_the_gradient_of_its_uncertainty
         check_evaluator(OwnBias(), structures)
 
 
+@pytest.mark.parametrize("mistake, message", [
+    (None, None), ("member", "member_forces.0"), ("sign", "force_response.*gradient of"), ("shape", "force_response"),
+])
+def test_an_ensemble_whose_force_response_is_not_the_change_of_its_forces_is_named(mistake, message):
+    torch = pytest.importorskip("torch")
+    stiffness = [1.0, 1.5]
+
+    class Tethers:
+        """Members with E = k sum |r|^4 / 4, so that F = -k |r|^2 r."""
+        n_models = 2
+
+        def member_forces(self, member, numbers, positions, cells, pbc, counts):
+            return -stiffness[member] * positions * positions.square().sum(1, keepdim=True)
+
+        def evaluate(self, numbers, positions, cells, pbc, counts):
+            order = (1, 0) if mistake == "member" else (0, 1)
+            forces = [self.member_forces(member, numbers, positions, cells, pbc, counts) for member in order]
+            return positions.new_zeros(2, len(counts)), torch.stack(forces)
+
+        def force_response(self, slopes, numbers, positions, cells, pbc, counts):
+            weighted = (slopes * slopes.new_tensor(stiffness)[:, None, None]).sum(0)
+            square, along = positions.square().sum(1, keepdim=True), (weighted * positions).sum(1, keepdim=True)
+            response = -(square * weighted + 2 * along * positions)
+            return {"sign": -response, "shape": response.T}.get(mistake, response)
+
+    if mistake is None:
+        assert len(check_evaluator(Tethers(), [WATER, SPRING_WATER[:2]])) == 2
+        return
+    with pytest.raises(ContractError, match=message):
+        check_evaluator(Tethers(), [WATER, SPRING_WATER[:2]])
+
+
 @pytest.mark.parametrize("wrong", ["value", "moved", "dropped", "negative infinity", "array"])
 def test_an_evaluator_with_wrong_minimum_distances_is_named(wrong):
     """A wrong distance, and distances that ignore that the atoms moved or that a structure left."""

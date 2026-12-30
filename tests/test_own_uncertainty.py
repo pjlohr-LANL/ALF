@@ -134,35 +134,58 @@ def _biased(signal, engine="torchsim", weight=-0.45, **settings):
     return {"acquisition": OWN, "driver": {"engine": engine}, "MLMD_calculator_options": options, **settings}
 
 
+ENSEMBLE_LOADER = "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"
+STATES = dict(STATES_NTK, batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble")
+CURVATURE = {"hessian_probes": 2}
+
+
 @pytest.mark.parametrize("config", [
     _biased("ntk_energy", batched_calculator=NTK_LOADER),
-    _biased("ntk_energy", "alchemi", batched_calculator=MACE_NTK_LOADER),
-    _biased("ntk_energy_E1", **STATES_NTK),
-    _biased("ntk_dE01", **STATES_NTK),
-    _biased("own_score", batched_calculator="worker_only.custom_loader"),  # Only the worker can ask this model.
-    _biased("ntk_energy", "ase", weight=0),
-    _biased("Es", "ase"),
-], ids=["ground-state", "mace", "state", "gap", "custom", "disabled", "ensemble"])
+    _biased("ntk_force_rms", "alchemi", batched_calculator=MACE_NTK_LOADER),
+    _biased("ntk_force_max", batched_calculator=NTK_LOADER, batched_calculator_options={"force_score": "exact"}),
+    _biased("ntk_hvp_rms", batched_calculator=NTK_LOADER, batched_calculator_options=CURVATURE),
+    _biased("ntk_force_max_E1", **STATES_NTK),
+    _biased("ntk_dE01", "ase", **STATES_NTK),
+    _biased("own_score", batched_calculator="worker_only.custom_loader"),  # Only the worker can ask these models.
+    _biased("own_score", "ase", ase_calculator="worker_only.custom_loader"),
+    _biased("ntk_energy", "lammps", weight=0),
+    _biased("Es", "lammps"),
+    _biased("Fsmax", "ase"),
+    _biased("Fsrms", batched_calculator=ENSEMBLE_LOADER),
+    _biased("ensemble_hessian", batched_calculator=ENSEMBLE_LOADER, batched_calculator_options=CURVATURE),
+    _biased("F0_stdev_rms", "ase", **STATES),
+    _biased("dE01_stdev", **STATES),
+    _biased("gap_std", gap_uncertainty={"pair": [0, 1]}, **STATES),
+    _biased("ensemble_hvp_rms_dE01", **{**STATES, "batched_calculator_options": {
+        **STATES["batched_calculator_options"], **CURVATURE, "hessian_targets": ["dE01"]}}),
+    _biased("local_novelty_max", batched_calculator="alframework.samplers.local_novelty.load_local_novelty_batched",
+            batched_calculator_options={"base_loader": ENSEMBLE_LOADER, "reference_path": "reference.xyz"}),
+], ids=lambda config: config["MLMD_calculator_options"]["udd_bias_signal"])
 def test_a_bias_the_model_supplies_passes_the_startup_check(config):
     validate_task_config(mlmd_trajectories_task, config, {})
 
 
 @pytest.mark.parametrize("config, message", [
-    (_biased("ntk_force_rms", batched_calculator=NTK_LOADER), r"load_hippynn_ground_state_ntk.*\['ntk_energy'\]"),
-    (_biased("ntk_energy", **STATES_NTK), r"\['ntk_energy_E0', 'ntk_energy_E1', 'ntk_dE01'\]"),
-    (_biased("ntk_energy", batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"),
-     "load_hippynn_batched_ensemble.*such as an NTK loader"),
-    (_biased("ntk_energy"), "ase_calculator ensemble cannot.*batched_calculator that provides it"),
-    (_biased("ntk_energy", "ase"), "driver.engine 'ase' cannot.*'torchsim' or 'alchemi'"),
-    (_biased("ntk_energy_E1", "ase", **STATES_NTK), "driver.engine 'ase' cannot"),
-    (_biased("ntk_energy", "lammps"), "LAMMPS engine cannot"),
+    (_biased("ntk_force_max", batched_calculator=NTK_LOADER),
+     r"load_hippynn_ground_state_ntk.*\['ntk_energy', 'ntk_force_rms'\]"),
+    (_biased("ntk_force_rms", batched_calculator=NTK_LOADER, batched_calculator_options={"force_score": "selected"}),
+     r"\['ntk_energy'\]"),
+    (_biased("ntk_energy", **STATES_NTK), "'ntk_energy_E0'.*'ntk_energy_E1'.*'ntk_dE01'"),
+    (_biased("Es", batched_calculator=NTK_LOADER), "cannot bias.*udd_bias_signal='Es'"),
+    (_biased("ntk_energy", batched_calculator=ENSEMBLE_LOADER),
+     "load_hippynn_batched_ensemble.*'Fsrms'.*loads an NTK basis"),
+    (_biased("ensemble_hessian", batched_calculator=ENSEMBLE_LOADER), "positive hessian_probes"),
+    (_biased("gap_std", **STATES), "'dE01_stdev'.*Set gap_uncertainty"),
+    (_biased("E1_stdev", batched_calculator=ENSEMBLE_LOADER), "cannot.*'E1_stdev'"),
+    (_biased("ntk_energy"), "ase_calculator ensemble cannot.*mlmd_trajectories_task with a batched_calculator"),
+    (_biased("Fs", "lammps"), "LAMMPS engine cannot.*'torchsim' or 'alchemi'"),
     (_biased("ntk_energy", weight=None), "udd_bias_signal='ntk_energy' needs udd_bias_weight"),
     (_biased(["ntk_energy"], batched_calculator=NTK_LOADER), "must name an uncertainty"),
     ({"acquisition": OWN, "driver": {"engine": "torchsim"}, "batched_calculator": NTK_LOADER, "sampling_windows": [
         {"until_stored_labels": 10}, {"MLMD_calculator_options": {"udd_bias_weight": 1, "udd_bias_signal": "ntk_hessian"}}]},
      "cannot.*udd_bias_signal='ntk_hessian'"),
-], ids=["score", "state-name", "ensemble-loader", "no-loader", "ase", "ase-states", "lammps", "no-weight", "type",
-        "later-window"])
+], ids=["score", "no-forces", "state-name", "one-model", "ensemble-loader", "no-probes", "no-pair", "no-states",
+        "no-loader", "lammps", "no-weight", "type", "later-window"])
 def test_a_bias_nothing_supplies_stops_the_run_at_startup(config, message):
     with pytest.raises(ValueError, match=message):
         validate_task_config(mlmd_trajectories_task, config, {})
@@ -561,6 +584,27 @@ def test_local_novelty_scores_are_invariant_to_moving_the_atoms(pbc):
     if any(pbc):
         moved.positions[0] += query.cell[0]
     np.testing.assert_allclose(novelty.score_atoms(moved), novelty.score_atoms(query)[[2, 0, 1]], atol=1e-6)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('pbc', [(False, False, False), (True, True, False), (True, True, True)])
+def test_local_novelty_bias_gradient_matches_finite_differences(pbc):
+    _, query, novelty = novelty_case(pbc)
+    from ase.calculators.lj import LennardJones
+    from alframework.samplers.local_novelty import LocalNoveltyCalculator
+
+    calculator = LocalNoveltyCalculator(LennardJones(), novelty)
+    value, gradient = calculator.evaluate_signal('local_novelty_max', query)
+    assert value == pytest.approx(novelty.score_atoms(query).max(), abs=1e-6)
+    direction, step = np.random.default_rng(3).standard_normal(gradient.shape), 0.01
+    ends = []
+    for sign in (1, -1):
+        moved = query.copy()
+        moved.positions += sign * step * direction
+        ends.append(novelty.score_atoms(moved).max())
+    slope = (gradient * direction).sum()
+    assert abs(slope) > 0.05
+    assert slope == pytest.approx((ends[0] - ends[1]) / (2 * step), rel=0.02)
 
 
 def test_local_novelty_refuses_a_missing_element():

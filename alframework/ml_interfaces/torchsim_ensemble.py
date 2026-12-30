@@ -50,6 +50,11 @@ class TorchSimBatchedEnsemble:
         return packed_state(numbers, positions, cells, pbc, counts, device=self.device, dtype=self.dtype,
                             charge=self.charge, spin=self.spin)
 
+    def member_forces(self, member, numbers, positions, cells, pbc, counts):
+        """One member's forces, for a bias on the members' force spread."""
+        output = self._members[member](self.state(numbers, positions, cells, pbc, counts))
+        return output['forces'].detach().reshape(len(positions), 3)
+
     def evaluate(self, numbers, positions, cells, pbc, counts):
         torch = self._torch
         state = self.state(numbers, positions, cells, pbc, counts)

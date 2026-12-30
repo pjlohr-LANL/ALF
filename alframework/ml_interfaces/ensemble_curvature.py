@@ -2,6 +2,7 @@
 
 Use a common set of directions to compare signed Hessian-vector products at a fixed geometry.
 Only one member's derivative graph is needed at a time. PyTorch is imported only for scoring.
+For biased dynamics, the module also differentiates these scores and the members' force spread.
 """
 
 import math
@@ -165,6 +166,68 @@ def _position_derivative(value, positions, direction=None, **options):
         if derivative is not None:
             return derivative
     return torch.zeros_like(positions)
+
+
+def force_response(energies, positions, slopes):
+    """The gradient in ``positions`` of (slopes · F).sum(), for member forces F = -∂E/∂x and fixed ``slopes``.
+
+    ``energies()`` yields the member energies as for :func:`ensemble_curvature`. ``slopes`` is ``[members, atoms, 3]``.
+    """
+    total = positions.new_zeros(positions.shape)
+    for energy, slope in zip(energies(), slopes, strict=True):
+        gradient = _position_derivative(energy.sum(), positions, create_graph=True)
+        total -= _position_derivative(gradient, positions, slope.to(positions))
+    return total
+
+
+def curvature_gradient(energies, positions, counts, probes, seed, method=DEFAULT_HESSIAN_PROBE_METHOD, *, target=None):
+    """The ``ensemble_hvp_rms`` score of each frame and its gradient ``[atoms, 3]``, along the same directions.
+
+    With products h_m = H_m v and their mean h̄, the score s = sqrt(mean (h_m - h̄)²) has slope (h_m - h̄) / s in h_m, up
+    to the number averaged. A first pass finds the slopes, and a second differentiates slope · h_m for one member at a
+    time, a third derivative of its energy. ``target`` is a ``(name, states)`` item of :func:`curvature_targets`.
+    """
+    import torch
+
+    counts = tuple(map(int, counts))
+    targets = None if target is None else dict([target])
+    directions = torch.cat(list(_probe_blocks(counts, probes, seed, positions, method)))
+
+    def gradients():
+        for energy in energies():
+            [value] = _observables(energy, targets)
+            yield _position_derivative(value.sum(), positions, create_graph=True)
+
+    products = torch.stack([torch.stack(list(_products(gradient, positions, directions, False)))
+                            for gradient in gradients()])
+    deviations = products - products.mean(0)
+    # A complete set of axes is shorter than the requested count. Smaller frames have zero directions after it.
+    averaged = [3 * n * (min(probes, 3 * n) if method == "orthogonal" else probes) for n in counts]
+    squared = torch.stack([frame.sum() for frame in deviations.square().split(counts, dim=2)])
+    scores = (squared / (len(products) * squared.new_tensor(averaged))).sqrt()
+    scale = torch.where(scores > 0, 1 / (len(products) * scores.new_tensor(averaged) * scores), 0)
+    scale = scale.repeat_interleave(torch.as_tensor(counts, device=positions.device))[:, None]
+    total = positions.new_zeros(positions.shape)
+    for gradient, slopes in zip(gradients(), deviations * scale, strict=True):
+        for direction, slope in zip(directions, slopes, strict=True):
+            product = _position_derivative(gradient, positions, direction, create_graph=True)
+            total += _position_derivative(product, positions, slope, retain_graph=True)
+    if not (scores.isfinite().all() and total.isfinite().all()):
+        raise FloatingPointError("Nonfinite ensemble curvature gradient. Check the model derivatives and geometry.")
+    return scores, total
+
+
+def curvature_signal_gradient(name, energies, positions, counts, settings, targets=None):
+    """One of :func:`curvature_signals` for each frame, in eV/Å² (eV²/Å² for a half-squared gap), and its gradient."""
+    key = next(key for key in ENSEMBLE_CURVATURE_SIGNALS if name.startswith(key))
+    target = None if targets is None else (name[len(key) + 1:], targets[name[len(key) + 1:]])
+    scores, gradient = curvature_gradient(energies, positions, counts, *settings, target=target)
+    if key == "ensemble_hessian":
+        # Per Hessian element: 3N times as many as product components.
+        scale = scores.new_tensor([1 / math.sqrt(3 * n) for n in counts])
+        scores = scores * scale
+        gradient = gradient * scale.repeat_interleave(scores.new_tensor(counts).long())[:, None]
+    return scores, gradient
 
 
 def _products(gradient, positions, directions, more_targets):

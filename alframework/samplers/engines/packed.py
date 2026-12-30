@@ -2,9 +2,9 @@
 
 Optional engine libraries are imported by their adapters only. This module
 keeps the existing MLMD formulas and NumPy streams common to both engines.
-Every engine can bias dynamics with the ensemble energy spread. The packed
-engines also take a signal the evaluator differentiates itself, such as the
-NTK energy uncertainty of one model (``udd_bias_signal``).
+Dynamics can be biased with any uncertainty whose gradient the ensemble or
+the evaluator supplies (``udd_bias_signal``, see
+:mod:`alframework.samplers.engines.bias_signals`).
 Cells are stored with lattice vectors as columns internally; the evaluator
 and ASE boundary always receive row-vector cells.
 """
@@ -44,9 +44,11 @@ from ase.io.trajectory import Trajectory
 
 from alframework.ml_interfaces.ensemble_inference import (ASEEnsembleEvaluator, add_observed_uncertainty,
                                                           atomic_uncertainty_batch, batched_uncertainty_observations,
+                                                          calculator_signal, calculator_signals,
                                                           merge_uncertainty_observations, minimum_distance_array)
 from alframework.tools.geometry import batched_minimum_distances, minimum_distance
 from alframework.samplers.engines import biases
+from alframework.samplers.engines.bias_signals import evaluator_signals, signal_gradient
 from alframework.tools.gap_seeking import gap_seeking_energy_forces
 from alframework.tools.velocities import has_fixed_atoms, require_fix_atoms_only
 
@@ -60,16 +62,31 @@ class ASECalculatorBatch:
     def __init__(self, calculators):
         self.evaluator = ASEEnsembleEvaluator(calculators)
         self.n_models = self.evaluator.n_models
+        self.bias_signals = calculator_signals(self.evaluator.calculators)
 
-    def evaluate(self, numbers, positions, cells, pbc, counts):
-        import torch
+    @staticmethod
+    def _atoms_list(numbers, positions, cells, pbc, counts):
         from ase import Atoms
         numbers, positions, cells = numbers.cpu().numpy(), positions.detach().cpu().numpy(), cells.cpu().numpy()
         offsets = np.cumsum([0, *counts])
-        atoms_list = [Atoms(numbers=numbers[start:end], positions=positions[start:end], cell=cell,
-                            pbc=np.asarray(pbc.cpu() if hasattr(pbc, "cpu") else pbc))
-                      for start, end, cell in zip(offsets[:-1], offsets[1:], cells)]
-        prediction = self.evaluator.predict(atoms_list)
+        return [Atoms(numbers=numbers[start:end], positions=positions[start:end], cell=cell,
+                      pbc=np.asarray(pbc.cpu() if hasattr(pbc, "cpu") else pbc))
+                for start, end, cell in zip(offsets[:-1], offsets[1:], cells)]
+
+    def member_forces(self, member, *geometry):
+        import torch
+        calculator = self.evaluator.calculators[member]
+        return torch.as_tensor(np.concatenate([calculator.get_forces(atoms) for atoms in self._atoms_list(*geometry)]))
+
+    def evaluate_signal(self, name, *geometry):
+        import torch
+        rows = [calculator_signal(self.evaluator.calculators, name, atoms) for atoms in self._atoms_list(*geometry)]
+        values, gradients = zip(*rows)
+        return torch.as_tensor(values), torch.as_tensor(np.concatenate(gradients))
+
+    def evaluate(self, *geometry):
+        import torch
+        prediction = self.evaluator.predict(self._atoms_list(*geometry))
         # The members' own uncertainty, one dict per system, which the engine passes on (see PackedMLMDEngine).
         self.last_uncertainty = prediction.get("uncertainty")
         self.last_atomic_uncertainty = prediction.get("atomic_uncertainty")
@@ -110,7 +127,7 @@ class PackedMLMDEngine:
             if enabled:
                 atoms.set_constraint(FixCom())
         self._options = biases.calculator_options(calculator_options, self.engine_name, n_models=self.n_models,
-                                                  model_signals=getattr(self.evaluator, "bias_signals", ()))
+                                                  signals=evaluator_signals(self.evaluator))
         self._rngs = list(rngs)
         self._temperatures = [float(value) for value in temperatures_K]
         self._dt = float(dt) * units.fs
@@ -266,7 +283,7 @@ class PackedMLMDEngine:
         return torch.isfinite(energy) & (torch.zeros_like(energy).index_add_(0, system_idx, bad_atoms) == 0)
 
     def _signal_bias(self, systems):
-        """The bias energy and forces of ``udd_bias_signal``, a score the evaluator differentiates itself.
+        """The bias energy and forces of a ``udd_bias_signal`` other than the ensemble energy spread.
 
         ``systems`` marks those with finite predictions. The engine is about to drop the others, and scoring them
         could raise an error for the whole batch.
@@ -278,9 +295,14 @@ class PackedMLMDEngine:
         if not counts:
             return energy_bias, force_bias
         atoms = systems[state.system_idx]
-        values, gradients = self.evaluator.evaluate_signal(
-            signal, state.atomic_numbers[atoms], state.positions[atoms], state.cell.transpose(-1, -2)[systems],
-            self._pbc, counts)
+        energies, forces = self._members
+        states = self._state_members
+        if states is not None:
+            state_energies, state_forces = states
+            states = (state_energies.to(self.device)[:, :, systems], state_forces.to(self.device)[:, :, atoms])
+        values, gradients = signal_gradient(
+            self.evaluator, signal, state.atomic_numbers[atoms], state.positions[atoms],
+            state.cell.transpose(-1, -2)[systems], self._pbc, counts, energies[:, systems], forces[:, atoms], states)
         if values.shape != (len(counts),) or gradients.shape != (sum(counts), 3):
             raise ValueError(f"evaluate_signal({signal!r}) returned shapes {tuple(values.shape)} and "
                              f"{tuple(gradients.shape)} for {len(counts)} systems with {sum(counts)} atoms. "

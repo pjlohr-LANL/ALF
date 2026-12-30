@@ -97,16 +97,11 @@ class Posterior:
         """Return λ rᵀ (A + λI)⁻¹ r for rows ``[..., p]``, with shape ``[...]``."""
         return self.ridge * self.whiten(rows).square().sum(-1)
 
-    def deviation(self, rows):
-        """Return the standard deviation σ of each row r in ``[..., p]`` and ∂σ/∂r = λ (A + λI)⁻¹ r / σ.
-
-        The gradient is zero where σ is zero, which has no defined slope.
-        """
+    def variance_slope(self, rows):
+        """Return the variance of each row r in ``[m, p]`` and its slope 2 λ (A + λI)⁻¹ r."""
         whitened = self.whiten(rows)
-        deviation = (self.ridge * whitened.square().sum(-1)).sqrt()
-        solved = torch.linalg.solve_triangular(self.factor.T, whitened.reshape(-1, self.width).T, upper=True).T
-        scale = torch.where(deviation > 0, self.ridge / deviation, 0)
-        return deviation, solved.reshape(rows.shape) * scale[..., None]
+        solved = torch.linalg.solve_triangular(self.factor.T, whitened.T, upper=True).T
+        return self.ridge * whitened.square().sum(-1), 2 * self.ridge * solved
 
     def basis_id(self, metadata):
         digest = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode())

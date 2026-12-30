@@ -58,9 +58,11 @@ from alframework.samplers.adaptive_ntk import HESSIAN_SCORES
 # Keep the old paths importable, including for previously pickled calculators.
 from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _PredictedMember,
                                              _StateMeanCalculator, has_fixed_atoms)
-from alframework.samplers.engines.biases import ENSEMBLE_ENERGY, sampler_udd
+from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, spread_names
+from alframework.samplers.engines.biases import sampler_udd
 from alframework.samplers.engines.factory import BUILT_IN_ENGINES, engine_class as named_engine_class, make_engine
-from alframework.samplers.mlmd_sampling import NONPERIODIC_DENSITY, langevin_friction, validate_ase_curvature
+from alframework.samplers.mlmd_sampling import (NONPERIODIC_DENSITY, ase_ensemble_signals, langevin_friction,
+                                                validate_ase_curvature)
 from alframework.tools.gap_seeking import adjacent_pairs, gap_seeking_settings, select_trigger
 from alframework.tools.geometry import minimum_distance
 from alframework.tools.molecules import MoleculesObject
@@ -70,7 +72,7 @@ from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_
 from alframework.tools.annealing import annealing_schedule, check_step as md_check_step, md_steps
 from alframework.tools.capabilities import supports
 from alframework.tools.config import finite_float, integer, load_module_from_config, load_module_from_string
-from alframework.tools.excited_state_schema import derive_state_property_table, ntk_energy_signals
+from alframework.tools.excited_state_schema import derive_state_property_table, ntk_signals
 from alframework.tools.sampling_windows import validated_windows
 from alframework.tools.tasks import alf_task
 from alframework.tools.velocities import initialize_velocities, kinetic_temperature, seeded_rng
@@ -981,33 +983,44 @@ def _validate_gap_loader(config, loader, options):
                          f"Choose two states from 0 to {len(states) - 1}.")
 
 
-def _bias_signals(path, options):
-    """The signals a loader's model can bias dynamics with. None for a custom loader, which only the worker can ask."""
+def _loader_signals(path, options, gap_pair):
+    """What ALF's own loaders can bias dynamics with. None for a custom loader, which only the worker can ask."""
     if _external_loader(path):
         return None
+    if path == _LOCAL_NOVELTY:
+        return ('local_novelty_max',)
     if path in _GROUND_STATE_NTK_LOADERS:
-        return tuple(ntk_energy_signals(('energy',)))
+        forces = {'projected': ('force_rms',), 'exact': ('force_rms', 'force_max')}
+        return tuple(ntk_signals(('energy',), forces=forces.get(options.get('force_score', 'projected'), ()),
+                                 hessian=bool(options.get('hessian_probes'))))
     if path == _EXCITED_NTK:
-        states = derive_state_property_table(options['properties_list'])
-        return tuple(ntk_energy_signals([state['energy_key'] for state in states]))
-    return ()
+        scores = options.get('scores') or {}
+        exact = scores.get('forces') or (scores.get('forces') is None and not scores.get('force_probes'))
+        forces = ('force_rms', 'force_max') if exact else ('force_rms',) if scores.get('force_probes') else ()
+        states = [state['energy_key'] for state in derive_state_property_table(options['properties_list'])]
+        return tuple(ntk_signals(states, forces=forces, hessian=bool(scores.get('hessian_probes'))))
+    excited = supports(load_module_from_string(path), 'evaluate_states')
+    n_states = len(derive_state_property_table(options['properties_list'])) if excited else 0
+    curvature = curvature_signals(options.get('hessian_targets')) if options.get('hessian_probes') else ()
+    return spread_names(n_states, gap_pair if excited else None) + curvature
 
 
 def _check_bias_signal(config):
-    """Refuse a bias on the model's own uncertainty that the engine or model can't supply, in any sampling window."""
+    """Refuse a bias on an uncertainty that the engine or model can't supply, in any sampling window."""
     for window in validated_windows(config) or [{}]:
         settings = {**config, **window}
-        udd = sampler_udd(settings)
-        if not udd.weight or udd.signal == ENSEMBLE_ENERGY:
+        if not sampler_udd(settings).weight:
             continue
         engine, loader = driver_settings(config)['engine'], config.get('batched_calculator')
         if not getattr(named_engine_class(engine), 'biases_with_model_signals', False):
-            sampler_udd(settings, model_signals=(), source=f'driver.engine {engine!r}')
+            source, signals = f'driver.engine {engine!r}', (ENSEMBLE_ENERGY,)
         elif loader is None:
-            sampler_udd(settings, model_signals=(), source='The ase_calculator ensemble')
+            source, signals = 'The ase_calculator ensemble', ase_ensemble_signals(config)
         else:
-            sampler_udd(settings, model_signals=_bias_signals(loader, config.get('batched_calculator_options') or {}),
-                        source=f'batched_calculator {loader!r}')
+            source, states = f'batched_calculator {loader!r}', state_settings(config)
+            signals = _loader_signals(loader, config.get('batched_calculator_options') or {},
+                                      states and states['gap_pair'])
+        sampler_udd(settings, signals=signals, source=source)
 
 
 def _validate_batched_calculator(config, master_config):

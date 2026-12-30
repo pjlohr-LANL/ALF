@@ -474,8 +474,8 @@ its selected state, and ``Es`` and ``Fs`` uncertainty is measured on that state.
        :doc:`acquisition`.
    * - ``MLMD_calculator_options``
      - Optional ``well_params`` and ``udd_bias_weight``, as in :doc:`samplers`. They
-       act on the selected state's member energies and forces, unless ``udd_bias_signal``
-       names an uncertainty of the model's own. Screening and uncertainty still read
+       act on the selected state's member energies and forces. ``udd_bias_signal`` can instead
+       name the uncertainty of any state or gap (:ref:`samplers-udd-model-signal`). Screening and uncertainty still read
        unbiased predictions.
 
 Limits:
@@ -570,8 +570,8 @@ settings match. An older cache without a recorded split is rebuilt from the mani
 shards moved, pass their paths in manifest order as ``batched_calculator_options.shards``. ALF verifies
 the file checksums.
 
-To bias the dynamics with the uncertainty of a state's energy or of a gap, set ``udd_bias_signal`` to a score
-such as ``ntk_dE12``; see :ref:`samplers-udd-model-signal`.
+To bias the dynamics with one of these scores, set ``udd_bias_signal`` to its name, such as ``ntk_dE12`` for a gap or
+``ntk_force_rms_E1`` for a state's forces; see :ref:`samplers-udd-model-signal`.
 
 Progress Plots
 --------------

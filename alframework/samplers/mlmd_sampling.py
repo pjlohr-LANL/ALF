@@ -20,6 +20,7 @@ import pickle as pkl
 from alframework.tools.annealing import annealing_schedule, check_step as md_check_step, md_steps
 from alframework.tools.config import load_module_from_config
 from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator
+from alframework.samplers.engines.bias_signals import spread_names
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.tools.velocities import has_fixed_atoms
 
@@ -324,9 +325,17 @@ def validate_ase_curvature(config):
                              "curvature.")
 
 
+def ase_ensemble_signals(config):
+    """What the ``ase_calculator`` ensemble can bias dynamics with: its spreads, or None for a custom loader, whose
+    calculators can add signals of their own that only the worker sees."""
+    loader = config.get('ase_calculator')
+    known = loader is None or (isinstance(loader, str) and loader.startswith('alframework.ml_interfaces.'))
+    return spread_names() if known else None
+
+
 def _validate_mlmd_config(config, master_config):
     """Check the calculator settings before loading a model on a worker."""
-    weight = sampler_udd(config, model_signals=(), source='The single-structure sampler').weight
+    weight = sampler_udd(config, signals=ase_ensemble_signals(config), source='The ase_calculator ensemble').weight
     validate_ase_curvature(config)
     if (config.get('use_potential_specific_code') or '').lower() == 'neurochem':
         if weight:
