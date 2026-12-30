@@ -231,13 +231,15 @@ Match the surrounding code. Keep unrelated renaming and reformatting in separate
   Keep at most one small, well-conditioned real calculation per external path to check execution, shape and
   finiteness. Avoid QM finite differences, comparisons against a QM code's own results and convergence-sensitive
   systems. Finite differences of a model's own outputs can check ALF's wrappers.
-- **Stand-ins copy the real API.** A stand-in for a package that isn't installed must match the real package's
-  names and signatures.
+- **Stand-ins.** Match the real API's names and signatures. When replacing a real calculation, show that the
+  test still catches a representative defect, such as a missing scale factor.
 - **Keep solver and model calls explicit.** Use fixed outputs for bookkeeping, conversion and reporting checks.
   Mark an actual QM solve `real_qm(backend="pyscf")` or use the relevant backend name. Mark tests that build,
   train or evaluate an ML potential `real_model`, including tests of random weights. Shared trained ensembles
-  in `tests/conftest.py` mark their consumers. On PRs and development pushes, use `hippynn_only` for expensive
-  tests the HIPPYNN job covers alone. Keep mixed-backend tests in a job with all required dependencies.
+  in `tests/conftest.py` mark their consumers. On PRs and development pushes, use `base_only` for expensive
+  shared tests needing no optional dependencies and `hippynn_only` for expensive tests the HIPPYNN job
+  covers alone. When dependencies vary, mark individual `pytest.param` cases. Keep mixed-backend tests
+  in a job with all required dependencies.
 - **Names.** Test names are sentences that keep the tool or method under test, such as
   `test_a_misspelled_sampler_key_is_named_with_the_setting_it_resembles`. Test files stay generic
   (`tests/test_<topic>.py`) so new tools fit in existing files, and each starts with a docstring saying what it
