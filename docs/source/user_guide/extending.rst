@@ -92,9 +92,9 @@ sampler, QM or ML configuration, so a mistake stops the run instead of failing t
 A task declared with ``@python_app`` sets it as an attribute instead: ``my_labeler_task.func.validate_config =
 validate_my_labeler``.
 
-A task that runs another task can pass ``wrapped_settings`` to ``alf_task``: a function of the configuration that
-returns the inner task and a dictionary of the settings it receives. ALF then warns about keys nothing reads among
-those too (:ref:`configuration-check`).
+A task that runs other tasks can pass ``wrapped_settings`` to ``alf_task``: a function of the configuration that
+returns a list of ``(task, settings)`` pairs, one for each inner task, with a dictionary of the settings it receives.
+ALF then warns about keys nothing reads among those too (:ref:`configuration-check`).
 
 **Declaring the settings a task reads.** Some settings are read only by some tasks, and ALF refuses them for a task
 that doesn't declare it reads them, at startup, rather than letting a task ignore them. Declare them with
@@ -109,6 +109,23 @@ that doesn't declare it reads them, at startup, rather than letting a task ignor
 The settings that need a declaration are the sampler's ``returned_metadata``, ``returned_momenta``,
 ``metadata_files`` and ``frame_spool`` (for ``data_by_reference``), and the trainer's ``shared_training_data``,
 ``stream_final_evaluation``, ``training_selection``, ``h5_read_workers`` and ``h5_read_max_inflight_bytes``.
+
+To support the :ref:`revisit builder <builders-revisit>`, declare
+``revisit_frames`` on the sampler task. Preserve the input metadata, tags
+and constraints on each selected frame. Read ``min_time`` in picoseconds
+from the sampler configuration and skip selection before that time.
+Record the frame's ``ranking_score``. Higher scores receive more weight
+when the builder favors uncertain frames.
+
+For a custom trainer, declare ``revisit_frames`` on the ML task and any
+fine-tuning adapter. Set ``n_models`` in the ML configuration or in
+``fine_tune`` for an adapter. When ALF supplies ``ML_config["_revisit"]``,
+pass it to :func:`~alframework.tools.revisit_frames.write_revisit_rows`
+along with the member directory and the rows in that member's final
+training split. Use the directory returned by
+:func:`~alframework.tools.ensemble_training.member_directory`. Exclude
+filtered rows, validation and test splits, and rows skipped by selection.
+
 ``alf_join_task`` takes ``declares`` as well. A task that wraps a built-in one with ``functools.wraps`` inherits
 its declarations.
 

@@ -136,22 +136,27 @@ class WorkflowConfigs:
         return [self.master, self.builder, self.sampler, self.QM, self.ML]
 
 
-def _load_wrapped_builder(config, load):
-    """Read the file that an adaptive builder's configuration names with ``builder_config_path``, the master
-    configuration's key, into ``builder_config`` beside it. Other builders' configurations are left alone."""
+def _load_wrapped_builders(config, directory, load):
+    """Read the files that an adaptive builder's configuration and its recipes name with ``builder_config_path``, the
+    master configuration's key, into ``builder_config`` beside it. Other builders' configurations are left alone."""
     if not isinstance(config, dict) or not {'recipes', 'factors'} & set(config):
         return
-    if 'builder_config' in config:
-        raise ValueError('ALF fills in builder_config from the file that builder_config_path names. Remove '
-                         'builder_config from the adaptive builder configuration and put its settings in that file.')
-    if config.get('builder_config_path') is not None:
-        config['builder_config'] = load('The adaptive builder configuration', 'builder_config_path',
-                                        config['builder_config_path'])
+    recipes = config.get('recipes')
+    blocks = {'The adaptive builder configuration': config}
+    if isinstance(recipes, dict):
+        blocks.update((f'Recipe {name!r}', recipe) for name, recipe in recipes.items() if isinstance(recipe, dict))
+    for owner, block in blocks.items():
+        if 'builder_config' in block:
+            raise ValueError(f'{owner} sets builder_config, which ALF fills in from the file that builder_config_path '
+                             'names. Put the settings in that file, or in a recipe\'s settings.')
+        if block.get('builder_config_path') is not None:
+            resolve_directory_keys(block, directory)
+            block['builder_config'] = load(owner, 'builder_config_path', block['builder_config_path'])
 
 
 def load_workflow_configs(master_path, base=None, *, required=True):
     """Load the master configuration at ``master_path`` and the four it names, as the coordinator does, with the
-    builder file that an adaptive builder's configuration names in turn.
+    builder files that an adaptive builder's configuration names in turn.
 
     Relative configuration paths are read from the working directory, or from ``base`` when given (such as a
     run directory). With ``required`` false, a configuration the master doesn't name, or that doesn't exist, is
@@ -177,7 +182,7 @@ def load_workflow_configs(master_path, base=None, *, required=True):
         return load_config_file(path, directory)
 
     loaded = {name: load('The master configuration', key, master.get(key)) for name, key in WORKFLOW_CONFIG_PATHS}
-    _load_wrapped_builder(loaded['builder'], load)
+    _load_wrapped_builders(loaded['builder'], directory, load)
     return WorkflowConfigs(master=master, **loaded)
 
 

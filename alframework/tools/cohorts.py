@@ -67,6 +67,12 @@ class CohortPool:
         self._selected_total = 0
         self._unselected = 0
 
+    def would_use_older_model(self, molecule, model_id):
+        """Whether the next admission for this state would join a cohort pinned to a different model."""
+        state = molecule.get_metadata().get('selected_state') if self.group_by_state else None
+        cohort = self._open.get(state)
+        return cohort is not None and len(cohort.members) < self.cohort_size and cohort.model_id != model_id
+
     def admit(self, molecule, model_id):
         """Assign ``molecule`` to a cohort; return the model generation it must use."""
         trajectory_id = molecule.get_moleculeid()

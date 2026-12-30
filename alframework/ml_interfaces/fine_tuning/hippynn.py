@@ -34,7 +34,7 @@ CONTROLLER_DEFAULTS = dict(batch_size=32, eval_batch_size=64, max_epochs=200, te
 SCHEDULER_DEFAULTS = dict(max_batch_size=64, patience=20, factor=0.5)
 
 
-@declares('training_selection')
+@declares('training_selection', 'revisit_frames')
 class HippynnFineTuner:
     """Fine-tune a pretrained HIPPYNN model or ensemble. Settings come from ``fine_tune``.
 
@@ -391,11 +391,13 @@ def fine_tune_hippynn_member(arguments):
     from alframework.ml_interfaces.hippynn.interface import (ALFPyAniDirectoryDB, check_train_eval_fraction,
                                                              make_held_out_splits, require_finite_parameters,
                                                              use_separate_test_set)
+    from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection, record_revisit_rows
 
     settings, seed = arguments['settings'], int(arguments['seed'])
     record_split = settings.get('record_ntk_training_split', False)
     selection = settings.get('training_selection')
-    record_groups = record_split or selection is not None
+    revisit = settings.get('_revisit')
+    record_groups = record_split or selection is not None or revisit is not None
     source, member_dir = Path(arguments['source']), str(Path(arguments['member_dir']).resolve())
     device = 'cuda:0' if arguments['device'] == 'cuda' else 'cpu'
     torch.manual_seed(seed)
@@ -464,12 +466,12 @@ def fine_tune_hippynn_member(arguments):
                 database.split_the_rest('train')
 
             if selection is not None:
-                from alframework.ml_interfaces.hippynn.training_selection import apply_training_selection
-
                 apply_training_selection(database, selection, original_indices, settings['species_key'], seed,
                                          h5_test_dir=settings['h5_test_dir'], energy_key=settings['energy_key'],
                                          quadrupole_key=settings['quadrupole_key'], hessian_training=hessian_training,
                                          probe_count=probe_count)
+            if revisit is not None:
+                record_revisit_rows(database, original_indices, revisit)
             if record_split:
                 from alframework.ml_interfaces.hippynn.ntk_basis import capture_training_split, write_training_split
 
