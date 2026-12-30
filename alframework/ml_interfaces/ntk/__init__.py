@@ -22,7 +22,8 @@ Layout:
 
 - ``adapter``: what a model must provide, and how structures are prepared.
 - ``sketch``: seeded Gaussian sketch directions, generated in chunks.
-- ``rows``: sketched rows by forward mode (``torch.func``) or batched reverse mode.
+- ``rows``: sketched rows by forward mode (``torch.func``) or batched reverse mode, and the gradients of
+  scores for biased dynamics.
 - ``posterior``: the information matrix, the ridge, and variances.
 - ``estimator``: fitting on training geometries, scores, an ASE calculator and the packed evaluator.
 

@@ -549,9 +549,12 @@ its selected state, and ``Es`` and ``Fs`` uncertainty is measured on that state.
        uncertainty, also add ``"gap"`` to ``acquisition.eligibility``. See
        :doc:`acquisition`.
    * - ``MLMD_calculator_options``
-     - Optional ``well_params`` and ``udd_bias_weight``, as in :doc:`samplers`. They
-       act on the selected state's member energies and forces. Screening and
-       uncertainty still read unbiased predictions.
+     - Optional ``well_params`` and ``udd_bias_weight``, as in :doc:`samplers`.
+       The default bias signal ``Es`` follows the selected state. To keep
+       the bias on one state or gap as the propagated state changes, set
+       ``udd_bias_signal`` to a name such as ``E1_stdev`` or ``dE01_stdev``.
+       See :ref:`samplers-udd-model-signal` for force and scale requirements.
+       Screening and uncertainty still read unbiased predictions.
 
 Limits:
 
@@ -622,9 +625,9 @@ How it runs:
   grows again. Each trajectory can pick its own pair.
 * **What changes:** only the forces that move the trajectory. Screening, ``Es``, ``Fs``,
   and the rest of acquisition still read unbiased predictions on the selected state.
-* **Wells:** ``well_params`` adds on top of the surface. ALF stops at startup if
-  ``udd_bias_weight`` is nonzero because UDD's bias describes the selected state.
-  Omit the weight or set it to zero when using gap-seeking.
+* **Wells and bias.** ``well_params`` adds on top of the surface. Gap-seeking
+  requires UDD to be off for every signal. Omit both ``udd_bias_weight`` and
+  ``udd_bias_signal`` or set the weight to zero.
 * **Starting later:** to begin with ordinary sampling and turn this on after enough
   labels are stored, see :ref:`samplers-sampling-windows`.
 * **Records:** each molecule's metadata has ``gap_seeking_current_mode`` and
@@ -638,13 +641,19 @@ An excited-state HIPPYNN member can report its own NTK uncertainty in the state-
 ``"model_mode": "excited_state"`` and the same ``state_selection`` settings as for ensemble sampling.
 For the model loader, use ``"batched_calculator":
 "alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk"`` with ``batched_calculator_options``
-giving ``properties_list`` and ``scores`` (see :doc:`uncertainty_sources`). Use named NTK acquisition terms,
+giving ``properties_list`` and ``scores`` (see :doc:`uncertainty_sources`). The NTK loader derives
+forces from each state's energy. Give each energy and its force the same positive
+scale in ``properties_list``, including states you do not propagate. Use named NTK acquisition terms,
 such as ``ntk_dE12``. ASE, TorchSim, and ALCHEMI evaluate these scores at acquisition checks. On its first
 load, ALF fits the posterior on the exact training split in the member's ``training_input_manifest.json``.
 It saves ``ntk_basis.npz`` in the member directory and reuses it when the model, training split, and fit
 settings match. An older cache without a recorded split is rebuilt from the manifest. If the training
 shards moved, pass their paths in manifest order as ``batched_calculator_options.shards``. ALF verifies
 the file checksums.
+
+To bias dynamics, set ``udd_bias_signal`` beside ``udd_bias_weight`` in
+``MLMD_calculator_options``. Use ``ntk_dE12`` for the S1–S2 gap or ``ntk_force_rms_E1``
+for S1 forces. See :ref:`samplers-udd-model-signal`.
 
 Progress Plots
 --------------

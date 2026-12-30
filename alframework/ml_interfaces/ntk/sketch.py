@@ -66,6 +66,10 @@ class Sketch:
         """Return ``gradients @ Sᵀ`` for flat parameter gradients ``[m, P]``, as ``[m, p]``."""
         return torch.cat([gradients @ self.flat_chunk(c).T for c in range(self.n_chunks)], dim=1)
 
+    def lift(self, rows):
+        """Return ``rows @ S`` for sketched rows ``[m, p]``, as flat parameter directions ``[m, P]``."""
+        return sum(block @ self.flat_chunk(c) for c, block in enumerate(rows.split(self.chunk_size, dim=1)))
+
     def to(self, device=None, dtype=None):
         """A sketch with the same directions on another device or dtype."""
         return Sketch(dict(zip(self.names, self.shapes)), self.width, self.seed,

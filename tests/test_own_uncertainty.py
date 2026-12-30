@@ -102,13 +102,170 @@ def test_a_custom_score_with_a_curvature_prefix_can_come_from_one_model(task, lo
     assert decision["ranking_score"] == pytest.approx(1.5)
 
 
-def test_udd_needs_ensemble_energies_even_when_acquisition_uses_only_model_scores():
+def test_the_default_udd_bias_needs_an_ensemble_even_when_acquisition_uses_only_model_scores():
     config = {"acquisition": OWN, "MLMD_calculator_options": {"udd_bias_weight": -0.45}}
     with pytest.raises(ValueError, match="udd_bias_weight"):
         require_members([object()], config)
     require_members([object(), object()], config)
     config["MLMD_calculator_options"]["udd_bias_weight"] = 0
     require_members([object()], config)
+
+
+def test_one_model_can_drive_udd_with_an_uncertainty_of_its_own():
+    options = {"udd_bias_weight": -0.45, "udd_bias_signal": "ntk_energy"}
+    require_members([object()], {"acquisition": OWN, "MLMD_calculator_options": options})
+    options["udd_bias_signal"] = "E1_stdev"
+    require_members([object()], {"acquisition": OWN, "MLMD_calculator_options": options})
+    with pytest.raises(ValueError, match="two ensemble members"):
+        require_members([object()], {**STATES, "acquisition": OWN, "MLMD_calculator_options": options})
+    options["udd_bias_signal"] = "Es"
+    with pytest.raises(ValueError, match="two ensemble members.*udd_bias_signal"):
+        require_members([object()], {"acquisition": OWN, "MLMD_calculator_options": options})
+
+
+NTK_LOADER = "alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk"
+MACE_NTK_LOADER = "alframework.ml_interfaces.ntk.mace.load_mace_ntk"
+STATES_NTK = {
+    "batched_calculator": "alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk",
+    "batched_calculator_options": {"properties_list": {
+        key: [key, "system" if key[0] == "E" else "atomic", 1.0] for key in ("E0", "E1", "F0", "F1")}},
+    "model_mode": "excited_state", "state_selection": {"mode": "fixed", "state": 1},
+}
+
+
+def _biased(signal, engine="torchsim", weight=-0.45, **settings):
+    options = {"udd_bias_weight": weight, "udd_bias_signal": signal}
+    return {"acquisition": OWN, "driver": {"engine": engine}, "MLMD_calculator_options": options, **settings}
+
+
+ENSEMBLE_LOADER = "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"
+STATES = dict(STATES_NTK, batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble")
+CURVATURE = {"hessian_probes": 2}
+GAP_CURVATURE = dict(STATES, batched_calculator_options={
+    **STATES["batched_calculator_options"], **CURVATURE, "hessian_targets": ["dE01"]})
+
+
+@pytest.mark.parametrize("config", [
+    _biased("ntk_energy", batched_calculator=NTK_LOADER),
+    _biased("ntk_force_rms", "alchemi", batched_calculator=MACE_NTK_LOADER),
+    _biased("ntk_force_max", batched_calculator=NTK_LOADER, batched_calculator_options={"force_score": "exact"}),
+    _biased("ntk_hvp_rms", batched_calculator=NTK_LOADER, batched_calculator_options=CURVATURE),
+    _biased("ntk_force_max_E1", **STATES_NTK),
+    _biased("ntk_dE01", "ase", **STATES_NTK),
+    _biased("own_score", batched_calculator="worker_only.custom_loader"),  # Only the worker can ask these models.
+    _biased("own_score", "ase", ase_calculator="worker_only.custom_loader"),
+    _biased("ntk_energy", "lammps", weight=0),
+    _biased("Es", "lammps"),
+    _biased("Fsmax", "ase"),
+    _biased("Fsrms", batched_calculator=ENSEMBLE_LOADER),
+    _biased("ensemble_hessian", batched_calculator=ENSEMBLE_LOADER, batched_calculator_options=CURVATURE),
+    _biased("F0_stdev_rms", "ase", **STATES),
+    _biased("dE01_stdev", **STATES),
+    _biased("gap_std", gap_uncertainty={"pair": [0, 1]}, **STATES),
+    _biased("ensemble_hvp_rms_dE01", **GAP_CURVATURE),
+    _biased("local_novelty_max", batched_calculator="alframework.samplers.local_novelty.load_local_novelty_batched",
+            batched_calculator_options={"base_loader": ENSEMBLE_LOADER, "reference_path": "reference.xyz"}),
+], ids=lambda config: config["MLMD_calculator_options"]["udd_bias_signal"])
+def test_a_bias_the_model_supplies_passes_the_startup_check(config):
+    validate_task_config(mlmd_trajectories_task, config, {})
+
+
+@pytest.mark.parametrize("config, message", [
+    (_biased("ntk_force_max", batched_calculator=NTK_LOADER),
+     r"load_hippynn_ground_state_ntk.*\['ntk_energy', 'ntk_force_rms'\]"),
+    (_biased("ntk_force_rms", batched_calculator=NTK_LOADER, batched_calculator_options={"force_score": "selected"}),
+     r"\['ntk_energy'\]"),
+    (_biased("ntk_energy", **STATES_NTK), "'ntk_energy_E0'.*'ntk_energy_E1'.*'ntk_dE01'"),
+    (_biased("Es", batched_calculator=NTK_LOADER), "cannot bias.*udd_bias_signal='Es'"),
+    (_biased("ntk_energy", batched_calculator=ENSEMBLE_LOADER),
+     "load_hippynn_batched_ensemble.*'Fsrms'.*loads an NTK basis"),
+    (_biased("ensemble_hessian", batched_calculator=ENSEMBLE_LOADER), "positive hessian_probes"),
+    (_biased("ensemble_hessian_half_squared_dE01", **GAP_CURVATURE),
+     "half_squared_dE01.*ensemble_hessian_dE01.*hessian_targets"),
+    (_biased("gap_std", **STATES), "'dE01_stdev'.*Set gap_uncertainty"),
+    (_biased("E1_stdev", batched_calculator=ENSEMBLE_LOADER), "cannot.*'E1_stdev'"),
+    (_biased("ntk_energy"), "ase_calculator ensemble cannot.*mlmd_trajectories_task with a batched_calculator"),
+    (_biased("Fs", "lammps"), "LAMMPS engine cannot.*'torchsim' or 'alchemi'"),
+    (_biased("dE01_stdev", batched_calculator=STATES["batched_calculator"],
+             batched_calculator_options=STATES["batched_calculator_options"]), "model_mode.*excited_state"),
+    (_biased("Fs", batched_calculator=ENSEMBLE_LOADER, model_mode="excited_state"), "model_mode.*ground_state"),
+    (_biased("ntk_energy", weight=None), "udd_bias_signal='ntk_energy' needs udd_bias_weight"),
+    (_biased(["ntk_energy"], batched_calculator=NTK_LOADER), "must name an uncertainty"),
+    (_biased("ntk_energy", batched_calculator=NTK_LOADER, sampling_windows=[
+        {"until_stored_labels": 10},
+        {"MLMD_calculator_options": {"udd_bias_weight": 1, "udd_bias_signal": "ntk_hessian"}}]),
+     "cannot.*udd_bias_signal='ntk_hessian'"),
+], ids=["score", "no-forces", "state-name", "one-model", "ensemble-loader", "no-probes", "target", "no-pair",
+        "no-states", "no-loader", "lammps", "missing-mode", "wrong-mode", "no-weight", "type", "later-window"])
+def test_a_bias_nothing_supplies_stops_the_run_at_startup(config, message):
+    with pytest.raises(ValueError, match=message):
+        validate_task_config(mlmd_trajectories_task, config, {})
+
+
+def test_udd_checks_the_bias_before_master_sizing_sets_the_batch_size():
+    from alframework.tools.preflight import resolve_sizing
+    from alframework.tools.sampler_coordinator import driver_settings
+
+    master = {"sizing": {"trajectories_per_sampler_task": 5, "sampler_tasks_at_once": 1}}
+    config = {"driver": {"engine": "torchsim", "strategy": "batched"}, "batching": {"partial_policy": "timeout"},
+              "batched_calculator": ENSEMBLE_LOADER, "MLMD_calculator_options": {"udd_bias_weight": -0.5},
+              "sampling_windows": [{"until_stored_labels": 10},
+                                   {"MLMD_calculator_options": {"udd_bias_weight": -0.2, "udd_bias_signal": "Fsrms"}}]}
+    validate_task_config(mlmd_trajectories_task, config, master)
+    resolve_sizing(master, config, {}, {})
+    assert driver_settings(config)["batching"]["batch_size"] == 5
+
+
+@pytest.mark.parametrize("scores, problem", [
+    ("energy", "scores.*mapping"),
+    ({"hessian_probes": -1}, "scores.hessian_probes.*-1"),
+    ({"force_probes": True}, "scores.force_probes.*True"),
+    ({"hvp_probes": "3"}, "scores.hvp_probes.*'3'"),
+    ({"forces": "false"}, "scores.forces.*'false'"),
+    ({"gap_pairs": [[0, 2]]}, "scores.gap_pairs.*ordered states"),
+], ids=["mapping", "hessian", "force-probes", "hvp", "forces", "gap-pair"])
+def test_excited_state_ntk_checks_the_score_settings_before_loading_a_basis(scores, problem):
+    config = _biased("ntk_energy_E0", **STATES_NTK)
+    config["batched_calculator_options"] = dict(config["batched_calculator_options"], scores=scores)
+    with pytest.raises(ValueError, match=problem):
+        validate_task_config(mlmd_trajectories_task, config, {})
+
+
+@pytest.mark.parametrize("signal, gap", [("E1_stdev", None), ("dE01_stdev", None), ("gap_std", {"pair": [0, 1]}),
+                                         ("gap_std", {"pairs": "adjacent"})],
+                         ids=["state", "gap", "fixed-gap", "adjacent-gaps"])
+@pytest.mark.parametrize("loader", [STATES["batched_calculator"],
+                                    "alframework.ml_interfaces.hippynn.interface.HippynnExcitedStateEnsemble"],
+                         ids=["factory", "class"])
+def test_udd_requires_matching_property_scales_only_for_states_whose_energies_bias_dynamics(signal, gap, loader):
+    properties = dict(STATES["batched_calculator_options"]["properties_list"], F1=["F1", "atomic", 2.])
+    config = _biased(signal, **STATES)
+    config["batched_calculator"] = loader
+    config["batched_calculator_options"] = {"properties_list": properties}
+    if gap:
+        config["gap_uncertainty"] = gap
+    with pytest.raises(ValueError, match=rf"udd_bias_signal.*{signal}.*E1.*F1.*1.0.*2.0"):
+        validate_task_config(mlmd_trajectories_task, config, {})
+    config["MLMD_calculator_options"]["udd_bias_signal"] = "E0_stdev"
+    validate_task_config(mlmd_trajectories_task, config, {})
+
+
+@pytest.mark.parametrize("policy, bias", [
+    ({"mode": "fixed", "state": 1}, {"udd_bias_weight": -0.5}),
+    ({"mode": "batch_cycle", "states": [0, 1]}, {"udd_bias_weight": -0.5, "udd_bias_signal": "Es"}),
+])
+def test_the_energy_spread_checks_every_state_a_window_can_propagate(policy, bias):
+    properties = dict(STATES["batched_calculator_options"]["properties_list"], F1=["F1", "atomic", 2.])
+    config = dict(STATES, batched_calculator_options={"properties_list": properties},
+                  sampling_windows=[{"until_stored_labels": 5}, {"MLMD_calculator_options": bias}])
+    config["state_selection"] = policy
+    with pytest.raises(ValueError, match=r"Es.*E1.*F1.*1.0.*2.0"):
+        validate_task_config(mlmd_trajectories_task, config, {})
+    config["state_selection"] = {"mode": "fixed", "state": 0}
+    validate_task_config(mlmd_trajectories_task, config, {})
+    # A seed may instead supply the state, which only the worker knows.
+    del config["state_selection"]
+    validate_task_config(mlmd_trajectories_task, config, {})
 
 
 @pytest.mark.parametrize("task", [simple_mlmd_sampling_task, mlmd_trajectories_task], ids=["single", "multi"])
@@ -122,6 +279,35 @@ def test_mlmd_tasks_refuse_a_misplaced_weight_at_startup_and_on_workers(task, we
     with pytest.raises(ValueError, match=message):
         error = task.func(molecules if task is mlmd_trajectories_task else molecules[0], config, "model-{:04d}", 0, 1)
         error.reraise()
+
+
+@pytest.mark.parametrize("task", [simple_mlmd_sampling_task, mlmd_trajectories_task, simple_udd_sampling_task],
+                         ids=["single", "multi", "legacy-weight"])
+@pytest.mark.parametrize("section, key, value", [
+    (None, "udd_bias_signal", "Fsrms"), (None, "udd_bias_eps", 1.0),
+    ("batched_calculator_options", "udd_bias_signal", "Fsrms"),
+    ("batched_calculator_options", "udd_bias_weight", -0.5),
+    ("batched_calculator_options", "udd_bias_eps", 1.0),
+])
+def test_misplaced_bias_settings_are_rejected_before_sampling(task, section, key, value):
+    from alframework.samplers.batched_mlmd import worker_ensemble
+
+    config = ({"udd_bias_weight": -0.5} if task is simple_udd_sampling_task
+              else {"MLMD_calculator_options": {"udd_bias_weight": -0.5}})
+    block = config.setdefault(section, {}) if section else config
+    block[key] = value
+    message = rf"{key}={value!r}.*MLMD_calculator_options\.{key}"
+    with pytest.raises(ValueError, match=message):
+        validate_task_config(task, config, {})
+    if task is mlmd_trajectories_task:
+        with pytest.raises(ValueError, match=message):
+            worker_ensemble(config, "missing", "cpu")
+    molecules = _molecules(1)
+    with pytest.raises(ValueError, match=message):
+        error = task.func(molecules if task is mlmd_trajectories_task else molecules[0], config, "model-{:04d}", 0, 1)
+        error.reraise()
+    config.setdefault("MLMD_calculator_options", {})[key] = block.pop(key)
+    validate_task_config(task, config, {})
 
 
 def test_direct_multi_trajectory_sampling_does_not_ignore_a_top_level_udd_weight():
@@ -484,8 +670,8 @@ def test_local_novelty_batch_matches_single_structures(pbc):
     positions = torch.as_tensor(np.concatenate([a.positions for a in atoms]), device=DEVICE)
     cells = torch.as_tensor(np.stack([a.cell.array for a in atoms]), device=DEVICE)
     periodicity = torch.as_tensor(reference.pbc, device=DEVICE)
-    scores, maxima = novelty.score_batch(numbers, positions, cells, periodicity, [2, 3],
-                                         neighbor_search('torch_linked_cell'))
+    scores, maxima = novelty.score_batch(numbers=numbers, positions=positions, cells=cells, pbc=periodicity,
+                                         counts=[2, 3], search=neighbor_search('torch_linked_cell'))
     assert scores.device == numbers.device and maxima.device == numbers.device
     expected = [novelty.score_atoms(a) for a in atoms]
     np.testing.assert_allclose(scores.cpu(), np.concatenate(expected), atol=1e-6)
@@ -504,6 +690,97 @@ def test_local_novelty_scores_are_invariant_to_moving_the_atoms(pbc):
     if any(pbc):
         moved.positions[0] += query.cell[0]
     np.testing.assert_allclose(novelty.score_atoms(moved), novelty.score_atoms(query)[[2, 0, 1]], atol=1e-6)
+
+
+@pytest.mark.science
+@NOVELTY_CELLS
+def test_local_novelty_bias_gradient_matches_finite_differences(pbc):
+    _, query, novelty = novelty_case(pbc)
+    from ase.calculators.lj import LennardJones
+    from alframework.samplers.local_novelty import LocalNoveltyCalculator
+
+    calculator = LocalNoveltyCalculator(LennardJones(), novelty)
+    value, gradient = calculator.evaluate_signal('local_novelty_max', query)
+    assert value == pytest.approx(novelty.score_atoms(query).max(), abs=1e-6)
+    direction, step = np.random.default_rng(3).standard_normal(gradient.shape), 0.01
+    ends = []
+    for sign in (1, -1):
+        moved = query.copy()
+        moved.positions += sign * step * direction
+        ends.append(novelty.score_atoms(moved).max())
+    slope = (gradient * direction).sum()
+    assert abs(slope) > 0.05
+    assert slope == pytest.approx((ends[0] - ends[1]) / (2 * step), rel=0.02)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('periodic', [False, True])
+def test_packed_local_novelty_has_no_bias_force_at_a_reference_geometry(periodic):
+    """Several same-element neighbours can enter the ASE and packed sums in different orders."""
+    require_engine('torchsim')
+    from ase.build import bulk, molecule
+    from alframework.samplers.engines.packed import ASECalculatorBatch, PackedMLMDEngine
+    from alframework.samplers.local_novelty import LocalEnvironmentNovelty, LocalNoveltyEvaluator
+    from tests.helpers.fakes import FixedCalculator
+
+    reference = bulk('Si', cubic=True) if periodic else molecule('C6H6')
+    moved = reference.copy()
+    moved.positions[1, 1] += 0.001
+    novelty = LocalEnvironmentNovelty([reference], device=DEVICE)
+    potential = ASECalculatorBatch([FixedCalculator(0., np.zeros_like(reference.positions))])
+    evaluator = LocalNoveltyEvaluator(potential, novelty)
+    options = dict(udd_bias_signal='local_novelty_max', udd_bias_weight=-1.)
+    engine = PackedMLMDEngine([reference.copy(), moved], evaluator, 0.1, [0., 0.],
+                              [np.random.RandomState(i) for i in range(2)], options, device=DEVICE)
+    match, displaced = engine.state.forces.split(len(reference))
+    assert match.abs().max().item() < 1e-8
+    assert displaced.abs().max().item() > 0.01
+    np.testing.assert_allclose(-engine.state.energy.cpu(), [0., novelty.score_atoms(moved).max()], atol=1e-8)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('block_size', [1, 2, 3, 4])
+def test_local_novelty_shares_the_gradient_of_tied_references_across_and_within_blocks(block_size):
+    pytest.importorskip('torch')
+    from ase.calculators.lj import LennardJones
+    from alframework.samplers.local_novelty import LocalEnvironmentNovelty, LocalNoveltyCalculator
+
+    # With one H neighbour, O's descriptor is halfway between its references with zero and two. Their
+    # gradients cancel. The H atom sees only O in the reference and the query and scores zero.
+    reference = Atoms('OHH', positions=[[0, 0, 0], [1.5, 0, 0], [-1.5, 0, 0]])
+    for pair in ([Atoms('O'), reference], [reference, Atoms('O')]):
+        novelty = LocalEnvironmentNovelty(pair * 2, cutoff=2.5, distance_block_size=block_size)
+        calculator = LocalNoveltyCalculator(LennardJones(), novelty)
+        value, gradient = calculator.evaluate_signal('local_novelty_max', reference[:2])
+        assert value > 0.1
+        np.testing.assert_allclose(gradient, 0., atol=1e-7)
+
+
+def test_local_novelty_keeps_the_same_gradient_and_memory_when_reference_blocks_repeat():
+    torch = pytest.importorskip('torch')
+    from ase.calculators.lj import LennardJones
+    from alframework.samplers.local_novelty import LocalEnvironmentNovelty, LocalNoveltyCalculator
+
+    reference, query = novelty_structures()
+
+    def evaluate(copies):
+        novelty = LocalEnvironmentNovelty([reference] * copies, distance_block_size=2)
+        calculator = LocalNoveltyCalculator(LennardJones(), novelty)
+        saved = []
+
+        def pack(tensor):
+            saved.append(tensor.numel())
+            return tensor
+
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+            value, gradient = calculator.evaluate_signal('local_novelty_max', query)
+        return value, gradient, sum(saved)
+
+    expected, gradient, memory = evaluate(2)
+    value, repeated, larger_memory = evaluate(16)
+    assert value == pytest.approx(expected) and np.abs(gradient).max() > 0.05
+    np.testing.assert_allclose(repeated, gradient, atol=1e-6)
+    assert 0 < larger_memory <= memory
 
 
 def test_local_novelty_refuses_a_missing_element():

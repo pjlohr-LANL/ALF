@@ -255,6 +255,10 @@ The inputs use the same packed geometry as ``evaluate``, with unbiased energies
 and forces on the engine device. Return one observation mapping per structure in
 the same order. This hook takes precedence if both observation hooks are present.
 
+A packed evaluator or ASE calculator can also bias the dynamics with its scores. See
+:ref:`samplers-udd-model-signal` for the sampler settings and
+:ref:`extending-models` for the method it needs.
+
 A provider can expose multiple scores, for example:
 
 .. code-block:: python
@@ -285,6 +289,8 @@ synthetic structures.
 
 To use these values, name them as acquisition terms; see :ref:`acquisition-named-terms`.
 
+.. _uncertainty-local-novelty:
+
 Local Environment Novelty
 -------------------------
 
@@ -297,7 +303,7 @@ The score is dimensionless and describes radial novelty. Choose a cutoff using
 held-out QM force errors for the potential in use.
 
 For TorchSim or ALCHEMI, wrap any single-member packed potential with the
-loader below. It uses TorchSim's device neighbor search and scores only at
+loader below. It uses TorchSim's device neighbor search and scores at
 acquisition checks. The example uses a HIPPYNN loader for the underlying
 potential. Preserve any options for that loader under ``base_options``.
 
@@ -329,6 +335,16 @@ For ASE, a custom ``ase_calculator`` loader can return a list with one
 ``LocalEnvironmentNovelty(reference_structures, device=device)`` from
 ``alframework.samplers.local_novelty``. The ASE wrapper uses the same radial
 descriptor and nearest-reference scoring with ASE's neighbor search.
+
+To steer dynamics toward unfamiliar environments, set ``udd_bias_signal``
+to ``local_novelty_max`` and use a negative weight in eV. Both wrappers
+then compute the score and its gradient at every step. An exact match
+with a reference contributes zero gradient. Equidistant nearest references
+share the gradient equally across all comparison blocks. You can tune
+``distance_block_size`` (default 1024) to limit memory without giving
+later blocks more weight. See :ref:`samplers-udd-model-signal`.
+
+.. _uncertainty-ntk:
 
 Neural Tangent Kernel
 ---------------------
@@ -483,7 +499,11 @@ the energy basis.
 A model with several states adds the state name to each score (``ntk_energy_E1``, ``ntk_hessian_E1``).
 It reports adjacent gaps by default. To score specific pairs, give ``gap_pairs`` to ``predict`` or in
 ``batched_calculator_options.scores``. For example, ``{"gap_pairs": [[1, 2], [1, 3]], "forces": false}``
-reports ``ntk_dE12`` and ``ntk_dE13`` for a four-state model. The ``ntk_near_crossing_E1`` flag still uses
+reports ``ntk_dE12`` and ``ntk_dE13`` for a four-state model. An ``NTKASECalculator`` can bias the dynamics
+with the gaps it reports. An ``NTKPackedEvaluator`` can bias with any state pair independently of the
+pairs requested for acquisition.
+
+The ``ntk_near_crossing_E1`` flag still uses
 adjacent gaps. It is 1.0 when a predicted gap
 next to that state is below ``crossing_gap_eV``, an option of the calculator and evaluator (default
 0.1 eV). Adiabatic energies are not smooth where states cross. Their Hessians and Hessian scores grow
@@ -721,6 +741,13 @@ eight force probes by default and reports only frame-level RMS uncertainty. For
 exact atom scores, set ``force_score`` to ``"exact"`` and use ``ntk_force_max``
 as the acquisition signal. Both modes use the same basis.
 
+For the ground-state HIPPYNN, MACE and UMA NTK loaders, ``force_score``
+accepts ``"projected"``, ``"exact"`` or ``"selected"``. If you supply
+``force_probes``, use a positive integer. Omit it for exact or selected
+scores. ``energy_score`` takes a Boolean and defaults to ``false``.
+The excited-state HIPPYNN loader uses the separate ``scores`` options
+of ``NTKEstimator.score``, where zero force probes default to exact rows.
+
 To replay the projected example on a held-out ASE structure ``atoms``, load the
 same member and basis and match the sampler's probe count.
 
@@ -760,7 +787,9 @@ Structures in a group share the model, basis and periodicity. They may have
 different atom counts, cells and selected atoms. The model must recognize
 every element in the group. Each trajectory keeps its own scores, local
 atom indices and rows for adaptive selection. The setting leaves the
-MD forces and the interval between acquisition checks unchanged.
+MD forces and the interval between acquisition checks unchanged. In
+:ref:`dynamics biased with an NTK score <samplers-udd-model-signal>`, the same
+groups share the derivatives of the bias at every step.
 
 Larger groups can share work in forward mode and require more memory.
 Changing the group size can change which engine ``"auto"`` selects.

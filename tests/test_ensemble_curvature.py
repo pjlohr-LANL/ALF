@@ -126,17 +126,24 @@ def test_ensemble_probes_depend_on_the_whole_seed(method):
     assert not torch.allclose(directions(16)[:16], original[16:])
 
 
-@pytest.mark.parametrize("power", [1, 2])
-def test_ensemble_curvature_refuses_nonfinite_derivatives(power):
+@pytest.mark.parametrize("evaluate", [curvature.ensemble_curvature, curvature.curvature_gradient])
+@pytest.mark.parametrize("power", [0, 1, 2])
+def test_ensemble_curvature_refuses_nonfinite_derivatives(evaluate, power):
     torch = pytest.importorskip("torch")
     x = torch.ones((1, 3), requires_grad=True)
 
     def energies():
         yield x.sum()
-        yield (x.sum() if power == 1 else x.square().sum()) * float("nan")
+        if power == 0:
+            yield x.new_tensor(float("nan"))
+        elif power == 1:
+            # Masking the nonfinite value leaves a NaN slope and a zero second derivative.
+            yield torch.nan_to_num(x.sum() * float("nan"))
+        else:
+            yield x.square().sum() * float("nan")
 
     with pytest.raises(FloatingPointError, match="curvature"):
-        curvature.ensemble_curvature(energies, x, [1], 2, 2)
+        evaluate(energies, x, [1], 2, 2)
 
 
 @pytest.mark.parametrize("names", [[], "E1", [0], ["E01"], ["E2"], ["E1", "E1"], ["dE10"], ["dE11"],
@@ -169,6 +176,31 @@ def test_gap_curvature_cancels_shared_curvature_and_keeps_the_gradient_term_at_z
         for name, std in zip(targets, spreads, strict=True):
             assert row["uncertainty"][f"ensemble_hessian_{name}"] == pytest.approx(std / d)
             assert row["uncertainty"][f"ensemble_hvp_rms_{name}"] == pytest.approx(std / math.sqrt(d))
+
+
+@pytest.mark.science
+def test_half_squared_gap_bias_vanishes_only_where_all_three_members_agree():
+    torch = pytest.importorskip("torch")
+    x = torch.zeros((8, 3), dtype=torch.float32)
+    x[0, 0], x[1, 0], x[7, 1] = 1.1, 0.25, 0.75
+    x.requires_grad_()
+
+    def energies():
+        for scale in (1., 1., 2.):
+            gap = torch.stack((x[0, 0].square(), scale * (x[1, 0] - 2 * x[7, 1]).square()))
+            yield {0: x.new_zeros(2), 1: gap}
+
+    # The second Hessian spans two probe blocks. With v = (1, -2) it is 6 * scale² * (v·x)² * v vᵀ.
+    # The Frobenius norm of v vᵀ is 5, and the population spread of (1, 1, 4) is √2.
+    targets = curvature.curvature_targets(["half_squared_dE01"], 2)
+    scores, gradient = curvature.curvature_signal_gradient(
+        "ensemble_hessian_half_squared_dE01", energies, x, [1, 7], (21, 0), targets)
+    assert scores[0] == 0 and torch.count_nonzero(gradient[0]) == 0
+    assert scores[1].item() == pytest.approx(30 * math.sqrt(2) * 1.25**2 / 21)
+    expected = torch.zeros_like(x)
+    expected[1, 0] = -60 * math.sqrt(2) * 1.25 / 21
+    expected[7, 1] = -2 * expected[1, 0]
+    torch.testing.assert_close(gradient, expected)
 
 
 @pytest.mark.science

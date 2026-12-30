@@ -34,7 +34,8 @@ ensemble loader, ``"batched_calculator":
 With ``random_seed``, each trajectory's random stream (schedule draws,
 trajectory-file selection, Langevin noise) is derived from the seed and its
 molecule ID, so results do not depend on how trajectories are grouped. UDD is
-selected with ``MLMD_calculator_options.udd_bias_weight``.
+selected with ``MLMD_calculator_options.udd_bias_weight``, and ``udd_bias_signal``
+chooses the uncertainty that drives it.
 """
 
 import copy
@@ -55,21 +56,28 @@ from alframework.samplers.acquisition import (acquisition_settings, assess_frame
                                               selected_force_diagnostics, top_k, worker_retention_limit)
 from alframework.samplers.adaptive_ntk import HESSIAN_SCORES
 # Keep the old paths importable, including for previously pickled calculators.
+from alframework.samplers.batched_loaders import (EXCITED_NTK, GROUND_STATE_NTK_LOADERS, LOCAL_NOVELTY,
+                                                  WORKER_LOADER_REQUIRED, WORKER_NTK_LOADERS, external_loader,
+                                                  supports_ensemble_curvature)
 from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _PredictedMember,
                                              _StateMeanCalculator, has_fixed_atoms)
-from alframework.samplers.engines.biases import sampler_udd
+from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, spread_names
+from alframework.samplers.engines.biases import check_udd_placement, energy_bias_states, sampler_udd
 from alframework.samplers.engines.factory import BUILT_IN_ENGINES, engine_class as named_engine_class, make_engine
-from alframework.samplers.mlmd_sampling import NONPERIODIC_DENSITY, langevin_friction, validate_ase_curvature
-from alframework.tools.excited_state_schema import derive_state_property_table
+from alframework.samplers.mlmd_sampling import (NONPERIODIC_DENSITY, ase_ensemble_signals, langevin_friction,
+                                                validate_ase_curvature)
 from alframework.tools.gap_seeking import adjacent_pairs, gap_seeking_settings, select_trigger
 from alframework.tools.geometry import minimum_distance
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.gpu import sampling_device, use_device
-from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_settings, state_settings,
-                                                  resolve_selected_state)
+from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_selection, driver_settings,
+                                                  policy_states, resolve_selected_state, state_settings)
 from alframework.tools.annealing import annealing_schedule, check_step as md_check_step, md_steps
 from alframework.tools.capabilities import supports
 from alframework.tools.config import finite_float, integer, load_module_from_config, load_module_from_string
+from alframework.tools.excited_state_schema import derive_state_property_table, ntk_state_scales
+from alframework.tools.ntk_scores import (ntk_force_probe_count, ntk_gap_pairs, ntk_signals, packed_ntk_reports_rows,
+                                          validate_ground_ntk_scores)
 from alframework.tools.tasks import alf_task
 from alframework.tools.sampling_windows import validated_windows
 from alframework.tools.velocities import initialize_velocities, kinetic_temperature, seeded_rng
@@ -848,38 +856,37 @@ def sample_trajectories(molecule_objects, models, sampler_config, engine_class=N
         if audit is not None:audit.write()
 
 
-# These modules expose their loader signatures without importing the worker's ML stack.
-_LOADER_MODULES = (
-    'alframework.ml_interfaces.hippynn',
-    'alframework.ml_interfaces.hippynn.interface',
-    'alframework.ml_interfaces.hippynn_interface',
-    'alframework.ml_interfaces.hippynn.ntk_basis',
-    'alframework.ml_interfaces.fine_tuning.mace',
-    'alframework.ml_interfaces.fine_tuning.uma',
-)
-# These loaders import PyTorch at module scope. Check only the required arguments and
-# misplaced options we can diagnose on a coordinator without PyTorch.
-_LOCAL_NOVELTY = 'alframework.samplers.local_novelty.load_local_novelty_batched'
-_EXCITED_NTK = 'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk'
-_WORKER_NTK_LOADERS = ('alframework.ml_interfaces.ntk.mace.load_mace_ntk',
-                       'alframework.ml_interfaces.ntk.uma.load_uma_ntk')
-_WORKER_LOADER_REQUIRED = {
-    _LOCAL_NOVELTY: ('base_loader', 'reference_path'),
-    _EXCITED_NTK: ('properties_list',),
-    **dict.fromkeys(_WORKER_NTK_LOADERS, ()),
-}
+def _excited_ntk_force_probes(options, n_states):
+    # The excited-state loader fits force rows unless force_scale is explicitly null.
+    energy_only = 'force_scale' in options and options['force_scale'] is None
+    rows = packed_ntk_reports_rows(n_states, energy_only=energy_only)
+    scores = options.get('scores') or {}
+    return ntk_force_probe_count(scores.get('forces'), scores.get('force_probes', 0), default_exact=not rows,
+                                 prefix='batched_calculator_options.scores.')
 
 
-def supports_ensemble_curvature(path):
-    """Whether a loader the coordinator can inspect reports ensemble Hessian uncertainty."""
-    return (isinstance(path, str) and path.rpartition('.')[0] in _LOADER_MODULES
-            and supports(load_module_from_string(path), 'ensemble_curvature'))
+def _validate_ntk_scores(options):
+    """Check excited-state NTK scales and score options without importing the worker's ML stack."""
+    from alframework.ml_interfaces.hippynn.interface import validate_excited_state_training_properties
 
-
-def _external_loader(path):
-    """Custom loaders supply their own settings and signals and may exist only on the worker."""
-    return (isinstance(path, str) and path not in _WORKER_LOADER_REQUIRED
-            and path.rpartition('.')[0] not in _LOADER_MODULES)
+    states = validate_excited_state_training_properties(options['properties_list'])
+    ntk_state_scales(options['properties_list'], states, prefix='batched_calculator_options.')
+    scores = options.get('scores')
+    if scores is None:
+        return
+    name = 'batched_calculator_options.scores'
+    if not isinstance(scores, dict):
+        raise ValueError(f"{name} must be a mapping of NTK score settings. Received {scores!r}.")
+    allowed = {'forces', 'force_probes', 'hessian_probes', 'hvp_probes', 'gap_pairs'}
+    for key in scores:
+        if key not in allowed:
+            raise ValueError(f"Unknown {name}.{key}={scores[key]!r}. Choose from {sorted(allowed)}.")
+    for key in ('hessian_probes', 'hvp_probes'):
+        if key in scores:
+            integer(scores[key], f'{name}.{key}', minimum=0)
+    _excited_ntk_force_probes(options, len(states))
+    if scores.get('gap_pairs') is not None:
+        ntk_gap_pairs(scores['gap_pairs'], len(states), prefix=name + '.')
 
 
 def _validate_loader_options(path, options):
@@ -894,28 +901,32 @@ def _validate_loader_options(path, options):
     if 'device' in options:
         raise ValueError(f"{path} receives device from the worker. Set device at the top level of the sampler "
                          "configuration, outside batched_calculator_options and base_options.")
-    if _external_loader(path):
+    if external_loader(path):
         return
     if 'model_directory' in options:
         raise ValueError(f"{path} receives model_directory from the worker. Remove it from the loader options.")
     for key in ('hessian_probes', 'pick_hessian_probes'):
         if key in options:
-            if path in (_LOCAL_NOVELTY, _EXCITED_NTK):
-                nested = 'base_options' if path == _LOCAL_NOVELTY else 'scores'
+            if path in (LOCAL_NOVELTY, EXCITED_NTK):
+                nested = 'base_options' if path == LOCAL_NOVELTY else 'scores'
                 raise ValueError(f"{path} cannot take batched_calculator_options.{key}={options[key]!r}. "
                                  f"Check the options supported under {nested} or remove this setting.")
             integer(options[key], f'{path} batched_calculator_options.{key}', minimum=0)
-    if path in _WORKER_LOADER_REQUIRED:
-        for key in _WORKER_LOADER_REQUIRED[path]:
+    if path in WORKER_LOADER_REQUIRED:
+        for key in WORKER_LOADER_REQUIRED[path]:
             if key not in options:
                 raise ValueError(f"{path} requires {key} in batched_calculator_options.")
         for key in ('compile_networks', 'warn_low_distances', 'ntk_batch_size', *ENSEMBLE_PROBE_OPTIONS):
             if key in options:
                 hint = "Remove the option or choose a loader that supports it."
-                if path == _LOCAL_NOVELTY and key in ('compile_networks', 'warn_low_distances'):
+                if path == LOCAL_NOVELTY and key in ('compile_networks', 'warn_low_distances'):
                     hint = "Put options for the wrapped loader in base_options."
                 raise ValueError(f"{path} cannot take batched_calculator_options.{key}={options[key]!r}. {hint}")
-        if path == _LOCAL_NOVELTY:
+        if path == EXCITED_NTK:
+            _validate_ntk_scores(options)
+        if path in WORKER_NTK_LOADERS:
+            validate_ground_ntk_scores(options, prefix=f'{path} batched_calculator_options.')
+        if path == LOCAL_NOVELTY:
             base, settings = options['base_loader'], options.get('base_options')
             _validate_loader_options(base, settings)
             if settings and settings.get('hessian_probes') and supports_ensemble_curvature(base):
@@ -955,11 +966,8 @@ def _batched_calculator_options(config):
 
 def _check_selected_states(policy, n_states, source):
     """Check the whole cycle even when this task uses only its first state."""
-    if policy is None:
-        return
-    key = 'state' if policy['mode'] == 'fixed' else 'states'
-    configured = [policy[key]] if key == 'state' else policy[key]
-    if any(state >= n_states for state in configured):
+    if any(state >= n_states for state in policy_states(policy)):
+        key = 'state' if policy['mode'] == 'fixed' else 'states'
         raise ValueError(f"state_selection.{key}={policy[key]!r} requests a state absent from {source}. "
                          f"Choose states from 0 to {n_states - 1}.")
 
@@ -971,10 +979,10 @@ def _validate_gap_loader(config, loader, options):
         if not isinstance(loader, str) or not loader.startswith('alframework.ml_interfaces.'):
             return  # An engine or an external calculator can supply its own state predictions.
         multi_state = False
-    elif _external_loader(loader):
+    elif external_loader(loader):
         return
-    elif loader in _WORKER_LOADER_REQUIRED:
-        multi_state = loader == _EXCITED_NTK
+    elif loader in WORKER_LOADER_REQUIRED:
+        multi_state = loader == EXCITED_NTK
     else:
         multi_state = supports(load_module_from_string(loader), 'evaluate_states')
     if not multi_state:
@@ -997,6 +1005,63 @@ def _validate_gap_loader(config, loader, options):
                          f"Choose two states from 0 to {len(states) - 1}.")
 
 
+def _loader_signals(path, options, states, signal):
+    """What ALF's own loaders can bias dynamics with. None for a custom loader, which only the worker can ask."""
+    if external_loader(path):
+        return None
+    loader = None if path in WORKER_LOADER_REQUIRED else load_module_from_string(path)
+    excited = path == EXCITED_NTK or (loader is not None and supports(loader, 'evaluate_states'))
+    required = 'excited_state' if excited else 'ground_state'
+    mode = 'excited_state' if states is not None else 'ground_state'
+    if mode != required:
+        raise ValueError(f"MLMD_calculator_options.udd_bias_signal={signal!r} with {path} requires "
+                         f"model_mode {required!r}. Received {mode!r}. Choose a loader that matches the model mode.")
+    if path == LOCAL_NOVELTY:
+        return ('local_novelty_max',)
+    if path in GROUND_STATE_NTK_LOADERS:
+        forces = {'projected': ('force_rms',), 'exact': ('force_rms', 'force_max')}
+        return tuple(ntk_signals(('energy',), forces=forces.get(options.get('force_score', 'projected'), ()),
+                                 hessian=bool(options.get('hessian_probes'))))
+    if path == EXCITED_NTK:
+        scores = options.get('scores') or {}
+        table = derive_state_property_table(options['properties_list'], require_forces=True)
+        probes = _excited_ntk_force_probes(options, len(table))
+        forces = () if probes is None else ('force_rms',) if probes else ('force_rms', 'force_max')
+        names = [row['energy_key'] for row in table]
+        return tuple(ntk_signals(names, forces=forces, hessian=bool(scores.get('hessian_probes'))))
+    n_states = len(derive_state_property_table(options['properties_list'])) if excited else 0
+    curvature = curvature_signals(options.get('hessian_targets')) if options.get('hessian_probes') else ()
+    gap_pair = states and states['gap_pair']
+    signals = spread_names(n_states, gap_pair) + curvature
+    validate = getattr(loader, 'validate_energy_bias_options', None)
+    if callable(validate) and states is not None and signal in signals:
+        targets = energy_bias_states(signal, gap_pair, policy_states(states['policy']))
+        if targets:
+            validate(options, signal, targets)
+    return signals
+
+
+def _check_bias_signal(config):
+    """Refuse a bias on an uncertainty that the engine or model can't supply, in any sampling window."""
+    for window in validated_windows(config) or [{}]:
+        settings = {**config, **window}
+        udd = sampler_udd(settings)
+        if not udd.weight:
+            continue
+        _, engine = driver_selection(settings)
+        loader = config.get('batched_calculator')
+        if not getattr(named_engine_class(engine), 'biases_with_model_signals', False):
+            source = 'The LAMMPS engine' if engine == 'lammps' else f'driver.engine {engine!r}'
+            signals = (ENSEMBLE_ENERGY,)
+        elif loader is None:
+            source, signals = 'The ase_calculator ensemble', ase_ensemble_signals(config)
+        else:
+            source = f'batched_calculator {loader!r}'
+            signals = _loader_signals(loader, config.get('batched_calculator_options') or {},
+                                      state_settings(settings), udd.signal)
+        sampler_udd(settings, signals=signals, source=source)
+
+
 def _validate_batched_calculator(config, master_config):
     from alframework.tools.molecular_topology import check_topology_settings
     from alframework.tools.surface_screen import anomaly_check_settings
@@ -1008,11 +1073,12 @@ def _validate_batched_calculator(config, master_config):
     _validate_loader_options(loader, options)
     if 'gap_uncertainty' in config or (config.get('model_mode') == 'excited_state' and config.get('state_selection')):
         _validate_gap_loader(config, loader, options)
+    _check_bias_signal(config)
     if loader is None:
         validate_ase_curvature(config)
         return
     # External providers can supply their own scores. Built-in loaders share the scoring count.
-    if _external_loader(loader):
+    if external_loader(loader):
         return
     options = options or {}
     count = options.get('hessian_probes', 0)
@@ -1024,7 +1090,7 @@ def _validate_batched_calculator(config, master_config):
         if mode != required:
             raise ValueError(f"batched_calculator_options.hessian_probes={count!r} with {loader} requires "
                              f"model_mode {required!r}. Received {mode!r}.")
-    ntk = loader in (*_WORKER_NTK_LOADERS, 'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk')
+    ntk = loader in GROUND_STATE_NTK_LOADERS
     for name, term in custom_terms(config).items():
         signal = term['uncertainty']
         if is_curvature_signal(signal, include_unknown_targets=True):
@@ -1060,7 +1126,7 @@ def _check_adaptive_rows(loader, options, score, master):
     from alframework.qm_interfaces.hessian_labels import hessian_form
 
     rows = None
-    if loader not in _WORKER_NTK_LOADERS and isinstance(master.get('ntk_rows'), (list, tuple)):
+    if loader not in WORKER_NTK_LOADERS and isinstance(master.get('ntk_rows'), (list, tuple)):
         from alframework.ml_interfaces.hippynn.ntk_basis import BASIS_FILE
         if options.get('basis_file', BASIS_FILE) == BASIS_FILE:
             rows = master['ntk_rows']
@@ -1069,7 +1135,7 @@ def _check_adaptive_rows(loader, options, score, master):
                          "to update the Hessian rows in fine_tune.ntk.rows.")
     if score not in HESSIAN_SCORES or options.get('hessian_probes', 0):
         return
-    if (loader in _WORKER_NTK_LOADERS or not hessian_form(master.get('properties_list'))
+    if (loader in WORKER_NTK_LOADERS or not hessian_form(master.get('properties_list'))
             or options.get('pick_hessian_probes') == 0 or (rows is not None and 'hessian' not in rows)):
         detail = f" fine_tune.ntk.rows is {list(rows)!r}." if rows is not None else ""
         raise ValueError(f"acquisition.selection.ntk_score {score!r} needs curvature rows.{detail} "
@@ -1164,6 +1230,7 @@ _WORKER_ENSEMBLE = _LoadedEnsemble()
 def worker_ensemble(sampler_config, model_directory, device):
     """Load the sampler's ensemble, or return the one this worker thread already loaded for the same model."""
     import json
+    check_udd_placement(sampler_config)
     batched = sampler_config.get('batched_calculator') is not None
     options = _batched_calculator_options(sampler_config) or {}
     key = (sampler_config.get('batched_calculator') if batched else sampler_config.get('ase_calculator'),

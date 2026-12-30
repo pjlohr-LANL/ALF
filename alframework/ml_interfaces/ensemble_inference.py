@@ -33,6 +33,21 @@ Alternatively, ``observe_uncertainty_batch(numbers, positions, cells, pbc, count
 energies, forces)`` receives the packed geometry and unbiased member predictions
 at a check and returns one observation mapping per structure in batch order.
 The batched hook takes precedence over the single-structure hook.
+
+Dynamics can be biased with the spread of an ensemble's energies, gaps or forces without anything more from the
+evaluator (``MLMD_calculator_options.udd_bias_signal``, see :mod:`alframework.samplers.engines.bias_signals`). Two
+optional methods make the bias on a force spread cheaper or exact. ``member_forces(member, numbers, positions, cells,
+pbc, counts)`` evaluates one member's forces alone. ``force_response(slopes, numbers, positions, cells, pbc, counts)``
+returns the gradient in the positions of ``(slopes * forces).sum()`` at fixed ``slopes`` ``[n_models, n_atoms, 3]``.
+A state-resolved evaluator takes a ``state`` keyword in both.
+
+To bias with an uncertainty of its own, an evaluator lists the names it supports in ``bias_signals`` and implements
+``evaluate_signal(name, numbers, positions, cells, pbc, counts)``, which the engines call after every ``evaluate`` of
+biased dynamics. The method returns the uncertainty as a tensor ``[n_systems]`` and its gradient in the positions as
+``[n_atoms, 3]``, in the uncertainty's unit and that unit per Angstrom. The engine applies the weight and sign. Use
+the names the evaluator reports to acquisition, so that one name means one quantity in both places.
+:func:`differentiate_signal` does this for any uncertainty written in PyTorch. An ASE calculator does the same with
+``evaluate_signal(name, atoms)``, which returns a number and an ``[n_atoms, 3]`` array.
 """
 
 from collections.abc import Mapping
@@ -56,10 +71,11 @@ class SelectedStateEvaluator:
                 raise ValueError('Adjacent gaps require at least two states')
         elif gap_pair is not None and not 0 <= gap_pair[0] < gap_pair[1] < evaluator.n_states:
             raise ValueError('Gap pair is absent from the ensemble')
-        for name in ('observe_uncertainty', 'observe_uncertainty_batch', 'minimum_distances'):
+        for name in ('observe_uncertainty', 'observe_uncertainty_batch', 'minimum_distances', 'evaluate_signal'):
             hook = getattr(evaluator, name, None)
             if callable(hook):
                 setattr(self, name, hook)
+        self.bias_signals = getattr(evaluator, 'bias_signals', ())
 
     def predict(self, atoms_list):
         states = self.evaluator.predict_states(atoms_list)
@@ -90,7 +106,7 @@ class ASEEnsembleEvaluator:
     def n_models(self):
         return len(self.calculators)
 
-    def predict(self, atoms_list):
+    def predict(self, atoms_list, *, bias_signal=None):
         energies = np.empty((self.n_models, len(atoms_list)))
         forces, uncertainty, atomic = [], [], []
         for system, atoms in enumerate(atoms_list):
@@ -100,9 +116,9 @@ class ASEEnsembleEvaluator:
                 energies[member, system] = calculator.results["energy"]
                 member_forces[member] = calculator.results["forces"]
             forces.append(member_forces)
-            member_results = [calculator.results for calculator in self.calculators]
-            uncertainty.append(member_uncertainty(member_results))
-            atomic.append(member_atomic_uncertainty(member_results, len(atoms)))
+            scores, arrays = calculator_uncertainties(self.calculators, len(atoms), bias_signal)
+            uncertainty.append(scores)
+            atomic.append(arrays)
         prediction = {"energies": energies, "forces": forces}
         if any(uncertainty):
             prediction["uncertainty"] = uncertainty
@@ -157,6 +173,57 @@ def member_atomic_uncertainty(results, n_atoms):
             reported.setdefault(name, []).append(array)
     return {name: np.add.reduce([array / len(arrays) for array in arrays])
             for name, arrays in reported.items()}
+
+
+def calculator_signals(calculators):
+    """The uncertainties of their own that ASE calculators can bias dynamics with, in the order first listed."""
+    return tuple(dict.fromkeys(name for calculator in calculators for name in getattr(calculator, "bias_signals", ())))
+
+
+def calculator_uncertainties(calculators, n_atoms, bias_signal):
+    """Average the current ASE results before any calculator moves on to another geometry.
+
+    A signal can serve dynamics alone. When acquisition also reads it, the same members must supply both means.
+    """
+    results = [getattr(calculator, "results", {}) for calculator in calculators]
+    scores = member_uncertainty(results)
+    if bias_signal in scores:
+        reporting = [i for i, result in enumerate(results) if bias_signal in (result.get("alf_uncertainty") or {})]
+        biasing = [i for i, calc in enumerate(calculators) if bias_signal in getattr(calc, "bias_signals", ())]
+        if reporting != biasing:
+            raise ValueError(f"MLMD_calculator_options.udd_bias_signal={bias_signal!r} is reported by ASE members "
+                             f"{reporting} but differentiated by {biasing}. Use the same members for "
+                             "alf_uncertainty and bias_signals.")
+    return scores, member_atomic_uncertainty(results, n_atoms)
+
+
+def calculator_signal(calculators, name, atoms):
+    """One such uncertainty and its gradient ``[n_atoms, 3]``, averaged over the members that supply it, as
+    :func:`member_uncertainty` averages the values they report."""
+    reported = [calculator.evaluate_signal(name, atoms) for calculator in calculators
+                if name in getattr(calculator, "bias_signals", ())]
+    gradient = np.mean([np.asarray(gradient, dtype=float) for _, gradient in reported], axis=0)
+    if gradient.shape != (len(atoms), 3):
+        raise ValueError(f"evaluate_signal({name!r}) returned a gradient of shape {gradient.shape} for {len(atoms)} "
+                         "atoms. Supply one vector per atom.")
+    return float(np.mean([float(value) for value, _ in reported])), gradient
+
+
+def differentiate_signal(uncertainty, positions):
+    """Values ``[n_systems]`` of an uncertainty and their gradient in ``positions`` ``[n_atoms, 3]``, as
+    ``evaluate_signal`` returns them.
+
+    ``uncertainty(positions)`` computes the values with PyTorch. Each may depend only on its own system's atoms.
+    """
+    import torch
+
+    with torch.inference_mode(False), torch.enable_grad():
+        positions = positions.detach().clone().requires_grad_(True)
+        values = uncertainty(positions)
+        gradient = None
+        if values.requires_grad:
+            gradient, = torch.autograd.grad(values.sum(), positions, allow_unused=True)
+    return values.detach(), torch.zeros_like(positions) if gradient is None else gradient
 
 
 def add_observed_uncertainty(prediction, evaluator, frames):
@@ -234,11 +301,28 @@ def merge_own_uncertainty(signals, own):
     isn't a finite number."""
     for name, value in (own or {}).items():
         if name in BUILT_IN_SIGNALS or name in signals:
-            raise ValueError(f"An evaluator's uncertainty {name!r} has the name of a built-in signal.")
+            raise ValueError(f"An evaluator's uncertainty {name!r} has the name of a built-in signal. Report it under "
+                             "another name, and use that name in acquisition and udd_bias_signal.")
         if isinstance(value, bool) or not np.isfinite(float(value)):
             raise ValueError(f"An evaluator's uncertainty {name!r} is {value!r}, not a finite number.")
         signals[name] = float(value)
     return signals
+
+
+def member_deviations(values):
+    """Center a NumPy array or tensor over members after removing their common offset.
+
+    The unshifted mean can round to one of two nearby energies. Dividing by the resulting tiny spread
+    can then produce a full bias force even below the intended threshold.
+    """
+    offsets = values - values[0]
+    return offsets - offsets.mean(0)
+
+
+def energy_spread(energies):
+    """Return the members' energy deviations and population spread for each system."""
+    deviations = member_deviations(energies)
+    return deviations, (deviations ** 2).mean(0) ** 0.5
 
 
 def force_spreads(force_std):
@@ -263,6 +347,7 @@ def ensemble_statistics(prediction):
         if (not isinstance(force_stds, (list, tuple, np.ndarray)) or getattr(force_stds, "ndim", None) == 0
                 or len(force_stds) != len(prediction["forces"])):
             raise ValueError("An evaluator's force_std must hold one [atoms, 3] array per structure.")
+    _, spreads = energy_spread(energies)
     rows = []
     for system, forces in enumerate(prediction["forces"]):
         if force_stds is None:
@@ -276,14 +361,12 @@ def ensemble_statistics(prediction):
                 raise ValueError("An evaluator's force_std must be finite and nonnegative.")
         mean, maximum, rms = force_spreads(force_std)
         rows.append({
-            "Es": float(np.std(energies[:, system])),
+            "Es": float(spreads[system]),
             "Fs": mean,
             "Fsmax": maximum,
             "Fsrms": rms,
             "energy": float(np.mean(energies[:, system])),
         })
-    for row, values in zip(rows, own or ()):
-        merge_own_uncertainty(row, values)
     if 'state_energies' in prediction:
         from alframework.tools.excited_state_schema import gap_key_for_pair
         state_energies = np.asarray(prediction['state_energies'], dtype=float)
@@ -302,10 +385,11 @@ def ensemble_statistics(prediction):
         for lower in range(state_energies.shape[1]):
             for upper in range(lower+1, state_energies.shape[1]):
                 gaps = state_energies[:, upper] - state_energies[:, lower]
+                _, gap_spreads = energy_spread(gaps)
                 key = gap_key_for_pair(lower, upper)
                 for index, row in enumerate(rows):
                     row[key+'_mean'] = float(gaps[:, index].mean())
-                    row[key+'_stdev'] = float(gaps[:, index].std())
+                    row[key+'_stdev'] = float(gap_spreads[index])
         if isinstance(prediction.get('gap_pair'), str) and prediction['gap_pair'] == ADJACENT_GAPS:
             keys = [gap_key_for_pair(lower, lower + 1) + '_stdev' for lower in range(state_energies.shape[1] - 1)]
             for row in rows:
@@ -318,4 +402,6 @@ def ensemble_statistics(prediction):
                 if key+'_stdev' not in row:
                     raise ValueError('Gap pair is absent from state predictions')
                 row['gap_std'] = row[key+'_stdev']
+    for row, values in zip(rows, own or ()):
+        merge_own_uncertainty(row, values)
     return rows

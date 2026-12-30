@@ -2,6 +2,7 @@
 
 Use a common set of directions to compare signed Hessian-vector products at a fixed geometry.
 Only one member's derivative graph is needed at a time. PyTorch is imported only for scoring.
+For biased dynamics, the module also differentiates these scores and the members' force spread.
 """
 
 import math
@@ -18,7 +19,7 @@ ENSEMBLE_CURVATURE_SIGNALS = ("ensemble_hessian", "ensemble_hvp_rms")
 ENSEMBLE_PROBE_OPTIONS = ("hessian_probe_method", "hessian_probe_seed", "hessian_targets")
 #: Probe family for ensemble scoring when the sampler requests a positive count.
 DEFAULT_HESSIAN_PROBE_METHOD = "orthogonal"
-#: Bound the number of running means held on the scoring device for each Cartesian component.
+#: Bound the number of probe directions held on the scoring device for each Cartesian component.
 _PROBE_BLOCK = 16
 #: Prefix for half the squared energy gap between two states.
 _HALF_SQUARED = "half_squared_"
@@ -167,6 +168,104 @@ def _position_derivative(value, positions, direction=None, **options):
     return torch.zeros_like(positions)
 
 
+def force_response(energies, positions, slopes):
+    """The gradient in ``positions`` of (slopes · F).sum(), for member forces F = -∂E/∂x and fixed ``slopes``.
+
+    ``energies()`` yields the member energies as for :func:`ensemble_curvature`. ``slopes`` is ``[members, atoms, 3]``.
+    """
+    total = positions.new_zeros(positions.shape)
+    for energy, slope in zip(energies(), slopes, strict=True):
+        gradient = _position_derivative(energy.sum(), positions, create_graph=True)
+        total -= _position_derivative(gradient, positions, slope.to(positions))
+    return total
+
+
+def _component_count(n_atoms, probes, method):
+    """The number of product components averaged per member. Complete orthogonal bases stop at 3N axes."""
+    size = 3 * n_atoms
+    return size * (min(probes, size) if method == "orthogonal" else probes)
+
+
+def _observable_gradient(value, positions, finite):
+    """Update ``finite`` on device since a nonfinite constant or slope can have zero curvature."""
+    gradient = _position_derivative(value.sum(), positions, create_graph=True)
+    finite &= value.detach().isfinite().all() & gradient.detach().isfinite().all()
+    return gradient
+
+
+def _product_center(gradients, positions, directions):
+    """The first member's products and the mean offset from them for one block of directions.
+
+    Subtract the first product before averaging. Otherwise even identical products can differ from their rounded
+    mean, and dividing by that spurious spread gives a finite bias force.
+    """
+    import torch
+
+    members = 0
+    offsets = torch.zeros_like(directions)
+    for members, gradient in enumerate(gradients, 1):
+        products = torch.stack(list(_products(gradient, positions, directions, False)))
+        if members == 1:
+            reference = products
+        else:
+            offsets += products - reference
+    if members < 2:
+        raise ValueError(f"Ensemble curvature requires at least two members, received {members}.")
+    return reference, offsets / members, members
+
+
+def curvature_gradient(energies, positions, counts, probes, seed, method=DEFAULT_HESSIAN_PROBE_METHOD, *, target=None):
+    """The ``ensemble_hvp_rms`` score of each frame and its gradient ``[atoms, 3]``, along the same directions.
+
+    For products h_m = H_m v with mean h̄, the score s = sqrt(mean (h_m - h̄)²) has slope (h_m - h̄) / s in h_m,
+    divided by the number averaged. For each probe block, find the center, then accumulate the squared deviations and
+    their derivatives one member at a time. Only the final normalization needs the score over all probes.
+    ``target`` is a ``(name, states)`` item of :func:`curvature_targets`.
+    """
+    import torch
+
+    probes = integer(probes, "probes", minimum=1)
+    counts = tuple(map(int, counts))
+    targets = None if target is None else dict([target])
+    finite = torch.ones((), dtype=torch.bool, device=positions.device)
+
+    def gradients():
+        for energy in energies():
+            [value] = _observables(energy, targets)
+            yield _observable_gradient(value, positions, finite)
+
+    squared, total = torch.zeros_like(positions), torch.zeros_like(positions)
+    for directions in _probe_blocks(counts, probes, seed, positions, method):
+        reference, mean, members = _product_center(gradients(), positions, directions)
+        for gradient in gradients():
+            for i, direction in enumerate(directions):
+                product = _position_derivative(gradient, positions, direction, create_graph=True)
+                deviation = product.detach() - reference[i] - mean[i]
+                squared.addcmul_(deviation, deviation)
+                total += _position_derivative(product, positions, deviation, retain_graph=i + 1 < len(directions))
+    averaged = squared.new_tensor([members * _component_count(n, probes, method) for n in counts])
+    scores = (torch.stack([frame.sum() for frame in squared.split(counts)]) / averaged).sqrt()
+    scale = torch.where(scores > 0, 1 / (averaged * scores), 0)
+    repeats = torch.as_tensor(counts, device=positions.device)
+    total *= scale.repeat_interleave(repeats, output_size=len(positions))[:, None]
+    if not (finite & scores.isfinite().all() & total.isfinite().all()):
+        raise FloatingPointError("Nonfinite ensemble curvature gradient. Check the model derivatives and geometry.")
+    return scores, total
+
+
+def curvature_signal_gradient(name, energies, positions, counts, settings, targets=None):
+    """One of :func:`curvature_signals` for each frame, in eV/Å² (eV²/Å² for a half-squared gap), and its gradient."""
+    key = next(key for key in ENSEMBLE_CURVATURE_SIGNALS if name.startswith(key))
+    target = None if targets is None else (name[len(key) + 1:], targets[name[len(key) + 1:]])
+    scores, gradient = curvature_gradient(energies, positions, counts, *settings, target=target)
+    if key == "ensemble_hessian":
+        # Per Hessian element: 3N times as many as product components.
+        scale = scores.new_tensor([1 / math.sqrt(3 * n) for n in counts])
+        scores = scores * scale
+        gradient *= scale.repeat_interleave(scores.new_tensor(counts).long(), output_size=len(positions))[:, None]
+    return scores, gradient
+
+
 def _products(gradient, positions, directions, more_targets):
     """Differentiate the energy gradient along each probe."""
     for index, direction in enumerate(directions):
@@ -199,9 +298,7 @@ def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT
         members = 0
         for members, energy in enumerate(energies(), 1):
             for i, value in enumerate(_observables(energy, targets)):
-                gradient = _position_derivative(value.sum(), positions, create_graph=True)
-                # A constant or linear term can have a nonfinite value but a zero second derivative.
-                finite &= value.detach().isfinite().all() & gradient.detach().isfinite().all()
+                gradient = _observable_gradient(value, positions, finite)
                 products = _products(gradient, positions, directions, more_targets=i + 1 < size)
                 for mean, product in zip(means[i], products, strict=True):
                     # Welford's update avoids subtracting two large squared products for nearly identical members.
@@ -214,13 +311,12 @@ def ensemble_curvature(energies, positions, counts, probes, seed, method=DEFAULT
     totals = torch.stack([frame.sum((1, 2)) for frame in squared.split(counts, dim=1)])
     rows = []
     for n, frame in zip(counts, totals.masked_fill(~finite, math.nan).tolist(), strict=True):
-        d = 3 * n
-        k = min(probes, d) if method == "orthogonal" else probes
+        averaged = members * _component_count(n, probes, method)
         scores = []
         for total in frame:
             if not math.isfinite(total):
                 raise FloatingPointError("Nonfinite ensemble curvature. Check the model derivatives and geometry.")
-            rms = math.sqrt(total / (members * k * d))
-            scores.extend((rms / math.sqrt(d), rms))
+            rms = math.sqrt(total / averaged)
+            scores.extend((rms / math.sqrt(3 * n), rms))
         rows.append({"uncertainty": dict(zip(names, scores, strict=True))})
     return rows

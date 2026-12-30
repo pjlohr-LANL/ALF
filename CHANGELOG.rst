@@ -257,13 +257,33 @@ Sampling And Run Completion
   trajectories shows their temperature, and their labels remain valid. To
   reproduce them, set ``friction_per_fs`` to 0 and add ``fix langevin`` with
   ``zero yes`` to ``lammps.commands``.
-- **Check the location of the UDD bias weight.** The single-structure and
-  multi-trajectory MLMD samplers reject a top-level ``udd_bias_weight`` that
-  they previously ignored. Remove it to reproduce an unbiased run or put it
-  under ``MLMD_calculator_options`` to apply the bias. The dedicated
-  ``simple_udd_sampling_task`` accepts either location and rejects conflicting
-  values. With NeuroChem, omit the bias or set the weight to zero. Use
+- **Check the location of UDD settings.** Put ``udd_bias_weight``,
+  ``udd_bias_signal`` and ``udd_bias_eps`` inside ``MLMD_calculator_options``.
+  ALF rejects them in ``batched_calculator_options`` or at the top level.
+  Only ``simple_udd_sampling_task`` accepts a top-level weight and it rejects
+  conflicting values. Removing previously ignored keys preserves the old
+  behavior. An ignored weight could leave the bias off, and an ignored signal
+  or threshold could leave the defaults in effect (``Es`` and ``1e-12``).
+  To apply the intended settings, move the keys and check the weight and
+  threshold units for the chosen signal.
+  With NeuroChem, omit the bias or set the weight to zero. Use
   ``force_mean`` or ``force_max`` for acquisition. NeuroChem lacks ``force_rms``.
+- **Check excited-state HIPPYNN runs biased by the energy spread.**
+  With ``Es``, including when ``udd_bias_signal`` is omitted, the bias
+  force could disagree with the negative gradient of the added energy.
+  ALF checks that each propagated state's energy and force have matching
+  scales and that its force is the negative energy gradient.
+  Before restarting, check ``properties_list`` against the training data
+  and the checkpoint's force outputs. If they disagree, disable the bias
+  until you have a compatible model.
+  Review affected trajectories before reusing them.
+- **Rename custom uncertainties that match a state or gap statistic.** A
+  state-aware evaluator of your own could report an uncertainty under a name
+  that ALF computes, such as ``E1_stdev``, ``dE01_mean`` or ``gap_std``. ALF
+  replaced the reported value without a warning, so acquisition read the
+  ensemble's statistic. These runs stop with an error, as they do for
+  ``Es``. Report the value under another name, and use that name in
+  ``acquisition`` and ``udd_bias_signal``.
 - **Check the final model when a run reaches its label budget.** ALF used
   to exit with code 0 at ``maximum_stored_labels`` even if the last training
   failed or was interrupted. Check the status file. If ``current_model_id``
@@ -297,6 +317,12 @@ Hessian Labels And Checkpoints
   projected labels, one probe count. Fit separate bases for incompatible
   labels. Older bases with Hessian rows but no recorded label form still
   work for scoring. Refit them before using adaptive selection.
+- **Recheck Hessian cutoffs for some UMA and MACE models.** PyTorch's
+  ``layer_norm`` has a wrong third derivative, which changed ``ntk_hessian``
+  and ``ntk_hvp_rms``. This affects UMA copies fine-tuned with LoRA, and MACE
+  models built from ``RealAgnosticResidualNonLinearInteractionBlock`` when
+  ``fine_tune.ntk.parameters`` is ``"trainable"``. ALF computes the norm from
+  basic operations instead. Energy and force scores are unaffected.
 
 Upgrading Your Environment
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -404,6 +430,22 @@ Batched Sampling
   ``gap_uncertainty.pair``. Set ``gap_edges_eV`` and ``gap_quotas`` in ``selection``.
   ALF fills unused places from the highest-ranked remaining eligible frames.
   With ``gap_uncertainty``, ALF checks the built-in loader and available states at startup.
+- **Choose the uncertainty that drives dynamics.** Set ``udd_bias_signal``
+  beside ``udd_bias_weight`` in ``MLMD_calculator_options``. The default is
+  ``Es``, the ensemble energy spread. Choose ``Fsrms`` to follow force
+  disagreement. HIPPYNN ensembles with ``hessian_probes`` also support
+  curvature scores. A single HIPPYNN, MACE or UMA model with an NTK basis
+  can use its own energy, force or Hessian uncertainty.
+  For state and gap signals, set ``model_mode`` to ``"excited_state"``. Use
+  the HIPPYNN ensemble loader for ``dE01_stdev`` or the HIPPYNN NTK loader
+  for ``ntk_dE01``. State energy and gap spreads require matching energy
+  and force scales for each state involved. You can also use
+  ``local_novelty_max`` or supply a custom signal with ``evaluate_signal``.
+  Ground-state batched loaders need TorchSim or ALCHEMI. ASE accepts
+  ASE calculators and excited-state batched loaders. The single-structure
+  samplers accept ensemble energy and force spreads and ASE calculator
+  scores. LAMMPS accepts only ``Es``. Signals other than energy and gap
+  spreads add work at every MD step.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it
@@ -669,6 +711,19 @@ VASP And Quantum ESPRESSO
 Sampling And Uncertainty
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Packed ``local_novelty_max`` could apply a bias force to a structure
+  identical to a reference. ALF sums the radial descriptors in double
+  precision. Tied nearest references share the gradient equally, independent
+  of reference order and ``distance_block_size``. Scores near a cutoff can
+  differ slightly from earlier runs.
+- ASE discards incomplete results after a failed bias calculation. A retry
+  at the same geometry recomputes the bias. A score at or below ``udd_bias_eps``
+  adds zero force even when its gradient is undefined. Selected-state ASE
+  rejects a single gradient vector supplied for a multi-atom structure.
+- ALF checks ground-state NTK ``force_score``, ``force_probes`` and
+  ``energy_score`` before launching workers. Use a positive probe count
+  for projected forces. Excited-state HIPPYNN NTK checks the energy and
+  force scales of all states at startup.
 - The multi-trajectory sampler checks the fixed state or the full
   ``state_selection`` cycle against the built-in excited-state loader's
   ``properties_list`` at startup. This also works when the configuration
@@ -697,7 +752,13 @@ Sampling And Uncertainty
   trained without force labels can supply forces for packed dynamics.
 - A single-state energy-only ``NTKPackedEvaluator`` honors explicit force
   requests and preserves the adaptive energy row. Without a request or
-  separate force diagnostics it continues to score energy only.
+  separate force diagnostics it continues to score energy only. ALF checks
+  for these scores before starting a force-biased trajectory.
+- Acquisition and UDD compute energy spreads from differences between
+  members. When total energies nearly coincide on a large common offset,
+  rounding their mean could push the spread above ``udd_bias_eps`` and
+  apply a spurious bias force. To reproduce earlier trajectories affected
+  by this rounding, use the ALF revision that generated them.
 - Prepared packed HIPPYNN inference checks atomic numbers and periodicity
   together once per evaluation. The single-structure MLMD sampler accepts
   missing or null calculator options as an empty dictionary.

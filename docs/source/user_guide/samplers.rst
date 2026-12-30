@@ -200,7 +200,7 @@ interface requirements.
      - Import string for the ML calculator or model-loader function.
    * - ``MLMD_calculator_options``
      - Options passed to ``MLMD_calculator``: ``well_params`` (see `Well Potential`_)
-       and ``udd_bias_weight`` (see `Uncertainty-Driven Dynamics`_). Omitting the
+       and ``udd_bias_weight`` with its options (see `Uncertainty-Driven Dynamics`_). Omitting the
        block or setting it to ``null`` is equivalent to an empty dictionary.
    * - ``translate_to_center``
      - Whether to translate the incoming structure so its center of mass is
@@ -331,8 +331,9 @@ Dynamics engines
    environment; see :doc:`../getting_started/installation`. They support ASE's
    ``FixAtoms`` with at least one mobile atom, a fixed cell (``end_dens: null``),
    and ``translate_to_center: false``. Their ``MLMD_calculator_options``, like the ``lammps`` engine's, are limited
-   to ``well_params``, ``udd_bias_weight``, ``udd_bias_eps``, and ``debug_print``, with the same formulas as the
-   ``ase`` engine.
+   to ``well_params``, ``udd_bias_weight``, ``udd_bias_eps``, ``udd_bias_signal``, and ``debug_print``, with the same
+   formulas as the ``ase`` engine. The ``lammps`` engine can bias only with the ensemble energy spread; see
+   :ref:`samplers-udd-model-signal`.
 
    The ``ase`` engine and ``simple_mlmd_sampling_task`` integrate with ASE's ``Langevin``; ``torchsim`` and
    ``alchemi`` with a BAOAB splitting (Leimkuhler and Matthews, 2013). Those engines sample the same canonical
@@ -397,6 +398,8 @@ Well Potential
 The well adds ``force`` times the distance beyond ``r_start`` to the energy, times the mass when mass-weighted. QM
 labels don't include it. Distances don't use periodic images, so use a well for finite structures only.
 
+.. _samplers-udd:
+
 Uncertainty-Driven Dynamics
 ---------------------------
 
@@ -412,12 +415,13 @@ lowers the propagation energy by 0.45 eV when the energy spread is 1 eV.
      }
    }
 
-At each step ALF adds ``udd_bias_weight`` times the population standard
-deviation of member **total energies** to the mean energy. The bias force
-is the negative gradient of this term. At or below ``udd_bias_eps``
+With the default signal, ALF adds ``udd_bias_weight`` times the population
+standard deviation of member **total energies** to the mean energy at
+each step. For this signal the weight is dimensionless. The bias force
+is the negative gradient of the added energy. At or below ``udd_bias_eps``
 (default ``1e-12`` eV), ALF sets the bias force to zero and keeps the energy
-term. Use a finite, dimensionless weight and a finite, nonnegative threshold.
-Set the weight to zero to run without a bias.
+term. Use a finite weight and a finite, nonnegative threshold. Set the
+weight to zero to run without a bias.
 
 ASE computes spreads and the bias in double precision even when members
 return single-precision predictions. This avoids rounding the ensemble
@@ -425,23 +429,176 @@ mean back to single precision before subtracting it from large energies.
 
 Acquisition still uses the unbiased predictions at the sampled geometry.
 You can keep existing ``Escut``, ``Fscut`` and ``well_params`` settings.
-A force cutoff or a model's own uncertainty can select frames for QM, but
-the bias always uses the ensemble energy spread. A nonzero weight requires
-at least two members, including in later `Sampling Windows`_.
+Changing which signals select frames for QM leaves the bias unchanged.
+The default signal needs at least two members, including in later
+`Sampling Windows`_. To bias with the uncertainty of forces, gaps or
+Hessians, or with one model, see :ref:`samplers-udd-model-signal`.
 
 For the single-structure sampler (``simple_mlmd_sampling_task``) and the
 multi-trajectory sampler (``mlmd_trajectories_task``), put the weight inside
-``MLMD_calculator_options`` in the sampler JSON. Omit the weight to disable
-UDD. Missing or null calculator options have the same effect. A numeric
-top-level weight fails validation, even if zero.
+``MLMD_calculator_options`` in the sampler JSON. A numeric top-level weight
+fails validation, even if zero. To turn off UDD, omit both the weight
+and the signal, or set the weight to zero.
 
 Only ``simple_udd_sampling_task`` accepts a top-level ``udd_bias_weight``.
 If your sampler JSON already has ``"udd_bias_weight": -0.45`` at the top
 level for this task, you can keep it. The task requires a weight and
-accepts both locations if their values agree. Keep ``udd_bias_eps`` inside
-``MLMD_calculator_options`` in either case.
+accepts both locations if their values agree. Put ``udd_bias_signal`` and
+``udd_bias_eps`` inside ``MLMD_calculator_options`` in either case. ALF
+rejects either key at the top level and all three bias settings in
+``batched_calculator_options``. That block configures the model loader.
 
 The NeuroChem sampler path and gap-seeking require the bias to be off.
+
+.. _samplers-udd-model-signal:
+
+Choosing The Uncertainty That Biases The Dynamics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``udd_bias_signal`` in ``MLMD_calculator_options`` using the name that
+acquisition reads. The default is ``"Es"``, the ensemble energy spread.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 43 43
+
+   * - Uncertainty of
+     - Spread of an ensemble
+     - Neural tangent kernel (NTK) of one model
+   * - Energy
+     - ``Es``, or ``E1_stdev`` for a state
+     - ``ntk_energy``, or ``ntk_energy_E1`` for a state
+   * - Gap
+     - ``dE01_stdev``, or ``gap_std`` for the pair in ``gap_uncertainty``
+     - ``ntk_dE01``
+   * - Forces
+     - ``Fs`` (mean over force components), ``Fsmax`` and ``Fsrms``, or ``F1_stdev_mean``, ``F1_stdev_max`` and
+       ``F1_stdev_rms`` for a state
+     - ``ntk_force_rms``, and ``ntk_force_max`` with exact force scores, or ``ntk_force_rms_E1`` for a state
+   * - Hessian
+     - ``ensemble_hessian`` and ``ensemble_hvp_rms`` of a HIPPYNN ensemble with ``hessian_probes``, with the suffix of
+       a target in ``hessian_targets`` (``ensemble_hessian_dE01``)
+     - ``ntk_hessian`` and ``ntk_hvp_rms`` with ``hessian_probes``, or ``ntk_hessian_E1`` for a state
+   * - Anything else
+     - Names in ``bias_signals`` of your own evaluator or ASE calculators (see :ref:`extending-models`)
+     - ``local_novelty_max`` from :ref:`local-environment novelty <uncertainty-local-novelty>`
+
+The table shows state 1 and the gap between states 0 and 1. The bias can use a
+different state from the one that moves the trajectory. For example, this
+multi-trajectory sampler favors structures where the members' forces disagree.
+
+.. code-block:: json
+
+   {
+     "driver": {"strategy": "batched", "engine": "torchsim"},
+     "batching": {"batch_size": 32},
+     "batched_calculator": "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble",
+     "MLMD_calculator_options": {
+       "udd_bias_weight": -0.5,
+       "udd_bias_signal": "Fsrms"
+     }
+   }
+
+This one follows the NTK energy uncertainty of one ground-state HIPPYNN model,
+and labels frames by the same score:
+
+.. code-block:: json
+
+   {
+     "driver": {"strategy": "batched", "engine": "torchsim"},
+     "batching": {"batch_size": 32},
+     "batched_calculator": "alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk",
+     "batched_calculator_options": {"energy_score": true, "ntk_batch_size": 8},
+     "MLMD_calculator_options": {
+       "udd_bias_weight": -0.5,
+       "udd_bias_signal": "ntk_energy"
+     },
+     "acquisition": {
+       "terms": {"energy_ntk": {"uncertainty": "ntk_energy", "cutoff": 0.2}},
+       "eligibility": ["energy_ntk"],
+       "strategy": "largest"
+     }
+   }
+
+**Where each signal works.** The multi-trajectory sampler accepts model signals
+with ``ase``, ``torchsim`` and ``alchemi``. For a ground-state model, use
+``ase_calculator`` with ASE. Ground-state ``batched_calculator`` loaders need
+TorchSim or ALCHEMI. With ``model_mode`` set to ``"excited_state"``, all three
+engines can use a state-aware ``batched_calculator``. The single-structure sampler
+and ``simple_udd_sampling_task`` accept ``Es``, ``Fs``, ``Fsmax``, ``Fsrms`` and scores
+from ASE calculators. LAMMPS accepts only ``Es``.
+
+Ensemble spreads need at least two members. Enable the relevant probes and
+targets for Hessian scores. :ref:`Neural tangent kernel <uncertainty-ntk>` lists
+the NTK loaders, basis preparation and gap options. ALF checks the engine and
+built-in loader settings in each sampling window at startup. The worker checks
+the available signals when it loads the models.
+
+**Forces must be conservative.** ALF uses the members' forces to differentiate
+energy and gap spreads. For an excited-state HIPPYNN ensemble, each state
+in the spread must supply the negative gradient of its energy. Give its
+energy and force entries the same scale in ``properties_list``.
+
+* ``Es`` follows the propagated state. On S1 it gives the same bias as
+  ``E1_stdev``. ALF checks the fixed state or every state in a cycle at
+  startup. The worker checks the state selected for each task, including
+  a state supplied by the seed's metadata.
+* A named spread such as ``E1_stdev`` always uses the specified state.
+  A gap such as ``dE01_stdev`` uses both states. With ``gap_std`` and
+  adjacent pairs, the check covers every state.
+
+Force spreads rely on the symmetry of each member's Hessian.
+Avoid force and Hessian signals with models that predict forces directly.
+
+**Choosing the weight.** The weight times the signal is an energy in eV, and
+``udd_bias_eps`` has the signal's unit. A weight for ``Fsrms`` is therefore in Å,
+and one for ``ensemble_hessian`` in Å². The Hessian spread of half the squared gap,
+``ensemble_hessian_half_squared_dE01``, is in eV²/Å² and needs a weight in Å²/eV.
+NTK scores are uncalibrated and their size depends on the basis, so
+choose their weight again after refitting with other scales. Start with short runs
+at a small weight, and check that the trajectories stay physical. A strong bias can
+push atoms together, because models are often least certain at short distances.
+
+**Rotation.** For an isolated molecule with rotationally invariant member
+energies, ``Fsrms`` preserves that symmetry by summing squared force spreads
+over all three axes. ``Fs`` and ``Fsmax`` use individual Cartesian components.
+Rotating the molecule can change their bias energy, so the bias can exert
+a torque.
+
+**Mean or maximum.** ``Fs``, ``Fsrms`` and ``ntk_force_rms`` average over the whole
+structure, so one uncertain site feels a weaker bias in a larger cell. ``Fsmax``,
+``ntk_force_max`` and ``local_novelty_max`` act on the most uncertain site. Their bias
+force jumps when another site takes over, which can heat the system between
+thermostat steps. ``gap_std`` for adjacent pairs jumps in the same way.
+
+**Cost.** Acquisition computes its scores only at checks. A bias needs the signal
+and its gradient at **every MD step**, on top of the physical forces:
+
+* Ensemble spreads of energies and gaps reuse the forces that the members already
+  computed.
+* For a force spread, ALF uses the evaluator's ``force_response`` when available.
+  The HIPPYNN ensemble can differentiate each member's energy once more.
+  Without this method, including HIPPYNN with ``compile_networks``, ALF uses two
+  more force calculations per member with displacements of at most 0.003 Å.
+* An ensemble Hessian signal takes third derivatives for every member and probe.
+  ALF computes the mean Hessian products for a block of probes, then revisits
+  each member to differentiate its deviation. Start with few ``hessian_probes``.
+* An NTK energy or gap signal differentiates the energy twice, in the weights and then
+  in the coordinates. Force and Hessian signals repeat that for each probe at higher
+  order. ``ntk_force_max`` and exact force scores need it for many force components, so
+  prefer ``ntk_force_rms`` with a few ``force_probes``.
+
+NTK signals treat one structure at a time. With ``load_hippynn_ground_state_ntk``,
+``ntk_batch_size`` structures share the calculation, at each step as well as at
+checks. Larger groups can be faster on a GPU and need more memory. Compare a few
+sizes on your own structures. ALF keeps the NTK's random directions on the device if
+they take at most 1 GiB, about four million trainable parameters with 64 directions
+in single precision. Beyond that, it regenerates them at every step, which is slow.
+
+**Records.** The bias doesn't add its signal to the metadata. In the NTK example,
+``energy_score`` makes each check report ``ntk_energy``. Omit that option if
+only the bias uses this score. Screening, cutoffs and recorded energies and
+forces still read the unbiased predictions.
 
 .. _samplers-initial-velocities:
 

@@ -103,6 +103,19 @@ def gap_key_for_pair(lower_state: int, upper_state: int) -> str:
     return f"dE{lower}_{upper}"
 
 
+def ntk_state_scales(properties_list, states, *, prefix=""):
+    """Return the conversion factors for NTK energies and their negative gradients in state order."""
+    scales = []
+    for row in states:
+        energy_key, force_key = row["energy_key"], row["force_key"]
+        energy, force = (_property_scale(properties_list, key) for key in (energy_key, force_key))
+        if energy <= 0 or not math.isclose(energy, force):
+            raise ValueError(f"{prefix}properties_list must give {energy_key} and {force_key} the same positive "
+                             f"scale because NTK forces are energy derivatives. Received {energy!r} and {force!r}.")
+        scales.append(energy)
+    return scales
+
+
 def parse_gap_key(property_key: str) -> tuple[int, int] | None:
     """Parse ``dE01`` or the unambiguous multi-digit form ``dE0_10``; ``None`` for a key that isn't a gap.
 

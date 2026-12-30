@@ -152,35 +152,44 @@ def _forward_rows(adapter, values, sketch, keys, direction_batch):
     return primal, rows
 
 
-def _flat_gradients(part, parameters, adapter):
-    """Parameter gradients ``[len(part), P]`` of each output, batched when the model's backward allows it."""
+def _flat_gradients(part, parameters, adapter, *, create_graph=False):
+    """Parameter gradients ``[len(part), P]`` of each output, batched when the model's backward allows it.
+
+    With ``create_graph``, they can be differentiated again. One output then takes a plain backward pass, which more
+    models support than a batched one.
+    """
     def flatten(grads, count):
         return torch.cat([(g if g is not None else torch.zeros(count, *p.shape, dtype=p.dtype, device=p.device))
                           .reshape(count, -1) for g, p in zip(grads, parameters)], dim=1)
 
     if not part.requires_grad:
         return flatten([None] * len(parameters), len(part))
-    if getattr(adapter, "_ntk_batched_reverse", True):
+    if getattr(adapter, "_ntk_batched_reverse", True) and not (create_graph and len(part) == 1):
         eye = torch.eye(len(part), dtype=part.dtype, device=part.device)
         try:
             grads = torch.autograd.grad(part, parameters, grad_outputs=eye, retain_graph=True,
-                                        allow_unused=True, is_grads_batched=True)
+                                        create_graph=create_graph, allow_unused=True, is_grads_batched=True)
             return flatten(grads, len(part))
         except RuntimeError:
             # Some backward formulas can't be batched. Remember that for this adapter and loop instead.
             adapter._ntk_batched_reverse = False
     rows = []
     for value in part:
-        grads = torch.autograd.grad(value, parameters, retain_graph=True, allow_unused=True)
+        grads = torch.autograd.grad(value, parameters, retain_graph=True, create_graph=create_graph,
+                                    allow_unused=True)
         rows.append(flatten([None if g is None else g[None] for g in grads], 1))
     return torch.cat(rows)
 
 
-def _reverse_rows(adapter, evaluate, sketch, keys, output_chunk):
+def _live_parameters(adapter, sketch):
     live = adapter.live_parameters()
     if tuple(live) != sketch.names:
         raise ValueError("The sketch does not match the adapter's trainable parameters.")
-    parameters = list(live.values())
+    return list(live.values())
+
+
+def _reverse_rows(adapter, evaluate, sketch, keys, output_chunk):
+    parameters = _live_parameters(adapter, sketch)
     with adapter.reverse_context():
         values = evaluate()
         rows = {}
@@ -233,6 +242,62 @@ def _differentiate(adapter, sketch, keys, n_outputs, functional, reverse, engine
             values, rows = _reverse_rows(adapter, reverse, sketch, keys, output_chunk)
     check_finite("predictions or NTK rows", *values.values(), *rows.values())
     return values, rows
+
+
+def signal_outputs(evaluate, x, system_idx, n_systems, *, forces=None, bilinear=None):
+    """Yield the outputs a signal averages, each with one value ``[n_systems]`` per system and a graph to ``x``.
+
+    ``evaluate(x)`` gives each system's energy, or a combination of its states'. By default that is the only output.
+    ``forces`` ``[k, N, 3]`` holds one direction w per output for the projections wᵀF, and ``bilinear`` a pair
+    ``(u, v)`` of these for uᵀHv.
+    """
+    def derivative(value, direction=None):
+        if value.requires_grad:
+            result, = torch.autograd.grad(value, x, grad_outputs=direction, allow_unused=True, create_graph=True)
+            if result is not None:
+                return result
+        return torch.zeros_like(x)
+
+    def by_system(products):
+        return products.new_zeros(n_systems).index_add(0, system_idx, products.sum(-1))
+
+    energies = evaluate(x)
+    if forces is None and bilinear is None:
+        yield energies
+        return
+    gradient = derivative(energies.sum())  # Systems do not interact, so this holds each one's own.
+    if forces is not None:
+        for w in forces:
+            yield by_system(-gradient * w)
+    else:
+        for u, v in zip(*bilinear):
+            yield by_system(derivative(gradient, v) * u)
+
+
+def deviation_gradient(adapter, x, outputs, divisor, system_idx, sketch, posterior):
+    """σ = sqrt(Σ_j var(q_j) / divisor) over each system's outputs q_j, and its gradient ``[N, 3]`` in ``x``.
+
+    ``outputs(x)`` yields the outputs as :func:`signal_outputs` does. The sketched row of one is r = S ∂q/∂θ, and its
+    posterior variance has the slope ∂var/∂r. So ∂var/∂x = ∂/∂x ⟨∂q/∂θ, Sᵀ ∂var/∂r⟩ with the second factor held fixed.
+    That is one more backward pass per output for all the systems together, however many coordinates there are.
+    """
+    parameters = _live_parameters(adapter, sketch)
+    with torch.inference_mode(False), torch.enable_grad(), adapter.reverse_context():
+        x = x.detach().clone().requires_grad_(True)
+        variance, gradient = 0, torch.zeros_like(x)
+        for values in outputs(x):
+            tangents = _flat_gradients(values, parameters, adapter, create_graph=True).to(sketch.dtype)
+            contribution, slopes = posterior.variance_slope(sketch.project(tangents.detach()))
+            variance = variance + contribution
+            if tangents.requires_grad:
+                # The outputs share a graph, which is freed with the generator after the last one.
+                part, = torch.autograd.grad((tangents * sketch.lift(slopes)).sum(), x, retain_graph=True,
+                                            allow_unused=True)
+                gradient += 0 if part is None else part
+    deviation = (variance / divisor).sqrt()
+    # The gradient is zero where σ is zero, which has no defined slope.
+    scale = torch.where(deviation > 0, 1 / (2 * divisor * deviation), 0)
+    return deviation, gradient * scale[system_idx, None]
 
 
 def packed_force_rows(adapter, x, evaluate, counts, requests, sketch, *, engine, direction_batch=None):

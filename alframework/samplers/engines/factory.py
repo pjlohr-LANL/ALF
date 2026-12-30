@@ -7,7 +7,10 @@ friction=...)``, and provides what the sampler calls: ``step``, ``observe``, ``a
 ``set_temperature``, ``scale_cell``, ``attach_trajectory`` and the per-trajectory ``steps`` counts (see
 :class:`~alframework.samplers.engines.packed.PackedMLMDEngine`, which a packed engine can subclass, and
 ``alframework.testing.check_engine``). Set ``accepts_batched_calculator = True`` on a class that evaluates the
-ensemble a ``batched_calculator`` loads; otherwise the sampler gives it the ``ase_calculator`` ensemble.
+ensemble a ``batched_calculator`` loads; otherwise the sampler gives it the ``ase_calculator`` ensemble. Set
+``biases_with_model_signals = True`` on one that also applies an ``MLMD_calculator_options.udd_bias_signal`` other
+than the ensemble energy spread, as subclasses of ``PackedMLMDEngine`` do; the coordinator refuses the setting for
+other classes.
 
 A class can also define:
 

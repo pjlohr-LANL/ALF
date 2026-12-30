@@ -52,6 +52,13 @@ FIXED_SETTINGS = ("driver", "batching", "acquisition", "model_mode", "state_sele
 FIXED_COHORT_SETTINGS = ("Escut", "Fscut", "gap_std_cut")
 
 
+def policy_states(policy):
+    """States a fixed or cycling policy can select. With metadata alone the worker resolves the state."""
+    if policy is None:
+        return ()
+    return [policy.get('state')] if policy['mode'] == 'fixed' else policy.get('states')
+
+
 def state_settings(config):
     """Validate opt-in molecular state selection without importing model libraries."""
     mode = config.get('model_mode', 'ground_state')
@@ -66,7 +73,7 @@ def state_settings(config):
     if policy is not None:
         if not isinstance(policy, dict) or policy.get('mode') not in ('fixed', 'batch_cycle'):
             raise ValueError('state_selection requires fixed or batch_cycle mode')
-        states = [policy.get('state')] if policy['mode'] == 'fixed' else policy.get('states')
+        states = policy_states(policy)
         if not isinstance(states, (list, tuple)) or not states:
             raise ValueError('State selection requires a nonempty state list')
         for state in states:
@@ -143,12 +150,11 @@ def apply_driver_threads(sampler_config):
     torch.set_num_threads(threads)
 
 
-def driver_settings(sampler_config):
-    """Return validated ``driver`` settings for a multi-trajectory sampler.
+def driver_selection(sampler_config):
+    """The strategy and engine can be checked before master sizing supplies the batch width.
 
     Without ``driver.strategy``, a ``batching`` block means ``"batched"``, and no block ``"single"``.
     """
-    velocity_initialization_settings(sampler_config)
     block = sampler_config.get("driver") or {}
     if not isinstance(block, dict):
         raise ValueError("driver must be a dictionary.")
@@ -164,6 +170,13 @@ def driver_settings(sampler_config):
                          f"received {engine!r}.")
     if sampler_config.get("lammps") is not None and engine != "lammps":
         raise ValueError(f"The sampler's lammps settings need driver.engine 'lammps'; received {engine!r}.")
+    return strategy, engine
+
+
+def driver_settings(sampler_config):
+    """Return validated ``driver`` settings for a multi-trajectory sampler, including the resolved batch size."""
+    velocity_initialization_settings(sampler_config)
+    strategy, engine = driver_selection(sampler_config)
     # A built-in engine or one of your own, by import path; see alframework.samplers.engines.factory.
     from alframework.samplers.engines.factory import engine_class
     found = engine_class(engine)

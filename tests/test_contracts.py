@@ -121,6 +121,111 @@ def test_an_evaluator_can_stack_the_force_spread_of_equal_sized_structures():
     assert [(row["Fs"], row["Fsmax"]) for row in rows] == [(2., 4.), (6.5, 8.5)]
 
 
+@pytest.mark.parametrize("mistake, message", [
+    (None, None), ("sign", "without a force's minus sign"), ("order", "the values change by"),
+    ("zero", "the values change by"), ("shape", "returned shapes"), ("name", "One name must mean one quantity"),
+    ("array values", "must return tensors"), ("array gradients", "must return tensors"),
+    ("nan", "non-finite"), ("moved", "non-finite"),
+])
+def test_check_evaluator_verifies_the_value_and_gradient_of_a_bias_signal(mistake, message):
+    torch = pytest.importorskip("torch")
+
+    class OwnBias:
+        """No forces, and the uncertainty s = sum of c_i |r_i|^2 with a different c_i for each atom of a structure."""
+        n_models, bias_signals = 1, ("radius",)
+
+        @staticmethod
+        def scores(positions, counts):
+            weights = torch.cat([torch.arange(1.0, count + 1) for count in counts]).to(positions)
+            system = torch.repeat_interleave(torch.arange(len(counts)), torch.as_tensor(counts))
+            atoms = weights * positions.square().sum(1)
+            return atoms.new_zeros(len(counts)).index_add_(0, system, atoms), 2 * weights[:, None] * positions
+
+        def evaluate(self, numbers, positions, cells, pbc, counts):
+            self.start = positions
+            scale = 2.0 if mistake == "name" else 1.0
+            self.last_uncertainty = [{"radius": scale * float(value)} for value in self.scores(positions, counts)[0]]
+            return positions.new_zeros(1, len(counts)), positions.new_zeros(1, len(positions), 3)
+
+        def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
+            values, gradients = self.scores(positions, counts)
+            if mistake == "array values":
+                return values.numpy(), gradients
+            if mistake == "array gradients":
+                return values, gradients.numpy()
+            if mistake == "moved" and not torch.equal(positions, self.start):
+                values[0] = float("nan")
+            changed = {"sign": -gradients, "order": gradients.flip(0), "zero": 0 * gradients,
+                       "shape": gradients.T, "nan": gradients * float("nan")}
+            return values, changed.get(mistake, gradients)
+
+    structures = [WATER, SPRING_WATER[:2]]
+    if mistake is None:
+        assert {"radius"} < set(check_evaluator(OwnBias(), structures)[0])
+        return
+    with pytest.raises(ContractError, match=message):
+        check_evaluator(OwnBias(), structures)
+
+
+@pytest.mark.science
+def test_check_evaluator_accepts_the_gradient_when_a_nearby_atom_takes_over_the_maximum():
+    torch = pytest.importorskip("torch")
+
+    class Maximum:
+        n_models, bias_signals = 1, ("rightmost",)
+
+        def evaluate(self, numbers, positions, cells, pbc, counts):
+            self.last_uncertainty = [{"rightmost": float(positions[:, 0].max())}]
+            return positions.new_zeros(1, 1), torch.zeros_like(positions)[None]
+
+        def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
+            value, atom = positions[:, 0].max(0)
+            gradient = torch.zeros_like(positions)
+            gradient[atom, 0] = 1
+            return value[None], gradient
+
+    pair = WATER[:2]
+    pair.positions[:] = [[1., 0., 0.], [1.0006, 1., 0.]]
+    [row] = check_evaluator(Maximum(), [pair])
+    assert row["rightmost"] == 1.0006
+
+
+@pytest.mark.parametrize("mistake, message", [
+    (None, None), ("member", "member_forces.0"), ("sign", "force_response.*gradient of"), ("shape", "force_response"),
+    ("nan", "force_response.*non-finite"), ("moved", "force_response.*non-finite"),
+])
+def test_check_evaluator_verifies_member_forces_and_their_response(mistake, message):
+    torch = pytest.importorskip("torch")
+    stiffness = [1.0, 1.5]
+
+    class Tethers:
+        """Members with E = k sum |r|^4 / 4, so that F = -k |r|^2 r."""
+        n_models = 2
+
+        def member_forces(self, member, numbers, positions, cells, pbc, counts):
+            return -stiffness[member] * positions * positions.square().sum(1, keepdim=True)
+
+        def evaluate(self, numbers, positions, cells, pbc, counts):
+            order = (1, 0) if mistake == "member" else (0, 1)
+            forces = [self.member_forces(member, numbers, positions, cells, pbc, counts) for member in order]
+            if mistake == "moved" and hasattr(self, "start") and not torch.equal(positions, self.start):
+                forces[0][0, 0] = float("nan")
+            return positions.new_zeros(2, len(counts)), torch.stack(forces)
+
+        def force_response(self, slopes, numbers, positions, cells, pbc, counts):
+            self.start = positions
+            weighted = (slopes * slopes.new_tensor(stiffness)[:, None, None]).sum(0)
+            square, along = positions.square().sum(1, keepdim=True), (weighted * positions).sum(1, keepdim=True)
+            response = -(square * weighted + 2 * along * positions)
+            return {"sign": -response, "shape": response.T, "nan": response * float("nan")}.get(mistake, response)
+
+    if mistake is None:
+        assert len(check_evaluator(Tethers(), [WATER, SPRING_WATER[:2]])) == 2
+        return
+    with pytest.raises(ContractError, match=message):
+        check_evaluator(Tethers(), [WATER, SPRING_WATER[:2]])
+
+
 @pytest.mark.parametrize("wrong", ["value", "moved", "dropped", "negative infinity", "array"])
 def test_an_evaluator_with_wrong_minimum_distances_is_named(wrong):
     """A wrong distance, and distances that ignore that the atoms moved or that a structure left."""

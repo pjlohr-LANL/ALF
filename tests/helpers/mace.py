@@ -9,11 +9,12 @@ CHARGE_AND_SPIN = {name: {"type": "categorical", "per": "graph", "num_classes": 
 
 
 def tiny_mace(atomic_numbers, seed=0, r_max=4.0, max_ell=2, num_interactions=2, avg_num_neighbors=6.0,
-              heads=("Default",), **options):
+              heads=("Default",), interaction="RealAgnosticResidualInteractionBlock", **options):
     """A float64 ``ScaleShiftMACE`` for ``atomic_numbers`` with random weights from ``seed``, in eval mode. Each of its
     ``heads`` puts every element's atomic energy 100 eV above the head before, starting from 0.
 
-    ``options`` go to the model, such as ``embedding_specs=CHARGE_AND_SPIN``.
+    ``interaction`` names the MACE block of every layer. ``options`` go to the model, such as
+    ``embedding_specs=CHARGE_AND_SPIN``.
     Callers skip first when MACE isn't installed."""
     import torch
     # MACE allowlists e3nn's constants for torch.load, so import it before e3nn.
@@ -23,7 +24,7 @@ def tiny_mace(atomic_numbers, seed=0, r_max=4.0, max_ell=2, num_interactions=2, 
     energies = np.repeat(100.0 * np.arange(len(heads))[:, None], len(atomic_numbers), axis=1)
     with torch.random.fork_rng():
         torch.manual_seed(seed)
-        block = modules.interaction_classes["RealAgnosticResidualInteractionBlock"]
+        block = modules.interaction_classes[interaction]
         return modules.ScaleShiftMACE(
             r_max=r_max, num_bessel=6, num_polynomial_cutoff=5, max_ell=max_ell, interaction_cls=block,
             interaction_cls_first=block, num_interactions=num_interactions, num_elements=len(atomic_numbers),

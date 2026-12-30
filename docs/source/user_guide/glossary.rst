@@ -89,4 +89,4 @@ Trajectory policy
 
 UDD
    Uncertainty-driven dynamics: a bias that pushes trajectories toward configurations where the
-   ensemble disagrees. See :doc:`samplers`.
+   ensemble disagrees or one model's own uncertainty is large. See :ref:`samplers-udd`.

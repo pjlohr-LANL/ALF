@@ -37,7 +37,8 @@ from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS, canonical_orders
 from alframework.tools.capabilities import declares
 from alframework.tools import ensemble_training
 from alframework.ml_interfaces.ensemble_curvature import (DEFAULT_HESSIAN_PROBE_METHOD, curvature_settings,
-                                                         curvature_targets)
+                                                         curvature_signals, curvature_targets)
+from alframework.ml_interfaces.ensemble_inference import ADJACENT_GAPS
 from alframework.ml_interfaces.hippynn import compat
 from alframework.ml_interfaces.hippynn.training_selection import (apply_training_selection, record_revisit_rows,
                                                                  validate_selection)
@@ -1914,18 +1915,20 @@ class HippynnBatchedEnsemble:
         else:
             self._members = [_member.to(self.device)]
         self.n_models = len(self._members)
+        self._energy_graphs = {}
+        # Whether the forces can be differentiated again through the energy.
+        self._differentiable = not compile_networks and all(
+            _force_source(model, _target(model, energy_key or trained_energy_key(model)), force_key)[0] is None
+            for model in self._members)
+        self.bias_signals = curvature_signals() if self._curvature[0] else ()
         if self._curvature[0]:
             if self.n_models < 2:
                 raise ValueError(f"batched_calculator_options.hessian_probes={hessian_probes!r} requires "
                                  f"at least two HIPPYNN members. Loaded {self.n_models}.")
-            for model in self._members:
-                energy = _target(model, energy_key or trained_energy_key(model))
-                custom, _ = _force_source(model, energy, force_key)
-                if custom is not None:
-                    raise ValueError(f"batched_calculator_options.force_key={force_key!r} selects a custom output. "
-                                     "Hessian scoring requires the negative gradient of the selected energy. "
-                                     "Set force_key to null to differentiate the energy or set hessian_probes to 0.")
-            self._energy_graphs = {}
+            if not self._differentiable:
+                raise ValueError(f"batched_calculator_options.force_key={force_key!r} selects a custom output. "
+                                 "Hessian scoring requires the negative gradient of the selected energy. "
+                                 "Set force_key to null to differentiate the energy or set hessian_probes to 0.")
             self.reports_ntk_rows = False
         self._species_mask = compat.species_mask(*self._members)
         self._graphs = {}
@@ -1939,7 +1942,7 @@ class HippynnBatchedEnsemble:
                 graph, cutoff = _member_graph(model, self.energy_key, self.force_key, periodic)
                 graph.to(self.device)
                 graph.eval()
-                if self._curvature[0]:
+                if self._differentiable:
                     from hippynn.graphs import GraphModule
                     # Share the modules and pair inputs but omit the inference gradient, which frees the graph.
                     self._energy_graphs[graph] = GraphModule(graph.input_nodes, graph.nodes_to_compute[:1]).eval()
@@ -1992,6 +1995,13 @@ class HippynnBatchedEnsemble:
         return graphs, values, pairs, mask, single_positions
 
     def evaluate(self, numbers, positions, cells, pbc, counts, *, required_periodic=None):
+        return self._evaluate(slice(None), numbers, positions, cells, pbc, counts, required_periodic)
+
+    def member_forces(self, member, *geometry):
+        """One member's forces, for a bias on the members' force spread that can't use :attr:`force_response`."""
+        return self._evaluate(slice(member, member + 1), *geometry)[1][0]
+
+    def _evaluate(self, members, numbers, positions, cells, pbc, counts, required_periodic=None):
         import torch
         graphs, values, pairs, mask, packed = self._batch(numbers, positions, cells, pbc, counts, required_periodic)
         n_systems, max_atoms = mask.shape
@@ -2000,7 +2010,7 @@ class HippynnBatchedEnsemble:
         energies, forces = [], []
         kernels = compat.keep_kernels_uncompiled() if self.compile_networks else compat.kernel_lock
         with kernels, torch.enable_grad():
-            for graph, kinds, cutoff in graphs:
+            for graph, kinds, cutoff in graphs[members]:
                 values.update(zip(PAIR_INPUTS, pairs[cutoff]))
                 # Forces are autograd derivatives with respect to the coordinates input.
                 values["positions"] = coordinates.clone().requires_grad_(True)
@@ -2016,8 +2026,34 @@ class HippynnBatchedEnsemble:
 
     def _observe_curvature(self, numbers, positions, cells, pbc, counts, energies, forces):
         """Differentiate member energies at an acquisition check. The MD predictions are detached."""
-        import torch
         from alframework.ml_interfaces.ensemble_curvature import ensemble_curvature
+
+        with self._member_energies(numbers, positions, cells, pbc, counts) as (packed, member_energies):
+            return ensemble_curvature(member_energies, packed, counts, *self._curvature)
+
+    @property
+    def force_response(self):
+        """The members' exact force response, for a bias on their force spread. None when only their forces are
+        available, from a custom output or a compiled network."""
+        return self._differentiate_forces if self._differentiable else None
+
+    def _differentiate_forces(self, slopes, numbers, positions, cells, pbc, counts):
+        from alframework.ml_interfaces.ensemble_curvature import force_response
+
+        with self._member_energies(numbers, positions, cells, pbc, counts) as (packed, member_energies):
+            return force_response(member_energies, packed, slopes)
+
+    def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
+        """A curvature score of :attr:`bias_signals` for each system, and its gradient in the positions."""
+        from alframework.ml_interfaces.ensemble_curvature import curvature_signal_gradient
+
+        with self._member_energies(numbers, positions, cells, pbc, counts) as (packed, member_energies):
+            return curvature_signal_gradient(name, member_energies, packed, counts, self._curvature)
+
+    @contextlib.contextmanager
+    def _member_energies(self, numbers, positions, cells, pbc, counts):
+        """The packed coordinates, and a function that yields each member's energies with a graph to them."""
+        import torch
 
         with torch.inference_mode(False), torch.enable_grad(), compat.plain_pytorch_kernels():
             # Check at the graph's precision before a nonfinite distance can silently exclude a pair.
@@ -2032,7 +2068,7 @@ class HippynnBatchedEnsemble:
                     values["positions"] = padded()
                     yield self._energy_graphs[graph](*(values[kind] for kind in kinds))[0].reshape(len(counts))
 
-            return ensemble_curvature(member_energies, packed, counts, *self._curvature)
+            yield packed, member_energies
 
     def minimum_distances(self, numbers, positions, cells, counts):
         """Each fully periodic system's minimum interatomic distance from the members' shared pair list, or ``None``
@@ -2070,11 +2106,30 @@ def _excited_ensemble_settings(options):
                          for k in ('energy_key', 'force_key'))
         if any(not math.isfinite(s) or s <= 0 for s in (energy, force)):
             raise ValueError('Excited-state inference requires finite positive property scales')
-        if row["state"] in states and energy != force:
-            raise ValueError(f"Hessian scoring requires identical property scales for {row['energy_key']} and "
-                             f"{row['force_key']}. Received {energy!r} and {force!r}.")
         scales.append((energy, force))
+    _require_state_gradients("Hessian scoring", states, table, scales)
     return table, scales, probes, targets, states
+
+
+def _require_state_gradients(reason, states, table, scales, custom_forces=None):
+    """Check only the states whose forces must be the negative gradients of their scaled energies."""
+    if states == ADJACENT_GAPS:
+        states = range(len(table))
+    for state in states:
+        row = table[state]
+        energy, force = scales[state]
+        if energy != force:
+            raise ValueError(f"{reason} requires identical property scales for {row['energy_key']} and "
+                             f"{row['force_key']}. Received {energy!r} and {force!r}.")
+        if custom_forces is not None and state in custom_forces:
+            raise ValueError(f"{reason} requires F{state} to be the negative gradient of E{state}. "
+                             f"Check the force output {row['force_db_name']!r} in {custom_forces[state]}.")
+
+
+def _validate_energy_bias(options, name, states):
+    """Check an energy or gap bias on the coordinator, before the worker can inspect the force heads."""
+    table, scales, *_ = _excited_ensemble_settings(options)
+    _require_state_gradients(f"MLMD_calculator_options.udd_bias_signal={name!r}", states, table, scales)
 
 
 @declares("ensemble_curvature", "excited_state_curvature", "evaluate_states")
@@ -2095,13 +2150,16 @@ def load_hippynn_excited_state_ensemble(model_directory, device, properties_list
 
 
 load_hippynn_excited_state_ensemble.validate_settings = _excited_ensemble_settings
+load_hippynn_excited_state_ensemble.validate_energy_bias_options = _validate_energy_bias
 
 
 @declares("ensemble_curvature", "excited_state_curvature", "evaluate_states")
 class HippynnExcitedStateEnsemble:
     """Ordered member/state/system predictions; packed forces keep caller atom order."""
 
+    # Check configured scales at startup. The loaded evaluator also checks its force heads.
     validate_settings = staticmethod(_excited_ensemble_settings)
+    validate_energy_bias_options = staticmethod(_validate_energy_bias)
 
     def __init__(self, model_directory, device, properties_list, hippynn_kernel="auto", *,
                  hessian_probes=0, hessian_probe_seed=0, hessian_targets=None,
@@ -2121,7 +2179,9 @@ class HippynnExcitedStateEnsemble:
         self._graphs = []
         self._composition = None
         self._mixed = None
-        self._energy_graphs = []
+        self._energy_outputs = []
+        self._custom_forces = {}
+        self.bias_signals = curvature_signals(self._targets) if self._targets else ()
         directories = sorted(Path(model_directory).glob('model-*/'))
         if not directories:
             raise ValueError(f'No model-* members in {model_directory}')
@@ -2150,20 +2210,25 @@ class HippynnExcitedStateEnsemble:
             graph = GraphModule(model.input_nodes, outputs).to(self.device)
             graph.eval()
             self._graphs.append((graph, kinds))
-            if self._targets:
-                for state in self._states:
-                    key = self.state_table[state]['force_db_name']
-                    _, coordinates = _force_source(model, outputs[state], key)
-                    if coordinates is None:
-                        raise ValueError(f"Hessian scoring requires F{state} to be the negative gradient of E{state}. "
-                                         f"Check the force output {key!r} in {directory} or disable scoring.")
-                # Share the trained network but omit the ordinary force outputs and unrequested energy heads.
-                energies = GraphModule(model.input_nodes, [outputs[i] for i in self._states]).eval()
-                self._energy_graphs.append((energies.requires_grad_(False), kinds))
+            self._energy_outputs.append((model.input_nodes, outputs[:self.n_states], kinds))
+            for state, row in enumerate(self.state_table):
+                key = row['force_db_name']
+                if _force_source(model, outputs[state], key)[1] is None:
+                    self._custom_forces[state] = directory
+        _require_state_gradients("Hessian scoring", self._states, self.state_table, self._scales, self._custom_forces)
+        self._differentiable = not self._custom_forces and all(energy == force for energy, force in self._scales)
+        self._energy_graphs = {}
+        if self._targets:
+            self._state_energy_graphs(tuple(self._states))
         self.n_models = len(self._graphs)
         # Runtime inputs must already match this composition. Check it against the graphs once.
         compat.validate_species(torch.as_tensor(self._composition, device=self.device, dtype=torch.long),
                                 compat.species_mask(*(graph for graph, _ in self._graphs)))
+
+    def validate_energy_bias(self, name, states):
+        """Verify that the loaded forces give the gradient of the requested energy or gap spread."""
+        _require_state_gradients(f"MLMD_calculator_options.udd_bias_signal={name!r}", states,
+                                 self.state_table, self._scales, self._custom_forces)
 
     def _batch(self, numbers, positions, pbc, counts):
         """Validate molecular inputs and locate real atoms in the padded batch."""
@@ -2227,27 +2292,65 @@ class HippynnExcitedStateEnsemble:
         return self._observe_curvature(numbers, positions, None, pbc, [len(numbers)], None, None)[0]
 
     def _observe_curvature(self, numbers, positions, cells, pbc, counts, energies, forces):
-        """Rebuild a differentiable graph at the unbiased geometry, including any padding in its derivatives."""
-        import torch
+        """Score the requested targets at the unbiased geometry."""
         from alframework.ml_interfaces.ensemble_curvature import ensemble_curvature
 
+        with self._member_energies(self._states, numbers, positions, pbc, counts) as (packed, member_energies):
+            return ensemble_curvature(member_energies, packed, counts, *self._curvature, targets=self._targets)
+
+    @property
+    def force_response(self):
+        """The members' exact force response, for a bias on one state's force spread. None when a state's force isn't
+        the gradient of its energy in the same unit."""
+        return self._differentiate_forces if self._differentiable else None
+
+    def _differentiate_forces(self, slopes, numbers, positions, cells, pbc, counts, *, state):
+        from alframework.ml_interfaces.ensemble_curvature import force_response
+
+        with self._member_energies([state], numbers, positions, pbc, counts) as (packed, member_energies):
+            return force_response(lambda: (energy[state] for energy in member_energies()), packed, slopes)
+
+    def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
+        """A curvature score of :attr:`bias_signals` for each system, and its gradient in the positions."""
+        from alframework.ml_interfaces.ensemble_curvature import curvature_signal_gradient
+
+        with self._member_energies(self._states, numbers, positions, pbc, counts) as (packed, member_energies):
+            return curvature_signal_gradient(name, member_energies, packed, counts, self._curvature, self._targets)
+
+    def _state_energy_graphs(self, states):
+        """Each member's graph of these states' energies, without the ordinary force outputs or the other heads."""
+        from hippynn.graphs import GraphModule
+
+        if states not in self._energy_graphs:
+            # Share the trained network. Inference needs no parameter gradients.
+            self._energy_graphs[states] = [
+                (GraphModule(inputs, [outputs[i] for i in states]).eval().requires_grad_(False), kinds)
+                for inputs, outputs, kinds in self._energy_outputs]
+        return self._energy_graphs[states]
+
+    @contextlib.contextmanager
+    def _member_energies(self, states, numbers, positions, pbc, counts):
+        """The packed coordinates, and a function that yields each member's energies by state, with a graph to them
+        that includes any padding."""
+        import torch
+
+        graphs = self._state_energy_graphs(tuple(states))
         with torch.inference_mode(False), torch.enable_grad(), compat.plain_pytorch_kernels():
             species, mask, positions = self._batch(numbers, positions, pbc, counts)
             # Compare at the widest precision but evaluate each member at its own prediction precision.
-            dtypes = [next(p.dtype for p in graph.parameters() if p.is_floating_point())
-                      for graph, _ in self._energy_graphs]
+            dtypes = [next(p.dtype for p in graph.parameters() if p.is_floating_point()) for graph, _ in graphs]
             if not all(positions.to(dtype).isfinite().all() for dtype in set(dtypes)):
                 raise FloatingPointError("Nonfinite positions at HIPPYNN curvature precision. Check the geometry.")
             packed, padded = _curvature_positions(positions.to(reduce(torch.promote_types, dtypes)), mask)
 
             def member_energies():
-                for (graph, kinds), dtype in zip(self._energy_graphs, dtypes, strict=True):
+                for (graph, kinds), dtype in zip(graphs, dtypes, strict=True):
                     values = dict(species=species, positions=padded().to(dtype))
                     outputs = graph(*(values[kind] for kind in kinds))
                     yield {i: value.reshape(len(counts)) / self._scales[i][0]
-                           for i, value in zip(self._states, outputs, strict=True)}
+                           for i, value in zip(states, outputs, strict=True)}
 
-            return ensemble_curvature(member_energies, packed, counts, *self._curvature, targets=self._targets)
+            yield packed, member_energies
 
     def predict_states(self, atoms_list):
         """Return state_energies[M,K,S] and a list of state_forces[M,K,atoms_i,3]."""

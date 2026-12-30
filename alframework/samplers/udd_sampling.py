@@ -8,7 +8,7 @@ from alframework.tools.tasks import alf_task
 
 
 def _mlmd_config(sampler_config):
-    weight, _ = sampler_udd(sampler_config, allow_legacy=True)
+    weight = sampler_udd(sampler_config, allow_legacy=True).weight
     if weight is None:
         raise ValueError("simple_udd_sampling_task requires MLMD_calculator_options.udd_bias_weight "
                          "or a top-level udd_bias_weight.")
