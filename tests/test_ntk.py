@@ -681,6 +681,8 @@ def assert_signal_gradients(evaluator, atoms, *, step=5e-4, **tolerance):
 
 
 @pytest.mark.real_model
+@pytest.mark.hippynn_only
+@pytest.mark.slow
 @pytest.mark.science
 def test_hippynn_ntk_bias_signals_match_finite_differences(row_case):
     _, atoms, estimator = row_case
@@ -1021,6 +1023,8 @@ def test_hippynn_ntk_gap_score_is_the_difference_row(hippynn_ntk, atoms):
 
 
 @pytest.mark.real_model
+@pytest.mark.hippynn_only
+@pytest.mark.slow
 @pytest.mark.science
 def test_hippynn_ntk_bias_signals_cover_every_state_and_gap(hippynn_ntk, atoms):
     pairs = [[0, 1], [0, 2], [1, 2]]
@@ -1039,15 +1043,21 @@ def test_hippynn_ntk_bias_signals_cover_every_state_and_gap(hippynn_ntk, atoms):
 
 @pytest.mark.real_model
 def test_hippynn_ntk_calculator_reports_every_state(hippynn_ntk, atoms):
-    estimator = hippynn_ntk.EnergyForceNTK(molecular_graph("Hipnn", n_states=2), [atoms], energy_scale=0.2,
+    estimator = hippynn_ntk.EnergyForceNTK(molecular_graph("Hipnn", n_states=3), [atoms], energy_scale=0.2,
                                            force_scale=0.8, sketch_dim=16)
     calculator = NTKASECalculator(estimator, selected_state=1, hessian_probes=2)
     calculator.calculate(atoms)
     scores = calculator.results["alf_uncertainty"]
     assert {"ntk_energy_E0", "ntk_energy_E1", "ntk_force_max_E1", "ntk_hessian_E0", "ntk_dE01",
             "ntk_hvp_rms_E0", "ntk_hvp_rms_E1"} <= set(scores)
-    assert set(calculator.results["alf_atomic_uncertainty"]) == {"ntk_force_E0", "ntk_force_E1"}
+    assert set(calculator.results["alf_atomic_uncertainty"]) == {"ntk_force_E0", "ntk_force_E1", "ntk_force_E2"}
     assert calculator.results["energy"] == pytest.approx(float(estimator.predict(atoms, forces=False)["energy"][1]))
+    # An ASE ensemble must use the same members for each gap's bias and acquisition score.
+    other = NTKASECalculator(estimator, gap_pairs=[[0, 2]], forces=False)
+    other.calculate(atoms)
+    for member, expected in ((calculator, {"ntk_dE01", "ntk_dE12"}), (other, {"ntk_dE02"})):
+        assert {key for key in member.results["alf_uncertainty"] if key.startswith("ntk_dE")} == expected
+        assert {key for key in member.bias_signals if key.startswith("ntk_dE")} == expected
 
 
 @pytest.mark.real_model
@@ -1839,6 +1849,8 @@ def test_mace_ntk_rows_match_parameter_finite_differences(mace_model, periodic):
 
 
 @pytest.mark.real_model
+@pytest.mark.science
+@pytest.mark.slow
 @pytest.mark.parametrize("periodic", [False, True])
 def test_mace_ntk_packed_evaluator_predicts_like_the_rows(mace_model, periodic):
     atoms, adapter, estimator = mace_case(mace_model, periodic)
@@ -2141,13 +2153,15 @@ def test_uma_ntk_rows_match_parameter_finite_differences(uma_models, task):
 
 @pytest.mark.real_model
 @pytest.mark.science
+@pytest.mark.slow
 @pytest.mark.parametrize('task', ['omol', 'omat'])
 def test_uma_ntk_bias_signals_match_finite_differences(uma_models, task):
     from alframework.ml_interfaces.ntk.uma import load_uma_ntk_estimator
 
     evaluator = estimator_module.GroundStateNTKPackedEvaluator(load_uma_ntk_estimator(uma_models[task] / 'model-00'),
                                                                force_probes=1, hessian_probes=1)
-    atoms = UMA_STRUCTURES[task](7)
+    # Keep both O–H bonds inside the cutoff so the float32 energy score varies across the stencil.
+    atoms = water() if task == 'omol' else UMA_STRUCTURES[task](7)
     atoms.rattle(0.1, seed=4)
     assert set(assert_signal_gradients(evaluator, atoms, step=0.01, atol=1e-5, rtol=5e-3)) == {
         'ntk_energy', 'ntk_force_rms', 'ntk_hessian', 'ntk_hvp_rms'}

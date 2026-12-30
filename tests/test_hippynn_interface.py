@@ -1466,16 +1466,28 @@ def test_excited_curvature_is_opt_in_and_needs_two_members(two_state_ensemble, t
 
 
 @pytest.mark.slow
-def test_excited_curvature_requires_the_matching_force_gradient_and_scale(two_state_ensemble):
+def test_excited_curvature_and_energy_bias_require_matching_force_gradients_and_scales(two_state_ensemble):
+    from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator
+    from alframework.samplers.engines.ase import ASEEngine
+
+    def biased_engine(properties, signal):
+        model = SelectedStateEvaluator(_load_evaluator(two_state_ensemble, properties), 1)
+        return ASEEngine([_molecule_from(two_state_ensemble)], model, 0.1, [0.], [np.random.RandomState(0)],
+                         calculator_options={"udd_bias_weight": -0.2, "udd_bias_signal": signal})
+
     options = dict(hessian_probes=2, hessian_targets=["half_squared_dE01"])
     properties = _properties()
     properties["F0"][2] = 2.
     with pytest.raises(ValueError, match="scale|conversion"):
         _load_evaluator(two_state_ensemble, properties, **options)
+    with pytest.raises(ValueError, match="dE01_stdev.*E0.*F0.*1.0.*2.0"):
+        biased_engine(properties, "dE01_stdev")
     properties = _properties()
     properties["F0"], properties["F1"] = properties["F1"], properties["F0"]
     with pytest.raises(ValueError, match="gradient"):
         _load_evaluator(two_state_ensemble, properties, **options)
+    with pytest.raises(ValueError, match="E1_stdev.*F1.*gradient.*E1"):
+        biased_engine(properties, "E1_stdev")
 
 
 @pytest.mark.science

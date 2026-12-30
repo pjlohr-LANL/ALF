@@ -172,6 +172,31 @@ def test_gap_curvature_cancels_shared_curvature_and_keeps_the_gradient_term_at_z
 
 
 @pytest.mark.science
+def test_half_squared_gap_bias_vanishes_only_where_all_three_members_agree():
+    torch = pytest.importorskip("torch")
+    x = torch.zeros((8, 3), dtype=torch.float32)
+    x[0, 0], x[1, 0], x[7, 1] = 1.1, 0.25, 0.75
+    x.requires_grad_()
+
+    def energies():
+        for scale in (1., 1., 2.):
+            gap = torch.stack((x[0, 0].square(), scale * (x[1, 0] - 2 * x[7, 1]).square()))
+            yield {0: x.new_zeros(2), 1: gap}
+
+    # The second Hessian spans two probe blocks. With v = (1, -2) it is 6 * scale² * (v·x)² * v vᵀ.
+    # The Frobenius norm of v vᵀ is 5, and the population spread of (1, 1, 4) is √2.
+    targets = curvature.curvature_targets(["half_squared_dE01"], 2)
+    scores, gradient = curvature.curvature_signal_gradient(
+        "ensemble_hessian_half_squared_dE01", energies, x, [1, 7], (21, 0), targets)
+    assert scores[0] == 0 and torch.count_nonzero(gradient[0]) == 0
+    assert scores[1].item() == pytest.approx(30 * math.sqrt(2) * 1.25**2 / 21)
+    expected = torch.zeros_like(x)
+    expected[1, 0] = -60 * math.sqrt(2) * 1.25 / 21
+    expected[7, 1] = -2 * expected[1, 0]
+    torch.testing.assert_close(gradient, expected)
+
+
+@pytest.mark.science
 def test_a_linear_gap_has_zero_curvature_but_its_half_square_retains_the_slope():
     torch = pytest.importorskip("torch")
     x = torch.zeros((1, 3), dtype=torch.float64, requires_grad=True)

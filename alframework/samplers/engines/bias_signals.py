@@ -100,13 +100,22 @@ def _nonzero(values):
     return values + (values == 0)
 
 
+def _deviations(values):
+    """Center differences to the first member so agreement is exact even if the unshifted mean would round.
+
+    A rounding error alone can give a full bias force when divided by an equally small spread.
+    """
+    offsets = values - values[0]
+    return offsets - offsets.mean(0)
+
+
 def energy_spread_gradient(energies, forces, system_idx):
     """The spread of member energies ``[members, systems]`` and its gradient, from forces ``[members, atoms, 3]``."""
-    deviations = energies - energies.mean(0)
+    deviations = _deviations(energies)
     spread = (deviations ** 2).mean(0) ** 0.5
     slopes = deviations / (len(energies) * _nonzero(spread))
     # The slopes add up to zero. Subtracting the mean force first avoids a difference of large numbers.
-    return spread, -(slopes[:, system_idx, None] * (forces - forces.mean(0))).sum(0)
+    return spread, -(slopes[:, system_idx, None] * _deviations(forces)).sum(0)
 
 
 def force_spread_slopes(forces, reduce, system_idx, n_systems):
@@ -115,7 +124,7 @@ def force_spread_slopes(forces, reduce, system_idx, n_systems):
     ``forces`` is ``[members, atoms, 3]``. Returns values ``[systems]`` and slopes shaped like ``forces``. A component
     on which the members agree contributes no slope. Tied maxima share it.
     """
-    deviations = forces - forces.mean(0)
+    deviations = _deviations(forces)
     variance = (deviations ** 2).mean(0)
     spread = variance ** 0.5
     if reduce == 'max':
@@ -204,7 +213,7 @@ def signal_gradient(evaluator, name, numbers, positions, cells, pbc, counts, ene
     if spread is None:
         return evaluator.evaluate_signal(name, *geometry)
     system_idx = torch.repeat_interleave(torch.arange(len(counts), device=positions.device),
-                                         torch.as_tensor(counts, device=positions.device))
+                                         torch.as_tensor(counts, device=positions.device), output_size=len(positions))
     if spread.states == ADJACENT_GAPS:
         # The largest spread is the one acquisition reads. Each system follows its own pair.
         pairs = [energy_spread_gradient(*_state_view(Spread((lower, lower + 1)), energies, forces, states), system_idx)

@@ -14,7 +14,7 @@ from alframework.ml_interfaces.ntk.rows import (RowRequest, compute_rows, deviat
                                                 signal_outputs)
 from alframework.ml_interfaces.ntk.sketch import Sketch
 from alframework.tools.config import finite_float, integer
-from alframework.tools.excited_state_schema import gap_key_for_pair, ntk_signals
+from alframework.tools.excited_state_schema import gap_key_for_pair, ntk_force_probe_count, ntk_gap_pairs, ntk_signals
 from alframework.tools.label_validation import validate_hessian_probes
 from alframework.tools.probes import gaussian_probes
 
@@ -29,14 +29,6 @@ def read_basis_metadata(path):
         return json.loads(saved["metadata"].item())
 
 
-def _force_probe_count(forces, force_probes, *, default_exact):
-    """Return None to skip force scores, zero for exact rows or a positive count for projected RMS."""
-    count = integer(force_probes, "force_probes", minimum=0)
-    if forces or (forces is None and default_exact and not count):
-        return 0
-    return count or None
-
-
 def _hessian_uncertainty(norm, n_atoms):
     # E_{u,w}[(uᵀ δH w)²] = ‖δH‖_F² = E_w‖δH w‖². The same squared norm is spread over (3N)² Hessian
     # elements or 3N product components.
@@ -45,29 +37,19 @@ def _hessian_uncertainty(norm, n_atoms):
 
 
 def _component_directions(components, counts, x):
-    """Unit force directions ``[k, N, 3]``: for each entry, one component index for every structure or one apiece.
-    A structure with fewer components than an index gets a zero direction."""
-    directions = x.new_zeros((len(components), 3 * sum(counts)))
-    for row, entry in zip(directions, components):
+    """Yield one unit force direction ``[N, 3]`` at a time to avoid storing a dense identity for exact RMS.
+
+    Each entry names a component for all structures or one apiece. Shorter structures get a zero direction.
+    """
+    for entry in components:
+        row = x.new_zeros(3 * sum(counts))
         start = 0
         for index, count in enumerate(counts):
             component = entry if isinstance(entry, int) else entry[index]
             if component < 3 * count:
                 row[start + component] = 1
             start += 3 * count
-    return directions.reshape(len(components), -1, 3)
-
-
-def _gap_pairs(pairs, n_states):
-    if not isinstance(pairs, (list, tuple)) or not pairs:
-        raise ValueError("gap_pairs must be a nonempty list of lower and upper state pairs.")
-    if any(not isinstance(pair, (list, tuple)) or len(pair) != 2 or
-           any(isinstance(state, (bool, np.bool_)) or not isinstance(state, (int, np.integer)) for state in pair)
-           or not 0 <= pair[0] < pair[1] < n_states for pair in pairs):
-        raise ValueError(f"Each gap_pairs entry must give two ordered states below {n_states}.")
-    if len(set(map(tuple, pairs))) != len(pairs):
-        raise ValueError("gap_pairs must be distinct.")
-    return pairs
+        yield row.reshape(-1, 3)
 
 
 class NTKEstimator:
@@ -402,8 +384,8 @@ class NTKEstimator:
         """
         n = structure.n_atoms
         if gap_pairs is not None:
-            gap_pairs = _gap_pairs(gap_pairs, len(self.state_names))
-        k_f = _force_probe_count(forces, force_probes, default_exact=True)
+            gap_pairs = ntk_gap_pairs(gap_pairs, len(self.state_names))
+        k_f = ntk_force_probe_count(forces, force_probes, default_exact=True)
         k_h = integer(hessian_probes, "hessian_probes", minimum=0)
         k_v = integer(hvp_probes, "hvp_probes", minimum=0)
 
@@ -604,6 +586,7 @@ class NTKPackedEvaluator:
 
     n_models = 1
     ntk_batch_size = 1
+    _bias_pairs = None
 
     def __init__(self, estimator, *, force_diagnostics=None, selected_state=0, crossing_gap_eV=0.1, **scores):
         self.estimator, self.force_diagnostics = estimator, force_diagnostics
@@ -613,8 +596,8 @@ class NTKPackedEvaluator:
         self.selected_state, self.scores = selected_state, scores
         self.hessian_probes = integer(scores.get("hessian_probes", 0), "hessian_probes", minimum=0)
         self.crossing_gap_eV = crossing_gap_eV
-        self._diagnostic_probes = _force_probe_count(scores.get("forces"), scores.get("force_probes", 0),
-                                                     default_exact=force_diagnostics is not None)
+        self._diagnostic_probes = ntk_force_probe_count(
+            scores.get("forces"), scores.get("force_probes", 0), default_exact=force_diagnostics is not None)
         if force_diagnostics is not None:
             if (not estimator.energy_only or force_diagnostics.force_scale is None
                     or estimator.device != force_diagnostics.device or estimator.dtype != force_diagnostics.dtype
@@ -645,14 +628,15 @@ class NTKPackedEvaluator:
         """The estimator that scores forces, and its probe count: 0 for exact scores, None for no force scores."""
         if self.reports_ntk_rows:
             return self.force_diagnostics or self.estimator, self._diagnostic_probes
-        return self.estimator, _force_probe_count(self.scores.get("forces"), self.scores.get("force_probes", 0),
-                                                  default_exact=True)
+        return self.estimator, ntk_force_probe_count(
+            self.scores.get("forces"), self.scores.get("force_probes", 0), default_exact=True)
 
     @property
     def _bias_quantities(self):
         probes = self._scored_forces[1]
         forces = () if probes is None else ("force_rms",) if probes else ("force_rms", "force_max")
-        return ntk_signals(self.estimator.state_names, forces=forces, hessian=self.hessian_probes > 0)
+        return ntk_signals(self.estimator.state_names, forces=forces, hessian=self.hessian_probes > 0,
+                           gap_pairs=self._bias_pairs)
 
     @property
     def bias_signals(self):
@@ -728,8 +712,8 @@ class NTKPackedEvaluator:
             scores = estimator.score_forces(structure)["force_uncertainty_score"][state]
             first.append(3 * int(scores.argmax()))
             start = stop
-        return torch.stack([_component_directions([[atom + axis for atom in first]], counts, x)[0]
-                            for axis in range(3)])
+        components = [[atom + axis for atom in first] for axis in range(3)]
+        return _component_directions(components, counts, x)
 
     @torch.inference_mode(False)
     def evaluate(self, numbers, positions, cells, pbc, counts):
@@ -828,6 +812,14 @@ class _CalculatorSignals(NTKPackedEvaluator):
     """The bias signals of an ASE calculator, which reports ordinary scores and no rows for adaptive selection."""
 
     reports_ntk_rows = False
+
+    @property
+    def _bias_pairs(self):
+        # An ASE ensemble averages each gap only over calculators reporting it to acquisition.
+        pairs = self.scores.get("gap_pairs")
+        if pairs is None:
+            return zip(range(self.n_states - 1), range(1, self.n_states))
+        return ntk_gap_pairs(pairs, self.n_states)
 
 
 class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):

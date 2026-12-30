@@ -477,12 +477,12 @@ name that acquisition reads. The default is ``"Es"``, the ensemble energy spread
        a target in ``hessian_targets`` (``ensemble_hessian_dE01``)
      - ``ntk_hessian`` and ``ntk_hvp_rms`` with ``hessian_probes``, or ``ntk_hessian_E1`` for a state
    * - Anything else
-     - The names in the ``bias_signals`` of your own evaluator or ASE calculators; see :ref:`extending-models`
+     - Names in ``bias_signals`` of your own evaluator or ASE calculators (see :ref:`extending-models`)
      - ``local_novelty_max`` from :ref:`local-environment novelty <uncertainty-local-novelty>`
 
-The table shows state 1 and the gap between states 0 and 1. Any state or pair of
-the model works, whichever state moves the trajectory. This sampler moves a HIPPYNN
-ensemble toward structures where the members' forces disagree:
+The table shows state 1 and the gap between states 0 and 1. The bias can use a
+different state from the one that moves the trajectory. For example, this
+multi-trajectory sampler favors structures where the members' forces disagree.
 
 .. code-block:: json
 
@@ -517,24 +517,33 @@ and labels frames by the same score:
      }
    }
 
-**Where each signal works.** With ``mlmd_trajectories_task``, the ``ase``, ``torchsim``
-and ``alchemi`` engines accept every signal that the loaded models supply. The
-single-structure samplers accept ``Es``, ``Fs``, ``Fsmax``, ``Fsrms`` and the signals of
-ASE calculators. The ``lammps`` engine accepts only ``Es``. Ensemble spreads need at
-least two members. A Hessian or NTK signal needs the loader options that report
-the same score to acquisition. :ref:`Neural tangent kernel <uncertainty-ntk>` lists
-the NTK loaders and how to prepare each basis. ALF stops at startup if the engine
-or a built-in loader can't supply the signal, and lists the ones it can.
+**Where each signal works.** The multi-trajectory sampler accepts model signals
+with ``ase``, ``torchsim`` and ``alchemi``. For a ground-state model, use
+``ase_calculator`` with ASE. Ground-state ``batched_calculator`` loaders need
+TorchSim or ALCHEMI. With ``model_mode`` set to ``"excited_state"``, all three
+engines can use a state-aware ``batched_calculator``. The single-structure sampler
+and ``simple_udd_sampling_task`` accept ``Es``, ``Fs``, ``Fsmax``, ``Fsrms`` and scores
+from ASE calculators. LAMMPS accepts only ``Es``.
 
-**Forces must be conservative.** ALF finds the gradient of a force spread from the
-symmetry of each member's Hessian, which holds only if the forces are the gradient
-of the energy. Don't use a force or Hessian signal with a model that predicts forces
-directly.
+Ensemble spreads need at least two members. Enable the relevant probes and
+targets for Hessian scores. :ref:`Neural tangent kernel <uncertainty-ntk>` lists
+the NTK loaders, basis preparation and gap options. ALF checks the engine and
+built-in loader settings in each sampling window at startup. The worker checks
+the available signals when it loads the models.
+
+**Forces must be conservative.** ALF uses the members' forces to differentiate
+energy and gap spreads. For ``E1_stdev``, ``dE01_stdev`` and ``gap_std``, the
+excited-state HIPPYNN ensemble requires each involved state's forces to be the
+negative gradient of its energy. Give the energy and force entries of each such
+state the same scale in ``properties_list``. For adjacent gaps, this applies to
+every state. Force spreads rely on the symmetry of each member's Hessian.
+Avoid force and Hessian signals with models that predict forces directly.
 
 **Choosing the weight.** The weight times the signal is an energy in eV, and
 ``udd_bias_eps`` has the signal's unit. A weight for ``Fsrms`` is therefore in Å,
-and one for ``ensemble_hessian`` in Å². A weight chosen for one signal doesn't carry over
-to another. NTK scores are uncalibrated and their size depends on the basis, so
+and one for ``ensemble_hessian`` in Å². The Hessian spread of half the squared gap,
+``ensemble_hessian_half_squared_dE01``, is in eV²/Å² and needs a weight in Å²/eV.
+NTK scores are uncalibrated and their size depends on the basis, so
 choose their weight again after refitting with other scales. Start with short runs
 at a small weight, and check that the trajectories stay physical. A strong bias can
 push atoms together, because models are often least certain at short distances.
@@ -553,8 +562,9 @@ and its gradient at **every MD step**, on top of the physical forces:
 * A force spread differentiates each HIPPYNN member's energy once more. For any
   other ensemble, and for HIPPYNN with ``compile_networks``, it takes two more force
   calculations per member, with the atoms displaced by at most 0.003 Å.
-* An ensemble Hessian signal takes third derivatives, for every member and probe.
-  Use few ``hessian_probes``.
+* An ensemble Hessian signal takes third derivatives for every member and probe.
+  ALF computes the mean Hessian products for a block of probes, then revisits
+  each member to differentiate its deviation. Start with few ``hessian_probes``.
 * An NTK energy or gap signal differentiates the energy twice, in the weights and then
   in the coordinates. Force and Hessian signals repeat that for each probe at higher
   order. ``ntk_force_max`` and exact force scores need it for many force components, so

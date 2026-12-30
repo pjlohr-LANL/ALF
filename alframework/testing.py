@@ -234,7 +234,7 @@ def _evaluate_packed(evaluator, atoms_list):
 
 def _check_bias_signals(evaluator, atoms_list, rows, step=0.005):
     """``evaluate_signal`` for each of ``bias_signals``: its shapes, its agreement with the value acquisition reads by
-    the same name, and its gradient against central differences of ``step`` angstroms and half of that.
+    the same name, and its gradient against central differences starting at ``step`` angstroms.
 
     Each structure moves along its gradient plus a random direction of equal length, so that a wrong sign, a wrong
     atom order and a missing gradient all change the comparison.
@@ -247,8 +247,15 @@ def _check_bias_signals(evaluator, atoms_list, rows, step=0.005):
     def evaluate(name, coordinates):
         result = evaluator.evaluate_signal(name, numbers, positions.new_tensor(coordinates), cells,
                                            positions.new_tensor(pbc).bool(), counts)
-        return [np.asarray(value.detach().cpu() if hasattr(value, 'detach') else value, dtype=float)
-                for value in result]
+        values, gradients = (np.asarray(value.detach().cpu() if hasattr(value, 'detach') else value, dtype=float)
+                             for value in result)
+        if values.shape != (len(counts),) or gradients.shape != coordinates.shape:
+            raise ContractError(f'evaluate_signal({name!r}) returned shapes {values.shape} and {gradients.shape}. '
+                                f'Supply {(len(counts),)} values and {coordinates.shape} gradients.')
+        if not (np.isfinite(values).all() and np.isfinite(gradients).all()):
+            raise ContractError(f'evaluate_signal({name!r}) returned non-finite values or gradients. '
+                                'Check the response at these structures and small displacements around them.')
+        return values, gradients
 
     def lengths(vectors):
         return np.sqrt(np.bincount(index, (vectors ** 2).sum(1), len(counts)))
@@ -257,11 +264,6 @@ def _check_bias_signals(evaluator, atoms_list, rows, step=0.005):
         where = f'evaluate_signal({name!r})'
         start = positions.numpy()
         values, gradients = evaluate(name, start)
-        if values.shape != (len(counts),) or gradients.shape != start.shape:
-            raise ContractError(f'{where} returned shapes {values.shape} and {gradients.shape}, not '
-                                f'{(len(counts),)} values and {start.shape} gradients.')
-        if not (np.isfinite(values).all() and np.isfinite(gradients).all()):
-            raise ContractError(f'{where} returned non-finite values for these structures.')
         for value, row in zip(values, rows):
             if name in row and not np.isclose(value, row[name], rtol=1e-3, atol=1e-6):
                 raise ContractError(f'{where} gives {value:.6g}, but acquisition reads {name}={row[name]:.6g}. One '
@@ -270,11 +272,17 @@ def _check_bias_signals(evaluator, atoms_list, rows, step=0.005):
         size = lengths(gradients)
         direction = gradients / np.where(size > 0, size, 1)[index, None] + random / lengths(random)[index, None]
         slope = np.bincount(index, (gradients * direction).sum(1), len(counts))
-        coarse, measured = (np.subtract(*(evaluate(name, start + sign * size * direction)[0] for sign in (1, -1)))
-                            / (2 * size) for size in (step, step / 2))
-        # Leave room for single precision, and for what halving the step shows of its own error.
-        if np.any(np.abs(slope - measured) > 0.05 * np.abs(measured) + 0.01 * np.abs(values)
-                  + np.abs(measured - coarse)):
+        # At a maximum a displacement can change the winning atom. Try a shorter step for any unresolved
+        # structures, keeping the same tolerance for single precision and the error estimated by halving the step.
+        matched = np.zeros(len(counts), dtype=bool)
+        for distance in (step, step / 10, step / 100):
+            coarse, measured = (np.subtract(*(evaluate(name, start + sign * h * direction)[0] for sign in (1, -1)))
+                                / (2 * h) for h in (distance, distance / 2))
+            matched |= np.abs(slope - measured) <= (0.05 * np.abs(measured) + 0.01 * np.abs(values)
+                                                     + np.abs(measured - coarse))
+            if matched.all():
+                break
+        else:
             raise ContractError(f'{where} gradients give slopes {slope.tolist()}, but the values change by '
                                 f'{measured.tolist()} per angstrom. Return the gradient of the value in the '
                                 'positions, without a force\'s minus sign.')
@@ -308,6 +316,9 @@ def _check_member_forces(evaluator, atoms_list, step=0.005):
         coarse, measured = (finite_difference_response(
             lambda member, moved: evaluator.evaluate(numbers, moved, cells, pbc, counts)[1][member].to(positions),
             positions, slopes, index, len(counts), size) for size in (step, step / 2))
+        if not all(torch.isfinite(value).all() for value in (found, coarse, measured)):
+            raise ContractError('force_response or the finite differences of the member forces were non-finite. '
+                                'Check the response and forces at small displacements around these structures.')
         # Leave room for single precision, and for what halving the step shows of its own error.
         if found.shape != measured.shape or torch.any(
                 (found - measured).abs() > 0.01 * measured.abs().max() + (measured - coarse).abs() + 1e-6):

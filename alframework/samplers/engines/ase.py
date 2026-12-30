@@ -12,7 +12,7 @@ from ase.md.langevin import Langevin
 from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator, add_observed_uncertainty
 from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator
 from alframework.samplers.engines import biases
-from alframework.samplers.engines.bias_signals import evaluator_signals, signal_gradient
+from alframework.samplers.engines.bias_signals import signal_gradient
 from alframework.tools.gap_seeking import gap_seeking_energy_forces
 from alframework.tools.geometry import minimum_distance
 from alframework.tools.velocities import has_fixed_atoms
@@ -51,8 +51,7 @@ class _StateMeanCalculator(Calculator):
         options = dict(calculator_options or {})
         self.bias = self.signal = None
         self.gap_seeking = None
-        udd = biases.configured_udd(options, n_models=evaluator.n_models, signals=evaluator_signals(evaluator),
-                                    source='The ASE engine')
+        udd = biases.configured_udd(options, evaluator=evaluator, source='The ASE engine')
         if udd.weight and udd.signal != biases.ENSEMBLE_ENERGY:
             self.signal = udd
             options = {key: value for key, value in options.items() if not key.startswith('udd_')}

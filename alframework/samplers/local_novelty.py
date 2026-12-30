@@ -1,9 +1,12 @@
-"""Per-atom novelty from the distance to reference environments of the same element."""
+"""Per-atom novelty from the distance to reference environments of the same element.
+
+PyTorch is imported only for scoring and preparing references. Only the nearest reference environments enter
+the gradient, keeping the pairwise distance calculation in bounded blocks.
+"""
 
 import math
 
 import numpy as np
-import torch
 from ase.calculators.calculator import Calculator, all_changes
 from ase.io import read
 from ase.neighborlist import neighbor_list
@@ -23,6 +26,8 @@ class LocalEnvironmentNovelty:
 
     def __init__(self, reference, *, cutoff=RADIAL_CUTOFF, radial_bins=RADIAL_BINS,
                  distance_block_size=1024, device='cpu'):
+        import torch
+
         reference = list(reference)
         if not reference or any(not len(atoms) for atoms in reference):
             raise ValueError('Local novelty needs nonempty reference structures.')
@@ -51,11 +56,13 @@ class LocalEnvironmentNovelty:
 
     def _channels(self, numbers):
         channels = self._lookup[numbers.clamp(0, 118)]
-        if torch.any((numbers < 1) | (numbers > 118) | (channels < 0)):
+        if ((numbers < 1) | (numbers > 118) | (channels < 0)).any():
             raise ValueError('A sampled element is missing from the local novelty reference.')
         return channels
 
     def _descriptor(self, channels, first, second, distances):
+        import torch
+
         distances = distances.to(self._centers.dtype).clamp(max=self.cutoff)
         radial = radial_weights(distances, self._centers, self.cutoff, backend=torch)
         rows = first * self._n_species + channels[second]
@@ -64,6 +71,8 @@ class LocalEnvironmentNovelty:
         return descriptor.reshape(len(channels), -1)
 
     def _ase_descriptor(self, atoms):
+        import torch
+
         first, second, distances = neighbor_list('ijd', atoms, self.cutoff)
         channels = self._channels(torch.as_tensor(atoms.numbers, device=self._lookup.device))
         return self._descriptor(channels, *(torch.as_tensor(a, device=channels.device)
@@ -72,33 +81,65 @@ class LocalEnvironmentNovelty:
     def _score(self, channels, descriptors):
         scores = descriptors.new_empty(len(channels))
         for element, references in enumerate(self._references):
-            indices = torch.where(channels == element)[0]
+            indices = (channels == element).nonzero().flatten()
             for block in indices.split(self.block_size):
-                nearest = descriptors.new_full((len(block),), float('inf'))
-                for ref in references.split(self.block_size):
-                    distances = torch.cdist(descriptors[block], ref, compute_mode='donot_use_mm_for_euclid_dist')
-                    nearest = torch.minimum(nearest, distances.amin(1))
-                scores[block] = nearest
+                scores[block] = self._nearest(descriptors[block], references)
         return scores
 
-    @torch.no_grad()
+    def _nearest(self, query, references):
+        """Keep one distance and, for a bias, one reference descriptor per query atom.
+
+        Differentiating through every cdist would retain the full distance matrix until backward. Instead the
+        derivative is (query - reference) / distance, zero at a match. Ties share it like amin within a block
+        and minimum between blocks, so the reference in this expression is their weighted mean.
+        """
+        import torch
+
+        x = query.detach()
+        nearest = x.new_full((len(x),), float('inf'))
+        if query.requires_grad:
+            winner = torch.zeros_like(x)
+        for ref in references.split(self.block_size):
+            distances = torch.cdist(x, ref, compute_mode='donot_use_mm_for_euclid_dist')
+            candidate, index = distances.min(1)
+            if query.requires_grad:
+                ties = (distances == candidate[:, None]).to(x)
+                count = ties.sum(1, keepdim=True)
+                # Use the descriptor directly for a unique match, even under reduced matmul precision.
+                chosen = torch.where(count == 1, ref[index], (ties @ ref) / count)
+                chosen = torch.where((candidate == nearest)[:, None], (chosen + winner) / 2, chosen)
+                winner = torch.where((candidate <= nearest)[:, None], chosen, winner)
+            nearest = torch.minimum(nearest, candidate)
+        if query.requires_grad:
+            # Supply the local derivative while keeping acquisition's exact distance, including at ties.
+            slope = torch.where(nearest[:, None] > 0, (x - winner) / nearest[:, None], 0.)
+            nearest = nearest + ((query - x) * slope).sum(1)
+        return nearest
+
     def score_atoms(self, atoms):
         """Score one ASE structure, using ASE's neighbor list and the shared descriptor."""
+        import torch
+
         if not len(atoms):
             raise ValueError('Local novelty needs a nonempty structure.')
         channels = self._channels(torch.as_tensor(atoms.numbers, device=self.device))
-        return self._score(channels, self._ase_descriptor(atoms)).cpu().numpy()
+        with torch.no_grad():
+            return self._score(channels, self._ase_descriptor(atoms)).cpu().numpy()
 
-    @torch.no_grad()
-    def score_batch(self, *geometry):
+    def score_batch(self, numbers, positions, cells, pbc, counts, search):
         """Return packed atom scores and one maximum per structure on the input device."""
-        return self._packed_scores(*geometry)
+        import torch
+
+        with torch.no_grad():
+            return self._packed_scores(numbers, positions, cells, pbc, counts, search)
 
     def maximum_gradient(self, numbers, positions, *geometry):
         """Each structure's maximum and its gradient in the positions, which only that atom's environment feels."""
         return differentiate_signal(lambda x: self._packed_scores(numbers, x, *geometry)[1], positions)
 
     def _packed_scores(self, numbers, positions, cells, pbc, counts, search):
+        import torch
+
         channels = self._channels(numbers)
         n_atoms = torch.as_tensor(counts, device=positions.device)
         system_idx = torch.repeat_interleave(torch.arange(len(counts), device=positions.device), n_atoms,
@@ -184,6 +225,8 @@ class LocalNoveltyCalculator(Calculator):
             self.results[name] = {**self.results.get(name, {}), **observation[field]}
 
     def evaluate_signal(self, name, atoms):
+        import torch
+
         first, second, shifts = neighbor_list('ijS', atoms, self.novelty.cutoff)
 
         def tensor(values):

@@ -13,8 +13,8 @@ import sys
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.mixing import Mixer
 
-from alframework.ml_interfaces.ensemble_inference import (calculator_signal, calculator_signals, force_spreads,
-                                                          member_atomic_uncertainty, member_uncertainty)
+from alframework.ml_interfaces.ensemble_inference import (calculator_signal, calculator_signals,
+                                                          calculator_uncertainties, force_spreads)
 from alframework.samplers.engines.bias_signals import (ENSEMBLE_ENERGY, ensemble_spread, finite_difference_response,
                                                        force_spread_slopes, spread_names)
 from alframework.samplers.engines.biases import udd_coefficients, udd_settings, well_atom_energies_forces
@@ -169,11 +169,10 @@ class MLMD_calculator(Calculator):
             self.results.update(zip(_FORCE_SPREADS, force_spreads(force_stdev), strict=True))
 
         # Uncertainty the members report of their own (see ensemble_inference.member_uncertainty).
-        member_results = [getattr(model, 'results', {}) for model in self.models[:self.N_models]]
-        own = member_uncertainty(member_results)
+        signal = self.udd_bias_signal if self.udd_bias_weight else None
+        own, atomic = calculator_uncertainties(self.models[:self.N_models], len(atoms), signal)
         if own:
             self.results['alf_uncertainty'] = own
-        atomic = member_atomic_uncertainty(member_results, len(atoms))
         if atomic:
             self.results['alf_atomic_uncertainty'] = atomic
 

@@ -143,12 +143,11 @@ def apply_driver_threads(sampler_config):
     torch.set_num_threads(threads)
 
 
-def driver_settings(sampler_config):
-    """Return validated ``driver`` settings for a multi-trajectory sampler.
+def driver_selection(sampler_config):
+    """The strategy and engine can be checked before master sizing supplies the batch width.
 
     Without ``driver.strategy``, a ``batching`` block means ``"batched"``, and no block ``"single"``.
     """
-    velocity_initialization_settings(sampler_config)
     block = sampler_config.get("driver") or {}
     if not isinstance(block, dict):
         raise ValueError("driver must be a dictionary.")
@@ -164,6 +163,13 @@ def driver_settings(sampler_config):
                          f"received {engine!r}.")
     if sampler_config.get("lammps") is not None and engine != "lammps":
         raise ValueError(f"The sampler's lammps settings need driver.engine 'lammps'; received {engine!r}.")
+    return strategy, engine
+
+
+def driver_settings(sampler_config):
+    """Return validated ``driver`` settings for a multi-trajectory sampler, including the resolved batch size."""
+    velocity_initialization_settings(sampler_config)
+    strategy, engine = driver_selection(sampler_config)
     # A built-in engine or one of your own, by import path; see alframework.samplers.engines.factory.
     from alframework.samplers.engines.factory import engine_class
     found = engine_class(engine)

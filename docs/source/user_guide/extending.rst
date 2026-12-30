@@ -256,8 +256,10 @@ uncertainty.
   ``bias_signals`` and define ``evaluate_signal(name, numbers, positions, cells, pbc, counts)``. Return the uncertainty
   of each structure, ``[structures]``, and its gradient in the positions, ``[atoms, 3]``, in the uncertainty's unit and
   that unit per Å. The engine applies ``udd_bias_weight`` and the minus sign of the force. It calls the method after
-  ``evaluate`` at every step and leaves out structures whose energy or forces aren't finite. If the evaluator also
-  reports the uncertainty to acquisition, use the same name. If you write the uncertainty in PyTorch,
+  ``evaluate`` at every step and leaves out structures whose energy or forces aren't finite. If a derivative
+  raises ``FloatingPointError``, the packed engines retry the remaining structures individually and retire the
+  trajectories that fail. If the evaluator also reports the uncertainty to acquisition, use the same name.
+  If you write the uncertainty in PyTorch,
   ``alframework.ml_interfaces.ensemble_inference.differentiate_signal`` returns both. ``check_evaluator`` compares the
   gradient with finite differences.
 
@@ -276,8 +278,9 @@ Either can report uncertainty of its own, an ASE calculator in ``results["alf_un
 ``predict``'s ``"uncertainty"`` or in ``last_uncertainty`` after ``evaluate``; see
 :ref:`acquisition-own-uncertainty`. To let it bias the dynamics as well, an ASE calculator lists the name in
 ``bias_signals`` and defines ``evaluate_signal(name, atoms)``, which returns the value and its gradient ``[atoms, 3]``.
-ALF averages both over the members that supply the name. Excited-state models have more to provide; see
-:doc:`excited_states`.
+ALF averages both over the members that supply the name. A signal can drive dynamics alone. If you also
+report the score in ``alf_uncertainty``, the same members must report it and supply its gradient. See
+:doc:`excited_states` for the additional outputs of an excited-state model.
 
 .. _ml-interface-new-architecture-template:
 

@@ -38,6 +38,7 @@ from alframework.tools.capabilities import declares
 from alframework.tools import ensemble_training
 from alframework.ml_interfaces.ensemble_curvature import (DEFAULT_HESSIAN_PROBE_METHOD, curvature_settings,
                                                          curvature_signals, curvature_targets)
+from alframework.ml_interfaces.ensemble_inference import ADJACENT_GAPS
 from alframework.ml_interfaces.hippynn import compat
 from alframework.ml_interfaces.hippynn.training_selection import (apply_training_selection, record_revisit_rows,
                                                                  validate_selection)
@@ -2076,11 +2077,30 @@ def _excited_ensemble_settings(options):
                          for k in ('energy_key', 'force_key'))
         if any(not math.isfinite(s) or s <= 0 for s in (energy, force)):
             raise ValueError('Excited-state inference requires finite positive property scales')
-        if row["state"] in states and energy != force:
-            raise ValueError(f"Hessian scoring requires identical property scales for {row['energy_key']} and "
-                             f"{row['force_key']}. Received {energy!r} and {force!r}.")
         scales.append((energy, force))
+    _require_state_gradients("Hessian scoring", states, table, scales)
     return table, scales, probes, targets, states
+
+
+def _require_state_gradients(reason, states, table, scales, custom_forces=None):
+    """Check only the states whose forces must be the negative gradients of their scaled energies."""
+    if states == ADJACENT_GAPS:
+        states = range(len(table))
+    for state in states:
+        row = table[state]
+        energy, force = scales[state]
+        if energy != force:
+            raise ValueError(f"{reason} requires identical property scales for {row['energy_key']} and "
+                             f"{row['force_key']}. Received {energy!r} and {force!r}.")
+        if custom_forces is not None and state in custom_forces:
+            raise ValueError(f"{reason} requires F{state} to be the negative gradient of E{state}. "
+                             f"Check the force output {row['force_db_name']!r} in {custom_forces[state]}.")
+
+
+def _validate_energy_bias(options, name, states):
+    """Check an energy or gap bias on the coordinator, before the worker can inspect the force heads."""
+    table, scales, *_ = _excited_ensemble_settings(options)
+    _require_state_gradients(f"MLMD_calculator_options.udd_bias_signal={name!r}", states, table, scales)
 
 
 @declares("ensemble_curvature", "excited_state_curvature", "evaluate_states")
@@ -2101,6 +2121,7 @@ def load_hippynn_excited_state_ensemble(model_directory, device, properties_list
 
 
 load_hippynn_excited_state_ensemble.validate_settings = _excited_ensemble_settings
+load_hippynn_excited_state_ensemble.validate_energy_bias = _validate_energy_bias
 
 
 class HippynnExcitedStateEnsemble:
@@ -2125,8 +2146,7 @@ class HippynnExcitedStateEnsemble:
         self._composition = None
         self._mixed = None
         self._energy_outputs = []
-        # Whether every state's force is the gradient of its energy, so that it can be differentiated again.
-        self._differentiable = all(energy == force for energy, force in self._scales)
+        self._custom_forces = {}
         self.bias_signals = curvature_signals(self._targets) if self._targets else ()
         directories = sorted(Path(model_directory).glob('model-*/'))
         if not directories:
@@ -2159,12 +2179,10 @@ class HippynnExcitedStateEnsemble:
             self._energy_outputs.append((model.input_nodes, outputs[:self.n_states], kinds))
             for state, row in enumerate(self.state_table):
                 key = row['force_db_name']
-                if _force_source(model, outputs[state], key)[1] is not None:
-                    continue
-                if state in self._states:
-                    raise ValueError(f"Hessian scoring requires F{state} to be the negative gradient of E{state}. "
-                                     f"Check the force output {key!r} in {directory} or disable scoring.")
-                self._differentiable = False
+                if _force_source(model, outputs[state], key)[1] is None:
+                    self._custom_forces[state] = directory
+        _require_state_gradients("Hessian scoring", self._states, self.state_table, self._scales, self._custom_forces)
+        self._differentiable = not self._custom_forces and all(energy == force for energy, force in self._scales)
         self._energy_graphs = {}
         if self._targets:
             self._state_energy_graphs(tuple(self._states))
@@ -2172,6 +2190,11 @@ class HippynnExcitedStateEnsemble:
         # Runtime inputs must already match this composition. Check it against the graphs once.
         compat.validate_species(torch.as_tensor(self._composition, device=self.device, dtype=torch.long),
                                 compat.species_mask(*(graph for graph, _ in self._graphs)))
+
+    def validate_energy_bias(self, name, states):
+        """Verify that the loaded forces give the gradient of the requested energy or gap spread."""
+        _require_state_gradients(f"MLMD_calculator_options.udd_bias_signal={name!r}", states,
+                                 self.state_table, self._scales, self._custom_forces)
 
     def _batch(self, numbers, positions, pbc, counts):
         """Validate molecular inputs and locate real atoms in the padded batch."""

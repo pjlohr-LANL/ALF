@@ -12,6 +12,10 @@ import math
 import re
 from typing import Any
 
+import numpy as np
+
+from alframework.tools.config import integer
+
 
 _ENERGY_KEY = re.compile(r"^E(\d+)$")
 _FORCE_KEY = re.compile(r"^F(\d+)$")
@@ -92,12 +96,41 @@ def gap_key_for_pair(lower_state: int, upper_state: int) -> str:
     return f"dE{lower}_{upper}"
 
 
-def ntk_signals(state_names, *, forces=(), hessian=False) -> dict[str, tuple[str, tuple[float, ...]]]:
+def ntk_force_probe_count(forces, force_probes, *, default_exact, prefix=""):
+    """Resolve the same NTK force scores on the coordinator and worker, without loading PyTorch.
+
+    None skips force scores, zero uses exact rows and a positive count estimates RMS with that many probes.
+    """
+    if forces is not None and not isinstance(forces, (bool, np.bool_)):
+        raise ValueError(f"{prefix}forces must be true, false or null. Received {forces!r}.")
+    count = integer(force_probes, prefix + "force_probes", minimum=0)
+    if forces or (forces is None and default_exact and not count):
+        return 0
+    return count or None
+
+
+def ntk_gap_pairs(pairs, n_states, *, prefix=""):
+    """Check explicitly requested NTK gap scores against the available states."""
+    name = prefix + "gap_pairs"
+    if not isinstance(pairs, (list, tuple)) or not pairs:
+        raise ValueError(f"{name} must be a nonempty list of lower and upper state pairs. Received {pairs!r}.")
+    for pair in pairs:
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+                or any(isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer)) for i in pair)
+                or not 0 <= pair[0] < pair[1] < n_states):
+            raise ValueError(f"Each {name} entry must give two ordered states below {n_states}. Received {pair!r}.")
+    if len(set(map(tuple, pairs))) != len(pairs):
+        raise ValueError(f"{name} must be distinct. Received {pairs!r}.")
+    return pairs
+
+
+def ntk_signals(state_names, *, forces=(), hessian=False, gap_pairs=None) -> dict[str, tuple[str, tuple[float, ...]]]:
     """The NTK scores dynamics can be biased with, by the names acquisition reads.
 
     Each maps to the quantity whose posterior standard deviation it is and the coefficient of every state it combines:
     the ``"energy"`` of a state or gap, and of a single state the ``"force_rms"`` and ``"force_max"`` in ``forces``,
     and with ``hessian`` the ``"hessian"`` and ``"hvp_rms"``. A one-state model has no state suffix (``ntk_energy``).
+    By default every state pair is available. ASE ensemble members supply only the gaps they report.
     """
 
     states = range(len(state_names))
@@ -107,7 +140,8 @@ def ntk_signals(state_names, *, forces=(), hessian=False) -> dict[str, tuple[str
         coefficients = tuple(float(state == index) for state in states)
         for kind in ("energy", *forces, *(("hessian", "hvp_rms") if hessian else ())):
             signals[f"ntk_{kind}{suffix}"] = kind, coefficients
-    for lower, upper in combinations(states, 2):
+    pairs = combinations(states, 2) if gap_pairs is None else gap_pairs
+    for lower, upper in pairs:
         signals[f"ntk_{gap_key_for_pair(lower, upper)}"] = "energy", tuple(
             float((state == upper) - (state == lower)) for state in states)
     return signals

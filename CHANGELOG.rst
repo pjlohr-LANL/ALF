@@ -405,14 +405,17 @@ Batched Sampling
   ``MLMD_calculator_options`` beside ``udd_bias_weight`` to the name that
   acquisition reads. Any ensemble can use the spread of its energies or
   forces, such as ``Fsrms``, and of each state and gap, such as
-  ``dE01_stdev``. HIPPYNN ensembles with ``hessian_probes`` add their
-  Hessian spreads. One HIPPYNN, MACE or UMA model with an NTK basis can
+  ``dE01_stdev``. For state energy and gap spreads, use matching energy
+  and force scales for each state involved. HIPPYNN ensembles with
+  ``hessian_probes`` add Hessian spreads, including the Hessian of half
+  the squared gap. One HIPPYNN, MACE or UMA model with an NTK basis can
   use the uncertainty of its energy, forces, Hessian or gaps, such as
   ``ntk_force_rms``, without an ensemble. ``local_novelty_max`` and scores of
   your own work too, from an evaluator or an ASE calculator with
-  ``evaluate_signal``. The ASE, TorchSim and ALCHEMI engines accept all of
-  these, the single-structure samplers accept ensemble spreads and the
-  scores of ASE calculators, and LAMMPS accepts the energy spread. Signals
+  ``evaluate_signal``. Use TorchSim or ALCHEMI for ground-state batched
+  loaders. ASE accepts ASE calculators and excited-state batched loaders.
+  The single-structure samplers accept ensemble energy and force spreads
+  and the scores of ASE calculators. LAMMPS accepts the energy spread. Signals
   other than energy and gap spreads add work to every MD step. Without the
   setting, the bias uses the ensemble energy spread.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.

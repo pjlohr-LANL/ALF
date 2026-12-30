@@ -106,7 +106,7 @@ class ASEEnsembleEvaluator:
     def n_models(self):
         return len(self.calculators)
 
-    def predict(self, atoms_list):
+    def predict(self, atoms_list, *, bias_signal=None):
         energies = np.empty((self.n_models, len(atoms_list)))
         forces, uncertainty, atomic = [], [], []
         for system, atoms in enumerate(atoms_list):
@@ -116,9 +116,9 @@ class ASEEnsembleEvaluator:
                 energies[member, system] = calculator.results["energy"]
                 member_forces[member] = calculator.results["forces"]
             forces.append(member_forces)
-            member_results = [calculator.results for calculator in self.calculators]
-            uncertainty.append(member_uncertainty(member_results))
-            atomic.append(member_atomic_uncertainty(member_results, len(atoms)))
+            scores, arrays = calculator_uncertainties(self.calculators, len(atoms), bias_signal)
+            uncertainty.append(scores)
+            atomic.append(arrays)
         prediction = {"energies": energies, "forces": forces}
         if any(uncertainty):
             prediction["uncertainty"] = uncertainty
@@ -178,6 +178,23 @@ def member_atomic_uncertainty(results, n_atoms):
 def calculator_signals(calculators):
     """The uncertainties of their own that ASE calculators can bias dynamics with, in the order first listed."""
     return tuple(dict.fromkeys(name for calculator in calculators for name in getattr(calculator, "bias_signals", ())))
+
+
+def calculator_uncertainties(calculators, n_atoms, bias_signal):
+    """Average the current ASE results before any calculator moves on to another geometry.
+
+    A signal can serve dynamics alone. When acquisition also reads it, the same members must supply both means.
+    """
+    results = [getattr(calculator, "results", {}) for calculator in calculators]
+    scores = member_uncertainty(results)
+    if bias_signal in scores:
+        reporting = [i for i, result in enumerate(results) if bias_signal in (result.get("alf_uncertainty") or {})]
+        biasing = [i for i, calc in enumerate(calculators) if bias_signal in getattr(calc, "bias_signals", ())]
+        if reporting != biasing:
+            raise ValueError(f"MLMD_calculator_options.udd_bias_signal={bias_signal!r} is reported by ASE members "
+                             f"{reporting} but differentiated by {biasing}. Use the same members for "
+                             "alf_uncertainty and bias_signals.")
+    return scores, member_atomic_uncertainty(results, n_atoms)
 
 
 def calculator_signal(calculators, name, atoms):

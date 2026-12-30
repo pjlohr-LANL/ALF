@@ -17,7 +17,9 @@ engines and LAMMPS's ML-IAP ensemble apply the same formulas.
 
 from typing import NamedTuple
 
-from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, ensemble_spread
+from alframework.ml_interfaces.ensemble_curvature import is_curvature_signal
+from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator
+from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, ensemble_spread, evaluator_signals
 from alframework.tools.config import finite_float
 
 CALCULATOR_OPTIONS = ('well_params', 'udd_bias_weight', 'udd_bias_eps', 'udd_bias_signal', 'debug_print')
@@ -37,6 +39,9 @@ def _signal_hint(signal, signals):
         return " For any other uncertainty, set driver.engine to 'ase', 'torchsim' or 'alchemi'."
     if signal == 'gap_std':
         return ' Set gap_uncertainty to choose the pair of states.'
+    if is_curvature_signal(signal, include_unknown_targets=True) and any(map(is_curvature_signal, signals)):
+        return (' Choose a listed Hessian score or set batched_calculator_options.hessian_targets to include '
+                'the requested excited-state target.')
     if signal.startswith(('ensemble_h', 'ntk_hessian', 'ntk_hvp')):
         return (' Hessian scores need mlmd_trajectories_task with a batched_calculator and a positive hessian_probes '
                 'count.')
@@ -73,7 +78,7 @@ def udd_settings(weight, eps=1e-12, signal=None, *, n_models=None, signals=None,
     return UDDSettings(weight, eps, signal)
 
 
-def configured_udd(options, *, legacy_weight=None, **checks):
+def configured_udd(options, *, legacy_weight=None, evaluator=None, **checks):
     """Read the bias from MLMD_calculator_options, allowing the UDD task's legacy weight. ``checks`` are the
     remaining arguments of :func:`udd_settings`."""
     if options is None:
@@ -88,8 +93,17 @@ def configured_udd(options, *, legacy_weight=None, **checks):
         elif weight != legacy_weight:
             raise ValueError(f'Top-level udd_bias_weight={legacy_weight} conflicts with '
                              f'MLMD_calculator_options.udd_bias_weight={weight!r}. Keep only the nested setting.')
-    return udd_settings(weight, options.get('udd_bias_eps', 1e-12), options.get('udd_bias_signal'),
-                        prefix='MLMD_calculator_options.', **checks)
+    if evaluator is not None:
+        checks.update(n_models=evaluator.n_models, signals=evaluator_signals(evaluator))
+    udd = udd_settings(weight, options.get('udd_bias_eps', 1e-12), options.get('udd_bias_signal'),
+                       prefix='MLMD_calculator_options.', **checks)
+    if udd.weight and isinstance(evaluator, SelectedStateEvaluator):
+        # A spread of state energies uses the corresponding force heads as negative energy gradients.
+        spread = ensemble_spread(udd.signal, evaluator.gap_pair)
+        validate = getattr(evaluator.evaluator, 'validate_energy_bias', None)
+        if callable(validate) and spread is not None and spread.states and spread.reduce is None:
+            validate(udd.signal, spread.states)
+    return udd
 
 
 def sampler_udd(config, *, allow_legacy=False, **checks):
@@ -101,11 +115,12 @@ def sampler_udd(config, *, allow_legacy=False, **checks):
     return configured_udd(config.get('MLMD_calculator_options'), legacy_weight=legacy, **checks)
 
 
-def calculator_options(options, engine_name, *, n_models=None, signals=(ENSEMBLE_ENERGY,)):
+def calculator_options(options, engine_name, *, n_models=None, evaluator=None):
     """``MLMD_calculator_options`` checked for an engine: ``well_params`` (a dict or None), ``udd_bias_weight`` (a
-    float or None), ``udd_bias_eps`` and ``udd_bias_signal``, one of the ``signals`` the engine can bias with for its
-    model. ``debug_print`` is accepted and has no effect."""
-    udd = configured_udd(options, n_models=n_models, signals=signals, source=f'The {engine_name} engine')
+    float or None), ``udd_bias_eps`` and ``udd_bias_signal``. Without an evaluator only the ensemble energy spread
+    is available. ``debug_print`` is accepted and has no effect."""
+    udd = configured_udd(options, n_models=n_models, evaluator=evaluator, signals=(ENSEMBLE_ENERGY,),
+                         source=f'The {engine_name} engine')
     options = options or {}
     unknown = set(options) - set(CALCULATOR_OPTIONS)
     if unknown:

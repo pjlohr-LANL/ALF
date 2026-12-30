@@ -48,7 +48,7 @@ from alframework.ml_interfaces.ensemble_inference import (ASEEnsembleEvaluator, 
                                                           merge_uncertainty_observations, minimum_distance_array)
 from alframework.tools.geometry import batched_minimum_distances, minimum_distance
 from alframework.samplers.engines import biases
-from alframework.samplers.engines.bias_signals import evaluator_signals, signal_gradient
+from alframework.samplers.engines.bias_signals import signal_gradient
 from alframework.tools.gap_seeking import gap_seeking_energy_forces
 from alframework.tools.velocities import has_fixed_atoms, require_fix_atoms_only
 
@@ -63,6 +63,7 @@ class ASECalculatorBatch:
         self.evaluator = ASEEnsembleEvaluator(calculators)
         self.n_models = self.evaluator.n_models
         self.bias_signals = calculator_signals(self.evaluator.calculators)
+        self.bias_signal = None
 
     @staticmethod
     def _atoms_list(numbers, positions, cells, pbc, counts):
@@ -82,11 +83,12 @@ class ASECalculatorBatch:
         import torch
         rows = [calculator_signal(self.evaluator.calculators, name, atoms) for atoms in self._atoms_list(*geometry)]
         values, gradients = zip(*rows)
-        return torch.as_tensor(values), torch.as_tensor(np.concatenate(gradients))
+        return torch.as_tensor(values, dtype=torch.float64), torch.as_tensor(np.concatenate(gradients))
 
-    def evaluate(self, *geometry):
+    def evaluate(self, numbers, positions, cells, pbc, counts):
         import torch
-        prediction = self.evaluator.predict(self._atoms_list(*geometry))
+        atoms_list = self._atoms_list(numbers, positions, cells, pbc, counts)
+        prediction = self.evaluator.predict(atoms_list, bias_signal=self.bias_signal)
         # The members' own uncertainty, one dict per system, which the engine passes on (see PackedMLMDEngine).
         self.last_uncertainty = prediction.get("uncertainty")
         self.last_atomic_uncertainty = prediction.get("atomic_uncertainty")
@@ -126,8 +128,9 @@ class PackedMLMDEngine:
         for atoms, enabled in zip(self._atoms, remove_com):
             if enabled:
                 atoms.set_constraint(FixCom())
-        self._options = biases.calculator_options(calculator_options, self.engine_name, n_models=self.n_models,
-                                                  signals=evaluator_signals(self.evaluator))
+        self._options = biases.calculator_options(calculator_options, self.engine_name, evaluator=self.evaluator)
+        if isinstance(self.evaluator, ASECalculatorBatch):
+            self.evaluator.bias_signal = self._options["udd_bias_signal"] if self._options["udd_bias_weight"] else None
         self._rngs = list(rngs)
         self._temperatures = [float(value) for value in temperatures_K]
         self._dt = float(dt) * units.fs
@@ -169,8 +172,8 @@ class PackedMLMDEngine:
         self._observed_scores = None
         self._force_atom_indices = None
         # Systems whose cell was scaled since the last evaluation, and systems the last one found non-finite.
-        self._scaled, self._nonfinite = set(), set()
-        self._evaluate()
+        self._scaled = set()
+        self._nonfinite = set(self._evaluate())
 
     # -- packed layout ---------------------------------------------------------------------------
 
@@ -291,27 +294,46 @@ class PackedMLMDEngine:
         torch, state = self._torch, self.state
         signal, weight, eps = (self._options[f"udd_bias_{key}"] for key in ("signal", "weight", "eps"))
         energy_bias, force_bias = torch.zeros_like(state.energy), torch.zeros_like(state.forces)
-        counts = [count for count, keep in zip(self._counts, systems.tolist()) if keep]
+        keep = systems.tolist()
+        counts = [count for count, valid in zip(self._counts, keep) if valid]
         if not counts:
             return energy_bias, force_bias
-        atoms = systems[state.system_idx]
         energies, forces = self._members
-        states = self._state_members
-        if states is not None:
-            state_energies, state_forces = states
-            states = (state_energies.to(self.device)[:, :, systems], state_forces.to(self.device)[:, :, atoms])
-        values, gradients = signal_gradient(
-            self.evaluator, signal, state.atomic_numbers[atoms], state.positions[atoms],
-            state.cell.transpose(-1, -2)[systems], self._pbc, counts, energies[:, systems], forces[:, atoms], states)
-        if values.shape != (len(counts),) or gradients.shape != (sum(counts), 3):
-            raise ValueError(f"evaluate_signal({signal!r}) returned shapes {tuple(values.shape)} and "
-                             f"{tuple(gradients.shape)} for {len(counts)} systems with {sum(counts)} atoms. "
-                             "Supply one value per system and one gradient vector per atom.")
-        energy_bias[systems] = weight * values.detach().to(self.device, self.dtype)
-        force_bias[atoms] = -weight * gradients.detach().to(self.device, self.dtype)
-        # Like the ensemble bias, exert no force at or below the threshold.
-        small = systems.clone()
-        small[systems] = (values <= eps).to(self.device)
+        small = torch.zeros_like(systems)
+
+        def apply(rows, atoms, sizes):
+            states = self._state_members
+            if states is not None:
+                state_energies, state_forces = states
+                states = (state_energies.to(self.device)[:, :, rows], state_forces.to(self.device)[:, :, atoms])
+            values, gradients = signal_gradient(
+                self.evaluator, signal, state.atomic_numbers[atoms], state.positions[atoms],
+                state.cell.transpose(-1, -2)[rows], self._pbc, sizes, energies[:, rows], forces[:, atoms], states)
+            if values.shape != (len(sizes),) or gradients.shape != (sum(sizes), 3):
+                raise ValueError(f"evaluate_signal({signal!r}) returned shapes {tuple(values.shape)} and "
+                                 f"{tuple(gradients.shape)} for {len(sizes)} systems with {sum(sizes)} atoms. "
+                                 "Supply one value per system and one gradient vector per atom.")
+            values = values.detach().to(self.device, self.dtype)
+            energy_bias[rows] = weight * values
+            force_bias[atoms] = -weight * gradients.detach().to(self.device, self.dtype)
+            small[rows] = values <= eps
+
+        try:
+            if all(keep):
+                apply(slice(None), slice(None), counts)
+            else:
+                apply(systems, systems[state.system_idx], counts)
+        except FloatingPointError:
+            # A higher derivative can fail at finite energy and forces. Keep the successful single-system results.
+            energy_bias[systems] = float("nan")
+            if len(counts) > 1:
+                for row, index in enumerate(self._rows):
+                    if not keep[row]:
+                        continue
+                    try:
+                        apply(slice(row, row + 1), self._slices[index], [self._counts[row]])
+                    except FloatingPointError:
+                        logger.debug("Non-finite %s for trajectory %s", signal, index, exc_info=True)
         return energy_bias, force_bias.masked_fill(small[state.system_idx, None], 0.)
 
     def _apply_gap_seeking(self, energy, force):

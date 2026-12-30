@@ -102,7 +102,7 @@ def test_a_custom_score_with_a_curvature_prefix_can_come_from_one_model(task, lo
     assert decision["ranking_score"] == pytest.approx(1.5)
 
 
-def test_udd_needs_ensemble_energies_even_when_acquisition_uses_only_model_scores():
+def test_the_default_udd_bias_needs_an_ensemble_even_when_acquisition_uses_only_model_scores():
     config = {"acquisition": OWN, "MLMD_calculator_options": {"udd_bias_weight": -0.45}}
     with pytest.raises(ValueError, match="udd_bias_weight"):
         require_members([object()], config)
@@ -137,6 +137,8 @@ def _biased(signal, engine="torchsim", weight=-0.45, **settings):
 ENSEMBLE_LOADER = "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"
 STATES = dict(STATES_NTK, batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble")
 CURVATURE = {"hessian_probes": 2}
+GAP_CURVATURE = dict(STATES, batched_calculator_options={
+    **STATES["batched_calculator_options"], **CURVATURE, "hessian_targets": ["dE01"]})
 
 
 @pytest.mark.parametrize("config", [
@@ -156,8 +158,7 @@ CURVATURE = {"hessian_probes": 2}
     _biased("F0_stdev_rms", "ase", **STATES),
     _biased("dE01_stdev", **STATES),
     _biased("gap_std", gap_uncertainty={"pair": [0, 1]}, **STATES),
-    _biased("ensemble_hvp_rms_dE01", **{**STATES, "batched_calculator_options": {
-        **STATES["batched_calculator_options"], **CURVATURE, "hessian_targets": ["dE01"]}}),
+    _biased("ensemble_hvp_rms_dE01", **GAP_CURVATURE),
     _biased("local_novelty_max", batched_calculator="alframework.samplers.local_novelty.load_local_novelty_batched",
             batched_calculator_options={"base_loader": ENSEMBLE_LOADER, "reference_path": "reference.xyz"}),
 ], ids=lambda config: config["MLMD_calculator_options"]["udd_bias_signal"])
@@ -175,20 +176,70 @@ def test_a_bias_the_model_supplies_passes_the_startup_check(config):
     (_biased("ntk_energy", batched_calculator=ENSEMBLE_LOADER),
      "load_hippynn_batched_ensemble.*'Fsrms'.*loads an NTK basis"),
     (_biased("ensemble_hessian", batched_calculator=ENSEMBLE_LOADER), "positive hessian_probes"),
+    (_biased("ensemble_hessian_half_squared_dE01", **GAP_CURVATURE),
+     "half_squared_dE01.*ensemble_hessian_dE01.*hessian_targets"),
     (_biased("gap_std", **STATES), "'dE01_stdev'.*Set gap_uncertainty"),
     (_biased("E1_stdev", batched_calculator=ENSEMBLE_LOADER), "cannot.*'E1_stdev'"),
     (_biased("ntk_energy"), "ase_calculator ensemble cannot.*mlmd_trajectories_task with a batched_calculator"),
     (_biased("Fs", "lammps"), "LAMMPS engine cannot.*'torchsim' or 'alchemi'"),
+    (_biased("dE01_stdev", batched_calculator=STATES["batched_calculator"],
+             batched_calculator_options=STATES["batched_calculator_options"]), "model_mode.*excited_state"),
+    (_biased("Fs", batched_calculator=ENSEMBLE_LOADER, model_mode="excited_state"), "model_mode.*ground_state"),
     (_biased("ntk_energy", weight=None), "udd_bias_signal='ntk_energy' needs udd_bias_weight"),
     (_biased(["ntk_energy"], batched_calculator=NTK_LOADER), "must name an uncertainty"),
-    ({"acquisition": OWN, "driver": {"engine": "torchsim"}, "batched_calculator": NTK_LOADER, "sampling_windows": [
-        {"until_stored_labels": 10}, {"MLMD_calculator_options": {"udd_bias_weight": 1, "udd_bias_signal": "ntk_hessian"}}]},
+    (_biased("ntk_energy", batched_calculator=NTK_LOADER, sampling_windows=[
+        {"until_stored_labels": 10},
+        {"MLMD_calculator_options": {"udd_bias_weight": 1, "udd_bias_signal": "ntk_hessian"}}]),
      "cannot.*udd_bias_signal='ntk_hessian'"),
-], ids=["score", "no-forces", "state-name", "one-model", "ensemble-loader", "no-probes", "no-pair", "no-states",
-        "no-loader", "lammps", "no-weight", "type", "later-window"])
+], ids=["score", "no-forces", "state-name", "one-model", "ensemble-loader", "no-probes", "target", "no-pair",
+        "no-states", "no-loader", "lammps", "missing-mode", "wrong-mode", "no-weight", "type", "later-window"])
 def test_a_bias_nothing_supplies_stops_the_run_at_startup(config, message):
     with pytest.raises(ValueError, match=message):
         validate_task_config(mlmd_trajectories_task, config, {})
+
+
+def test_udd_checks_the_bias_before_master_sizing_sets_the_batch_size():
+    from alframework.tools.preflight import resolve_sizing
+    from alframework.tools.sampler_coordinator import driver_settings
+
+    master = {"sizing": {"trajectories_per_sampler_task": 5, "sampler_tasks_at_once": 1}}
+    config = {"driver": {"engine": "torchsim", "strategy": "batched"}, "batching": {"partial_policy": "timeout"},
+              "batched_calculator": ENSEMBLE_LOADER, "MLMD_calculator_options": {"udd_bias_weight": -0.5},
+              "sampling_windows": [{"until_stored_labels": 10},
+                                   {"MLMD_calculator_options": {"udd_bias_weight": -0.2, "udd_bias_signal": "Fsrms"}}]}
+    validate_task_config(mlmd_trajectories_task, config, master)
+    resolve_sizing(master, config, {}, {})
+    assert driver_settings(config)["batching"]["batch_size"] == 5
+
+
+@pytest.mark.parametrize("scores, problem", [
+    ("energy", "scores.*mapping"),
+    ({"hessian_probes": -1}, "scores.hessian_probes.*-1"),
+    ({"force_probes": True}, "scores.force_probes.*True"),
+    ({"hvp_probes": "3"}, "scores.hvp_probes.*'3'"),
+    ({"forces": "false"}, "scores.forces.*'false'"),
+    ({"gap_pairs": [[0, 2]]}, "scores.gap_pairs.*ordered states"),
+], ids=["mapping", "hessian", "force-probes", "hvp", "forces", "gap-pair"])
+def test_excited_state_ntk_checks_the_score_settings_before_loading_a_basis(scores, problem):
+    config = _biased("ntk_energy_E0", **STATES_NTK)
+    config["batched_calculator_options"] = dict(config["batched_calculator_options"], scores=scores)
+    with pytest.raises(ValueError, match=problem):
+        validate_task_config(mlmd_trajectories_task, config, {})
+
+
+@pytest.mark.parametrize("signal, gap", [("E1_stdev", None), ("dE01_stdev", None), ("gap_std", {"pair": [0, 1]}),
+                                         ("gap_std", {"pairs": "adjacent"})],
+                         ids=["state", "gap", "fixed-gap", "adjacent-gaps"])
+def test_udd_requires_matching_property_scales_only_for_states_whose_energies_bias_dynamics(signal, gap):
+    properties = dict(STATES["batched_calculator_options"]["properties_list"], F1=["F1", "atomic", 2.])
+    config = _biased(signal, **STATES)
+    config["batched_calculator_options"] = {"properties_list": properties}
+    if gap:
+        config["gap_uncertainty"] = gap
+    with pytest.raises(ValueError, match=rf"udd_bias_signal.*{signal}.*E1.*F1.*1.0.*2.0"):
+        validate_task_config(mlmd_trajectories_task, config, {})
+    config["MLMD_calculator_options"]["udd_bias_signal"] = "E0_stdev"
+    validate_task_config(mlmd_trajectories_task, config, {})
 
 
 @pytest.mark.parametrize("task", [simple_mlmd_sampling_task, mlmd_trajectories_task], ids=["single", "multi"])
@@ -564,8 +615,8 @@ def test_local_novelty_batch_matches_single_structures(pbc):
     positions = torch.as_tensor(np.concatenate([a.positions for a in atoms]), device=DEVICE)
     cells = torch.as_tensor(np.stack([a.cell.array for a in atoms]), device=DEVICE)
     periodicity = torch.as_tensor(reference.pbc, device=DEVICE)
-    scores, maxima = novelty.score_batch(numbers, positions, cells, periodicity, [2, 3],
-                                         neighbor_search('torch_linked_cell'))
+    scores, maxima = novelty.score_batch(numbers=numbers, positions=positions, cells=cells, pbc=periodicity,
+                                         counts=[2, 3], search=neighbor_search('torch_linked_cell'))
     assert scores.device == numbers.device and maxima.device == numbers.device
     expected = [novelty.score_atoms(a) for a in atoms]
     np.testing.assert_allclose(scores.cpu(), np.concatenate(expected), atol=1e-6)
@@ -587,7 +638,7 @@ def test_local_novelty_scores_are_invariant_to_moving_the_atoms(pbc):
 
 
 @pytest.mark.science
-@pytest.mark.parametrize('pbc', [(False, False, False), (True, True, False), (True, True, True)])
+@NOVELTY_CELLS
 def test_local_novelty_bias_gradient_matches_finite_differences(pbc):
     _, query, novelty = novelty_case(pbc)
     from ase.calculators.lj import LennardJones
@@ -605,6 +656,50 @@ def test_local_novelty_bias_gradient_matches_finite_differences(pbc):
     slope = (gradient * direction).sum()
     assert abs(slope) > 0.05
     assert slope == pytest.approx((ends[0] - ends[1]) / (2 * step), rel=0.02)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('block_size', [1, 2])
+def test_local_novelty_shares_the_gradient_of_tied_references_across_and_within_blocks(block_size):
+    pytest.importorskip('torch')
+    from ase.calculators.lj import LennardJones
+    from alframework.samplers.local_novelty import LocalEnvironmentNovelty, LocalNoveltyCalculator
+
+    # With one H neighbour, O's descriptor is halfway between its references with zero and two. Their
+    # gradients cancel. The H atom sees only O in the reference and the query and scores zero.
+    reference = Atoms('OHH', positions=[[0, 0, 0], [1.5, 0, 0], [-1.5, 0, 0]])
+    novelty = LocalEnvironmentNovelty([Atoms('O'), reference], cutoff=2.5, distance_block_size=block_size)
+    calculator = LocalNoveltyCalculator(LennardJones(), novelty)
+    value, gradient = calculator.evaluate_signal('local_novelty_max', reference[:2])
+    assert value > 0.1
+    np.testing.assert_allclose(gradient, 0., atol=1e-7)
+
+
+def test_local_novelty_keeps_the_same_gradient_and_memory_when_reference_blocks_repeat():
+    torch = pytest.importorskip('torch')
+    from ase.calculators.lj import LennardJones
+    from alframework.samplers.local_novelty import LocalEnvironmentNovelty, LocalNoveltyCalculator
+
+    reference, query = novelty_structures()
+
+    def evaluate(copies):
+        novelty = LocalEnvironmentNovelty([reference] * copies, distance_block_size=2)
+        calculator = LocalNoveltyCalculator(LennardJones(), novelty)
+        saved = []
+
+        def pack(tensor):
+            saved.append(tensor.numel())
+            return tensor
+
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+            value, gradient = calculator.evaluate_signal('local_novelty_max', query)
+        return value, gradient, sum(saved)
+
+    expected, gradient, memory = evaluate(2)
+    value, repeated, larger_memory = evaluate(16)
+    assert value == pytest.approx(expected) and np.abs(gradient).max() > 0.05
+    np.testing.assert_allclose(repeated, gradient, atol=1e-6)
+    assert 0 < larger_memory <= memory
 
 
 def test_local_novelty_refuses_a_missing_element():

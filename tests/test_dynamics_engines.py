@@ -32,7 +32,7 @@ from alframework.ml_interfaces.hippynn.interface import HIPNN_ASE_load_ensemble,
 from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator  # noqa: E402
 from alframework.samplers.batched_mlmd import sample_trajectories  # noqa: E402
 from alframework.samplers.engines.ase import ASEEngine  # noqa: E402
-from alframework.samplers.engines.bias_signals import spread_names  # noqa: E402
+from alframework.samplers.engines.bias_signals import force_spread_slopes, spread_names  # noqa: E402
 from alframework.tools.molecules import MoleculesObject  # noqa: E402
 from tests.helpers.engines import (  # noqa: E402
     DEVICE, Tether, engine_class, require_engine, require_lammps, require_lammps_kokkos_cpu, require_lammps_mpi,
@@ -295,13 +295,27 @@ def test_biased_dynamics_conserve_the_biased_energy(engine_name):
     np.testing.assert_allclose(total(), start, atol=1e-5)
 
 
-def test_a_bias_that_fails_for_one_structure_leaves_the_others_running(engine_name):
+@pytest.mark.science
+@pytest.mark.parametrize("raises", [False, True], ids=["nonfinite", "exception"])
+def test_a_bias_that_fails_for_one_structure_leaves_the_others_running(engine_name, raises):
+    class FailingStretch(StretchUncertainty):
+        def evaluate_signal(self, *args):
+            values, gradient = super().evaluate_signal(*args)
+            if raises and not values.isfinite().all():
+                raise FloatingPointError("Nonfinite uncertainty gradient.")
+            return values, gradient
+
     options = {"udd_bias_weight": -0.3, "udd_bias_signal": "stretch"}
-    engine = engine_class(engine_name)(hydrogen(6.0, 1.4, 4.5, 0.9), StretchUncertainty(), 0.1, [0.0] * 4,
+    # The third bond would move back inside the scoring range in one step. Reject it before the first kick.
+    engine = engine_class(engine_name)(hydrogen(6.0, 1.4, 4.0000000001, 0.9), FailingStretch(), 0.1, [0.0] * 4,
                                        [np.random.RandomState(i) for i in range(4)], calculator_options=options)
     failures = engine.step([0, 1, 2, 3], 2)
     assert set(failures) == {0, 2} and all("non-finite" in str(error) for error in failures.values())
-    assert engine.steps[1] == engine.steps[3] == 2
+    assert engine.steps == [0, 2, 0, 2]
+    clean = engine_class(engine_name)(hydrogen(1.4, 0.9), StretchUncertainty(), 0.1, [0.0] * 2,
+                                      [np.random.RandomState(i) for i in (1, 3)], calculator_options=options)
+    assert clean.step([0, 1], 2) == {}
+    np.testing.assert_allclose(engine.state.positions.cpu(), clean.state.positions.cpu(), rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize("options, message", [
@@ -340,8 +354,20 @@ def acquisition_gradient(read, frames, step=1e-4):
             for sign in (1, -1):
                 moved.append(atoms.copy())
                 moved[-1].positions[divmod(coordinate, 3)] += sign * step
-    values = np.reshape(read(moved), (-1, 2))
-    return ((values[:, 0] - values[:, 1]) / (2 * step)).reshape(-1, 3)
+    values = np.asarray(read(moved))
+    gradient = (values[::2] - values[1::2]) / (2 * step)
+    return gradient.reshape(-1, 3, *values.shape[1:])
+
+
+@pytest.mark.science
+def test_the_mean_force_spread_distinguishes_agreement_from_a_one_bit_difference():
+    # Every member agrees on x. The z forces differ by the smallest representable step above 1.
+    forces = np.array([[[0.1, 1., 1.]], [[0.1, 2., 1.]], [[0.1, 3., np.nextafter(1., 2.)]]])
+    [spread], slopes = force_spread_slopes(forces, "mean", np.array([0]), 1)
+    assert spread == pytest.approx(np.sqrt(2 / 3) / 3)
+    np.testing.assert_array_equal(slopes[:, 0, 0], 0.)
+    np.testing.assert_allclose(slopes[:, 0, 1], np.array([-1., 0., 1.]) / (9 * np.sqrt(2 / 3)))
+    np.testing.assert_allclose(slopes[:, 0, 2], np.array([-1., -1., 2.]) / (9 * np.sqrt(2)))
 
 
 @pytest.mark.science
@@ -383,11 +409,14 @@ def test_any_state_or_gap_spread_biases_dynamics(engine, gap_pair):
     def read(atoms_list):
         return np.array([[row[name] for name in signals] for row in ensemble_statistics(models.predict(atoms_list))])
 
+    # A single set of displacements gives the reference slopes for all states and gaps.
+    scores = read(frames)
+    gradients = acquisition_gradient(read, frames)
     for index, signal in enumerate(signals):
         energy, forces = bias_energy_and_forces(engine, frames, models,
                                                 {"udd_bias_weight": 0.3, "udd_bias_signal": signal})
-        np.testing.assert_allclose(energy, 0.3 * read(frames)[:, index], atol=1e-9, err_msg=signal)
-        gradient = acquisition_gradient(lambda atoms_list: read(atoms_list)[:, index], frames)
+        np.testing.assert_allclose(energy, 0.3 * scores[:, index], atol=1e-9, err_msg=signal)
+        gradient = gradients[:, :, index]
         if engine != "ase":  # The packed engines have already removed the net force.
             gradient = np.concatenate([without_net_force(frames[0], gradient[:3]),
                                        without_net_force(frames[1], gradient[3:])])
@@ -413,6 +442,32 @@ class ScoredSpring(PairSpringCalculator):
         vectors = atoms.positions[:, None] - atoms.positions
         lengths = np.linalg.norm(vectors, axis=-1)
         return lengths.sum() / 2 / self.scale, (vectors / np.where(lengths, lengths, 1)[..., None]).sum(1) / self.scale
+
+
+@pytest.mark.science
+def test_packed_ase_preserves_a_calculator_score_just_above_the_bias_threshold():
+    from alframework.samplers.engines.packed import ASECalculatorBatch, PackedMLMDEngine
+
+    atoms, = hydrogen(1.00000001)
+    evaluator = ASECalculatorBatch([ScoredSpring(3.0, 1.0)])
+    numbers, positions, cells, counts = _packed([atoms])
+    _, physical = evaluator.evaluate(numbers=numbers, positions=positions, cells=cells, pbc=atoms.pbc, counts=counts)
+    values, _ = evaluator.evaluate_signal("extent", numbers, positions, cells, atoms.pbc, counts)
+    assert values.item() == evaluator.last_uncertainty[0]["extent"] > 1.0
+    options = {"udd_bias_weight": -0.5, "udd_bias_signal": "extent", "udd_bias_eps": 1.0}
+    engine = PackedMLMDEngine([atoms], evaluator, 0.5, [0.0], [np.random.RandomState(0)], calculator_options=options)
+    forces = engine.state.forces - physical[0]
+    np.testing.assert_allclose(forces, [[0., -0.3, -0.4], [0., 0.3, 0.4]], atol=1e-12)
+
+
+@pytest.mark.parametrize("engine", ["ase", "torchsim"])
+def test_ase_refuses_to_bias_with_only_some_of_the_members_reporting_a_score(engine):
+    require_engine(engine)
+    spectator = ScoredSpring(4.0, 2.0)
+    spectator.bias_signals = ()
+    options = {"udd_bias_weight": -0.2, "udd_bias_signal": "extent"}
+    with pytest.raises(ValueError, match="extent.*members"):
+        bias_energy_and_forces(engine, [WATER], [ScoredSpring(3.0, 1.0), spectator], options)
 
 
 @pytest.mark.science

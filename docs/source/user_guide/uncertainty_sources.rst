@@ -491,7 +491,11 @@ the energy basis.
 A model with several states adds the state name to each score (``ntk_energy_E1``, ``ntk_hessian_E1``).
 It reports adjacent gaps by default. To score specific pairs, give ``gap_pairs`` to ``predict`` or in
 ``batched_calculator_options.scores``. For example, ``{"gap_pairs": [[1, 2], [1, 3]], "forces": false}``
-reports ``ntk_dE12`` and ``ntk_dE13`` for a four-state model. The ``ntk_near_crossing_E1`` flag still uses
+reports ``ntk_dE12`` and ``ntk_dE13`` for a four-state model. An ``NTKASECalculator`` can bias the dynamics
+with the gaps it reports. An ``NTKPackedEvaluator`` can bias with any state pair independently of the
+pairs requested for acquisition.
+
+The ``ntk_near_crossing_E1`` flag still uses
 adjacent gaps. It is 1.0 when a predicted gap
 next to that state is below ``crossing_gap_eV``, an option of the calculator and evaluator (default
 0.1 eV). Adiabatic energies are not smooth where states cross. Their Hessians and Hessian scores grow
