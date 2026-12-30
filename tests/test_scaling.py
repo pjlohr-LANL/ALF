@@ -145,6 +145,7 @@ def test_reports_find_monitoring_paths_in_the_block():
     assert scaling.setting({}, 'coordinator_memory_path', 'coordinator_memory.csv') == 'coordinator_memory.csv'
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 def test_the_coordinator_runs_with_the_block_as_with_each_setting_in_place(tmp_path, monkeypatch):

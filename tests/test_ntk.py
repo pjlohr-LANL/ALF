@@ -1561,15 +1561,15 @@ def test_ntk_rejects_mixed_and_empty_hessian_labels():
             NTKEstimator(LinearPairAdapter(), [invalid], hessian_scale=0.7, sketch_dim=8)
 
 
-@pytest.mark.real_model
 @pytest.mark.hippynn_only
 @pytest.mark.slow
 @pytest.mark.science
-def test_hessian_pick_rows_estimate_what_refitting_with_the_frame_adds(hippynn_ntk, atoms):
+def test_hessian_pick_rows_estimate_what_refitting_with_the_frame_adds(atoms):
     """Many projections uᵀHw, scaled by hessian_scale·√m, recover a full Hessian label's information, which the
     fit's randomized scheme estimates with many probes too."""
-    adapter = hippynn_ntk.HippynnNTKAdapter(molecular_graph("Hipnn"))
-    options = dict(energy_scale=0.3, force_scale=0.5, hessian_scale=0.2, hessian_fit_probes=400, ridge=0.2,
+    adapter = LinearPairAdapter()
+    # Give the Hessian enough weight that energy and forces alone cannot explain the change in score.
+    options = dict(energy_scale=3.0, force_scale=1.0, hessian_scale=0.2, hessian_fit_probes=400, ridge=0.2,
                    sketch_dim=16, seed=3)
     basis = NTKEstimator(adapter, [_hessian_frame(atoms, "full")], **options)
     picked, other = water(1.13), water(0.9)
@@ -1577,14 +1577,19 @@ def test_hessian_pick_rows_estimate_what_refitting_with_the_frame_adds(hippynn_n
         rows = basis.candidate_rows(picked.numbers, picked.positions, picked.pbc, force_probes=400,
                                     pick_hessian_probes=400)
         query = basis.candidate_rows(other.numbers, other.positions, other.pbc, force_probes=1, pick_hessian_probes=1)
-    scaled = np.concatenate([rows[kind]["rows"] / rows[kind]["scale"] for kind in ("energy", "forces", "hessian")])
-    energy = query["energy"]["rows"][0]
-    estimated = basis.ridge * energy @ np.linalg.solve(np.eye(len(energy)) + scaled.T @ scaled, energy)
+
+    def estimate(*kinds):
+        scaled = np.concatenate([rows[kind]["rows"] / rows[kind]["scale"] for kind in kinds])
+        energy = query["energy"]["rows"][0]
+        return basis.ridge * energy @ np.linalg.solve(np.eye(len(energy)) + scaled.T @ scaled, energy)
+
     refit = NTKEstimator(adapter, [_hessian_frame(atoms, "full"), _hessian_frame(picked, "full")], **options)
     expected = initial_score({"ntk_rows": refit.candidate_rows(other.numbers, other.positions, other.pbc,
                                                                force_probes=1, pick_hessian_probes=1)})
     before = initial_score({"ntk_rows": query})
-    assert abs(estimated - expected) < 0.1 * (before - expected)
+    tolerance = 0.1 * (before - expected)
+    assert abs(estimate("energy", "forces") - expected) > tolerance
+    assert abs(estimate("energy", "forces", "hessian") - expected) < tolerance
 
 
 @pytest.mark.real_model

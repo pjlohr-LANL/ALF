@@ -168,6 +168,7 @@ def test_coordinator_failed_summary_does_not_change_the_results(tmp_path):
     assert coordinator(single_sampler, trajectory_summary_path=str(tmp_path / "file" / "s.jsonl")).harvest(results) == results
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 def test_summary_plots_and_species_record_through_the_real_coordinator_without_meta_dir(tmp_path, monkeypatch):

@@ -94,6 +94,7 @@ class Edits:
         return False
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 def test_a_running_coordinator_survives_edits_that_it_cannot_use(tmp_path, monkeypatch, capsys):
@@ -132,6 +133,7 @@ def test_a_running_coordinator_survives_edits_that_it_cannot_use(tmp_path, monke
     assert 0 not in temperatures and set(temperatures) <= {300, 400}
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 def test_an_edit_the_coordinator_can_use_reaches_new_tasks(tmp_path, monkeypatch, capsys):

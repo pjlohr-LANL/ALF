@@ -51,10 +51,10 @@ PARALLEL_SAMPLERS = 4
 @pytest.mark.parametrize(
     "driver,policy",
     [
-        ({"strategy": "single"}, None),
-        ({"strategy": "batched"}, None),
-        ({"strategy": "batched"}, "stop"),
-        ({"strategy": "batched"}, "continue"),
+        pytest.param({"strategy": "single"}, None, marks=pytest.mark.base_only),
+        pytest.param({"strategy": "batched"}, None, marks=pytest.mark.base_only),
+        pytest.param({"strategy": "batched"}, "stop", marks=pytest.mark.base_only),
+        pytest.param({"strategy": "batched"}, "continue", marks=pytest.mark.base_only),
         (TORCHSIM, None),
         (TORCHSIM, "continue"),
         (ALCHEMI, None),
@@ -157,6 +157,7 @@ def test_active_learning_loop_completes_a_full_cycle(tmp_path, monkeypatch, driv
         assert max(sampler_widths) > 1 and max(sampler_widths) <= 3
 
 
+@pytest.mark.base_only
 @pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.science
