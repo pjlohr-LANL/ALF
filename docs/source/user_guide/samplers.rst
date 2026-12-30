@@ -415,12 +415,13 @@ lowers the propagation energy by 0.45 eV when the energy spread is 1 eV.
      }
    }
 
-At each step ALF adds ``udd_bias_weight`` times the population standard
-deviation of member **total energies** to the mean energy. The bias force
-is the negative gradient of this term. At or below ``udd_bias_eps``
+With the default signal, ALF adds ``udd_bias_weight`` times the population
+standard deviation of member **total energies** to the mean energy at
+each step. For this signal the weight is dimensionless. The bias force
+is the negative gradient of the added energy. At or below ``udd_bias_eps``
 (default ``1e-12`` eV), ALF sets the bias force to zero and keeps the energy
-term. Use a finite, dimensionless weight and a finite, nonnegative threshold.
-Set the weight to zero to run without a bias.
+term. Use a finite weight and a finite, nonnegative threshold. Set the
+weight to zero to run without a bias.
 
 ASE computes spreads and the bias in double precision even when members
 return single-precision predictions. This avoids rounding the ensemble
@@ -428,22 +429,22 @@ mean back to single precision before subtracting it from large energies.
 
 Acquisition still uses the unbiased predictions at the sampled geometry.
 You can keep existing ``Escut``, ``Fscut`` and ``well_params`` settings.
-The bias uses the ensemble energy spread, whichever signals select frames
-for QM. It then needs at least two members, including in later
+Changing which signals select frames for QM leaves the bias unchanged.
+The default signal needs at least two members, including in later
 `Sampling Windows`_. To bias with the uncertainty of forces, gaps or
 Hessians, or with one model, see :ref:`samplers-udd-model-signal`.
 
 For the single-structure sampler (``simple_mlmd_sampling_task``) and the
 multi-trajectory sampler (``mlmd_trajectories_task``), put the weight inside
-``MLMD_calculator_options`` in the sampler JSON. Omit the weight to disable
-UDD. Missing or null calculator options have the same effect. A numeric
-top-level weight fails validation, even if zero.
+``MLMD_calculator_options`` in the sampler JSON. A numeric top-level weight
+fails validation, even if zero. To turn off UDD, omit both the weight
+and the signal, or set the weight to zero.
 
 Only ``simple_udd_sampling_task`` accepts a top-level ``udd_bias_weight``.
 If your sampler JSON already has ``"udd_bias_weight": -0.45`` at the top
 level for this task, you can keep it. The task requires a weight and
-accepts both locations if their values agree. Keep ``udd_bias_eps`` inside
-``MLMD_calculator_options`` in either case.
+accepts both locations if their values agree. Keep ``udd_bias_signal`` and ``udd_bias_eps``
+inside ``MLMD_calculator_options`` in either case.
 
 The NeuroChem sampler path and gap-seeking require the bias to be off.
 
@@ -452,8 +453,9 @@ The NeuroChem sampler path and gap-seeking require the bias to be off.
 Choosing The Uncertainty That Biases The Dynamics
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``udd_bias_signal`` names the uncertainty that drives the dynamics, by the same
-name that acquisition reads. The default is ``"Es"``, the ensemble energy spread.
+Set ``udd_bias_signal`` in ``MLMD_calculator_options`` using the name that
+acquisition reads. The default is ``"Es"``, the ensemble energy spread.
+ALF rejects a top-level ``udd_bias_signal`` at startup.
 
 .. list-table::
    :header-rows: 1
@@ -559,9 +561,10 @@ and its gradient at **every MD step**, on top of the physical forces:
 
 * Ensemble spreads of energies and gaps reuse the forces that the members already
   computed.
-* A force spread differentiates each HIPPYNN member's energy once more. For any
-  other ensemble, and for HIPPYNN with ``compile_networks``, it takes two more force
-  calculations per member, with the atoms displaced by at most 0.003 Å.
+* For a force spread, ALF uses the evaluator's ``force_response`` when available.
+  The HIPPYNN ensemble can differentiate each member's energy once more.
+  Without this method, including HIPPYNN with ``compile_networks``, ALF uses two
+  more force calculations per member with displacements of at most 0.003 Å.
 * An ensemble Hessian signal takes third derivatives for every member and probe.
   ALF computes the mean Hessian products for a block of probes, then revisits
   each member to differentiate its deviation. Start with few ``hessian_probes``.
@@ -578,8 +581,9 @@ they take at most 1 GiB, about four million trainable parameters with 64 directi
 in single precision. Beyond that, it regenerates them at every step, which is slow.
 
 **Records.** The bias doesn't add its signal to the metadata. In the NTK example,
-``energy_score`` makes each check report ``ntk_energy``. Screening, cutoffs and
-recorded energies and forces still read the unbiased predictions.
+``energy_score`` makes each check report ``ntk_energy``. Omit that option if
+only the bias uses this score. Screening, cutoffs and recorded energies and
+forces still read the unbiased predictions.
 
 .. _samplers-initial-velocities:
 

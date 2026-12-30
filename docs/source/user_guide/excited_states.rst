@@ -623,9 +623,9 @@ How it runs:
   grows again. Each trajectory can pick its own pair.
 * **What changes:** only the forces that move the trajectory. Screening, ``Es``, ``Fs``,
   and the rest of acquisition still read unbiased predictions on the selected state.
-* **Wells:** ``well_params`` adds on top of the surface. ALF stops at startup if
-  ``udd_bias_weight`` is nonzero because UDD's bias describes the selected state.
-  Omit the weight or set it to zero when using gap-seeking.
+* **Wells and bias.** ``well_params`` adds on top of the surface. Gap-seeking
+  requires UDD to be off for every signal. Omit both ``udd_bias_weight`` and
+  ``udd_bias_signal`` or set the weight to zero.
 * **Starting later:** to begin with ordinary sampling and turn this on after enough
   labels are stored, see :ref:`samplers-sampling-windows`.
 * **Records:** each molecule's metadata has ``gap_seeking_current_mode`` and
@@ -647,8 +647,9 @@ settings match. An older cache without a recorded split is rebuilt from the mani
 shards moved, pass their paths in manifest order as ``batched_calculator_options.shards``. ALF verifies
 the file checksums.
 
-To bias the dynamics with one of these scores, set ``udd_bias_signal`` to its name, such as ``ntk_dE12`` for a gap or
-``ntk_force_rms_E1`` for a state's forces; see :ref:`samplers-udd-model-signal`.
+To bias dynamics, set ``udd_bias_signal`` beside ``udd_bias_weight`` in
+``MLMD_calculator_options``. Use ``ntk_dE12`` for the S1–S2 gap or ``ntk_force_rms_E1``
+for S1 forces. See :ref:`samplers-udd-model-signal`.
 
 Progress Plots
 --------------

@@ -107,7 +107,10 @@ def configured_udd(options, *, legacy_weight=None, evaluator=None, **checks):
 
 
 def sampler_udd(config, *, allow_legacy=False, **checks):
-    """Check weight placement before loading models, then check the ensemble size and signals when known."""
+    """Check bias placement before loading models, then check the ensemble size and signals when known."""
+    if 'udd_bias_signal' in config:
+        raise ValueError(f"This sampler does not read top-level udd_bias_signal={config['udd_bias_signal']!r}. "
+                         "Set MLMD_calculator_options.udd_bias_signal instead.")
     legacy = config.get('udd_bias_weight')
     if legacy is not None and not allow_legacy:
         raise ValueError(f'This sampler does not read top-level udd_bias_weight={legacy!r}. '

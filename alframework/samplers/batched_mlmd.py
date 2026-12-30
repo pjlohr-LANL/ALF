@@ -1054,7 +1054,7 @@ def _loader_signals(path, options, states, signal):
     curvature = curvature_signals(options.get('hessian_targets')) if options.get('hessian_probes') else ()
     gap_pair = states and states['gap_pair']
     signals = spread_names(n_states, gap_pair) + curvature
-    validate = getattr(loader, 'validate_energy_bias', None)
+    validate = getattr(loader, 'validate_energy_bias_options', None)
     if callable(validate) and signal in signals:
         spread = ensemble_spread(signal, gap_pair)
         if spread is not None and spread.states and spread.reduce is None:

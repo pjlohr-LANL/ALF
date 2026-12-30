@@ -2150,14 +2150,16 @@ def load_hippynn_excited_state_ensemble(model_directory, device, properties_list
 
 
 load_hippynn_excited_state_ensemble.validate_settings = _excited_ensemble_settings
-load_hippynn_excited_state_ensemble.validate_energy_bias = _validate_energy_bias
+load_hippynn_excited_state_ensemble.validate_energy_bias_options = _validate_energy_bias
 
 
 @declares("ensemble_curvature", "excited_state_curvature", "evaluate_states")
 class HippynnExcitedStateEnsemble:
     """Ordered member/state/system predictions; packed forces keep caller atom order."""
 
+    # Check configured scales at startup. The loaded evaluator also checks its force heads.
     validate_settings = staticmethod(_excited_ensemble_settings)
+    validate_energy_bias_options = staticmethod(_validate_energy_bias)
 
     def __init__(self, model_directory, device, properties_list, hippynn_kernel="auto", *,
                  hessian_probes=0, hessian_probe_seed=0, hessian_targets=None,

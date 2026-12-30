@@ -230,9 +230,13 @@ def test_excited_state_ntk_checks_the_score_settings_before_loading_a_basis(scor
 @pytest.mark.parametrize("signal, gap", [("E1_stdev", None), ("dE01_stdev", None), ("gap_std", {"pair": [0, 1]}),
                                          ("gap_std", {"pairs": "adjacent"})],
                          ids=["state", "gap", "fixed-gap", "adjacent-gaps"])
-def test_udd_requires_matching_property_scales_only_for_states_whose_energies_bias_dynamics(signal, gap):
+@pytest.mark.parametrize("loader", [STATES["batched_calculator"],
+                                    "alframework.ml_interfaces.hippynn.interface.HippynnExcitedStateEnsemble"],
+                         ids=["factory", "class"])
+def test_udd_requires_matching_property_scales_only_for_states_whose_energies_bias_dynamics(signal, gap, loader):
     properties = dict(STATES["batched_calculator_options"]["properties_list"], F1=["F1", "atomic", 2.])
     config = _biased(signal, **STATES)
+    config["batched_calculator"] = loader
     config["batched_calculator_options"] = {"properties_list": properties}
     if gap:
         config["gap_uncertainty"] = gap
@@ -253,6 +257,23 @@ def test_mlmd_tasks_refuse_a_misplaced_weight_at_startup_and_on_workers(task, we
     with pytest.raises(ValueError, match=message):
         error = task.func(molecules if task is mlmd_trajectories_task else molecules[0], config, "model-{:04d}", 0, 1)
         error.reraise()
+
+
+@pytest.mark.parametrize("task", [simple_mlmd_sampling_task, mlmd_trajectories_task, simple_udd_sampling_task],
+                         ids=["single", "multi", "legacy-weight"])
+def test_a_misplaced_force_signal_cannot_silently_bias_the_energy_spread(task):
+    config = ({"udd_bias_weight": -0.5} if task is simple_udd_sampling_task
+              else {"MLMD_calculator_options": {"udd_bias_weight": -0.5}})
+    config["udd_bias_signal"] = "Fsrms"
+    message = r"udd_bias_signal='Fsrms'.*MLMD_calculator_options\.udd_bias_signal"
+    with pytest.raises(ValueError, match=message):
+        validate_task_config(task, config, {})
+    molecules = _molecules(1)
+    with pytest.raises(ValueError, match=message):
+        error = task.func(molecules if task is mlmd_trajectories_task else molecules[0], config, "model-{:04d}", 0, 1)
+        error.reraise()
+    config.setdefault("MLMD_calculator_options", {})["udd_bias_signal"] = config.pop("udd_bias_signal")
+    validate_task_config(task, config, {})
 
 
 def test_direct_multi_trajectory_sampling_does_not_ignore_a_top_level_udd_weight():
