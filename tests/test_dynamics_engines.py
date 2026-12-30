@@ -1129,19 +1129,30 @@ def test_hippynn_force_spread_bias_is_the_same_from_energies_and_from_displaced_
     frames = [WATER.copy(), WATER[:2]]
     if ensemble == "trained_periodic_ensemble":
         for atoms in frames:
-            atoms.set_cell([8.0, 8.5, 9.0])
+            atoms.set_cell([[8.0, 0.0, 0.0], [2.0, 8.5, 0.0], [-1.5, 1.0, 9.0]])
             atoms.pbc = True
-            atoms.positions[1] -= atoms.cell[0]
+            atoms.positions[1] -= atoms.cell[0]  # The bond crosses a skewed boundary, which a transposed cell misses.
     exact, displaced = (load_hippynn_batched_ensemble(directory, device=DEVICE) for _ in range(2))
     displaced._differentiable = False
     assert callable(exact.force_response) and displaced.force_response is None
-    for signal in ("Fs", "Fsmax", "Fsrms"):
+    signals = ("Fs", "Fsmax", "Fsrms")
+
+    def read(atoms_list):
+        numbers, positions, cells, counts = _packed(atoms_list)
+        energies, forces = exact.evaluate(numbers, positions, cells, frames[0].pbc, counts)
+        prediction = {"energies": energies.cpu(), "forces": [part.cpu() for part in forces.split(counts, dim=1)]}
+        return np.array([[row[name] for name in signals] for row in ensemble_statistics(prediction)])
+
+    scores, gradients = read(frames), acquisition_gradient(read, frames, step=2e-3)
+    for index, signal in enumerate(signals):
         options = {"udd_bias_weight": -0.5, "udd_bias_signal": signal}
         (energy, forces), (expected_energy, expected) = (
             bias_energy_and_forces(engine_name, frames, models, options) for models in (exact, displaced))
         np.testing.assert_allclose(energy, expected_energy, atol=1e-6)
         np.testing.assert_allclose(forces, expected, atol=0.01 * np.abs(expected).max())
         assert np.abs(expected).max() > 1e-3
+        np.testing.assert_allclose(energy, -0.5 * scores[:, index], atol=1e-6)
+        np.testing.assert_allclose(forces, 0.5 * gradients[:, :, index], atol=0.01 * np.abs(expected).max())
 
 
 def test_compiled_hippynn_requires_supported_torch(monkeypatch):
