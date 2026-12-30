@@ -218,6 +218,98 @@ def test_packed_udd_refuses_one_member_even_with_a_well():
         PackedMLMDEngine([WATER.copy()], spring_ensemble()[:1], 0.5, [0.0], [np.random.default_rng(0)], options)
 
 
+class StretchUncertainty:
+    """One harmonic model of H2 with an uncertainty of its own, (r - 1)^2, that it differentiates itself.
+
+    The bond stops predicting finite forces beyond ``broken`` and a finite uncertainty beyond ``unscored``.
+    """
+
+    n_models = 1
+    bias_signals = ("stretch",)
+    broken, unscored = 5.0, 4.0
+
+    @staticmethod
+    def bond(positions):
+        vector = positions[1::2] - positions[::2]
+        length = vector.norm(dim=1)
+        return length, (vector / length[:, None]).repeat_interleave(2, 0) * vector.new_tensor([-1., 1.]).repeat(
+            len(vector))[:, None]
+
+    def evaluate(self, numbers, positions, cells, pbc, counts):
+        length, direction = self.bond(positions)
+        self.last_uncertainty = [{"stretch": float(value)} for value in (length - 1) ** 2]
+        slope = (length - 0.8).masked_fill(length > self.broken, float("nan"))
+        return (0.5 * (length - 0.8) ** 2)[None], (-slope.repeat_interleave(2)[:, None] * direction)[None]
+
+    def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
+        assert name == "stretch" and counts == [2] * (len(positions) // 2) and len(numbers) == len(positions)
+        length, direction = self.bond(positions)
+        assert (length < self.broken).all()  # The engine leaves out structures it is about to drop.
+        value = ((length - 1) ** 2).masked_fill(length > self.unscored, float("nan"))
+        return value, (2 * (length - 1)).repeat_interleave(2)[:, None] * direction
+
+
+def hydrogen(*lengths):
+    return [Atoms("H2", positions=[[0.3, 0., 0.], [0.3, 0.6 * r, 0.8 * r]]) for r in lengths]
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("weight", [-0.45, 0.45])
+def test_one_model_biases_batched_dynamics_with_its_own_uncertainty(engine_name, weight):
+    options = {"udd_bias_weight": weight, "udd_bias_signal": "stretch", "udd_bias_eps": 0.01}
+    lengths = np.array([1.5, 1.05, 0.7])
+    engine = engine_class(engine_name)(hydrogen(*lengths), StretchUncertainty(), 0.5, [0.0] * 3,
+                                       [np.random.RandomState(i) for i in range(3)], calculator_options=options)
+    signal = (lengths - 1) ** 2
+    # The second bond's uncertainty is below the threshold, which removes its bias force but not its bias energy.
+    bias_slope = weight * 2 * (lengths - 1) * (signal > 0.01)
+    energy = 0.5 * (lengths - 0.8) ** 2
+    np.testing.assert_allclose(engine.state.energy.cpu(), energy + weight * signal, atol=1e-12)
+    slope = engine.state.forces.cpu().numpy()[1::2] @ [0, 0.6, 0.8]
+    np.testing.assert_allclose(slope, -(lengths - 0.8) - bias_slope, atol=1e-12)
+    for index in range(3):  # Acquisition reads the physical prediction.
+        prediction = engine.observe(index)["prediction"]
+        assert prediction["energies"][0, 0] == pytest.approx(energy[index])
+        assert prediction["forces"][0][0][1] @ [0, 0.6, 0.8] == pytest.approx(0.8 - lengths[index])
+        assert prediction["uncertainty"][0]["stretch"] == pytest.approx(signal[index])
+
+
+@pytest.mark.science
+def test_biased_dynamics_conserve_the_biased_energy(engine_name):
+    options = {"udd_bias_weight": -0.3, "udd_bias_signal": "stretch"}
+    engine = engine_class(engine_name)(hydrogen(1.4, 0.9), StretchUncertainty(), 0.1, [0.0] * 2,
+                                       [np.random.RandomState(i) for i in range(2)], calculator_options=options,
+                                       friction=0.0)
+
+    def total():
+        kinetic = (engine.state.momenta ** 2).sum(1) / (2 * engine.state.masses)
+        return (engine.state.energy + kinetic.reshape(2, 2).sum(1)).cpu().numpy()
+
+    start, potential = total(), engine.state.energy.cpu().numpy().copy()
+    assert engine.step([0, 1], 100) == {}
+    assert np.abs(engine.state.energy.cpu().numpy() - potential).max() > 0.01
+    np.testing.assert_allclose(total(), start, atol=1e-5)
+
+
+def test_a_bias_that_fails_for_one_structure_leaves_the_others_running(engine_name):
+    options = {"udd_bias_weight": -0.3, "udd_bias_signal": "stretch"}
+    engine = engine_class(engine_name)(hydrogen(6.0, 1.4, 4.5, 0.9), StretchUncertainty(), 0.1, [0.0] * 4,
+                                       [np.random.RandomState(i) for i in range(4)], calculator_options=options)
+    failures = engine.step([0, 1, 2, 3], 2)
+    assert set(failures) == {0, 2} and all("non-finite" in str(error) for error in failures.values())
+    assert engine.steps[1] == engine.steps[3] == 2
+
+
+@pytest.mark.parametrize("options, message", [
+    ({"udd_bias_signal": "ntk_energy"}, r"cannot.*udd_bias_signal='ntk_energy'.*\['stretch'\]"),
+    ({"udd_bias_signal": "Es"}, "at least two ensemble members"),
+])
+def test_an_engine_refuses_a_bias_its_model_cannot_supply(engine_name, options, message):
+    with pytest.raises(ValueError, match=message):
+        engine_class(engine_name)(hydrogen(1.5), StretchUncertainty(), 0.5, [0.0], [np.random.RandomState(0)],
+                                  calculator_options=dict(options, udd_bias_weight=-0.45))
+
+
 @pytest.mark.science
 @pytest.mark.parametrize("weight", [-0.45, 0.45])
 def test_udd_weight_sets_the_direction_of_the_bias(weight):

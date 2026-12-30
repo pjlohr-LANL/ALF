@@ -10,10 +10,10 @@ import torch
 from ase.calculators.calculator import Calculator, all_changes
 
 from alframework.ml_interfaces.ntk.posterior import Posterior
-from alframework.ml_interfaces.ntk.rows import RowRequest, compute_rows, packed_force_rows
+from alframework.ml_interfaces.ntk.rows import RowRequest, compute_rows, energy_deviations, packed_force_rows
 from alframework.ml_interfaces.ntk.sketch import Sketch
 from alframework.tools.config import finite_float, integer
-from alframework.tools.excited_state_schema import gap_key_for_pair
+from alframework.tools.excited_state_schema import gap_key_for_pair, ntk_energy_signals
 from alframework.tools.label_validation import validate_hessian_probes
 from alframework.tools.probes import gaussian_probes
 
@@ -573,9 +573,13 @@ class NTKPackedEvaluator:
     force-fitted estimator supplies those scores (exact by default) on the same model, device and precision.
     With ``hessian_probes``, the energy basis also supplies score-only Hessian projections.
     Other estimators report the scores selected by ``scores``.
+
+    Dynamics can be biased with the energy and gap scores in :attr:`bias_signals`, whether or not a check
+    reports them. The biased forces then need :meth:`evaluate_signal` at every step.
     """
 
     n_models = 1
+    ntk_batch_size = 1
 
     def __init__(self, estimator, *, force_diagnostics=None, selected_state=0, crossing_gap_eV=0.1, **scores):
         self.estimator, self.force_diagnostics = estimator, force_diagnostics
@@ -611,6 +615,46 @@ class NTKPackedEvaluator:
         if self.reports_ntk_rows and self.hessian_probes:
             return ("energy", "hessian")
         return self.estimator.pick_kinds
+
+    @property
+    def bias_signals(self):
+        """The scores :meth:`evaluate_signal` provides, by the names acquisition gives them."""
+        return tuple(ntk_energy_signals(self.estimator.state_names))
+
+    @torch.inference_mode(False)
+    def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
+        """One of :attr:`bias_signals` for each structure (eV) and its gradient for each atom (eV/Å).
+
+        ``ntk_batch_size`` structures share each derivative calculation.
+        """
+        self._check_packed_atoms(numbers, positions, counts)
+        coefficients = ntk_energy_signals(self.estimator.state_names)[name]
+        values, gradients, start = [], [], 0
+        for first in range(0, len(counts), self.ntk_batch_size):
+            group = slice(first, first + self.ntk_batch_size)
+            stop = start + sum(counts[group])
+            value, gradient = self._group_signal(coefficients, numbers[start:stop], positions[start:stop],
+                                                 None if cells is None else cells[group], pbc, counts[group])
+            values.append(value)
+            gradients.append(gradient)
+            start = stop
+        return torch.cat(values), torch.cat(gradients)
+
+    def _group_signal(self, coefficients, numbers, positions, cells, pbc, counts):
+        estimator = self.estimator
+        adapter = estimator.adapter
+        if len(counts) == 1:
+            periodic = bool(torch.as_tensor(pbc).any())
+            structure = adapter.structure(numbers, positions, cells[0] if periodic else None, pbc)
+
+            def combined(x):
+                # Some models return energies in double precision from single-precision weights.
+                return sum(c * energy for c, energy in zip(coefficients, adapter.energies(structure, x)) if c)[None]
+
+            return energy_deviations(adapter, structure.positions, combined, estimator.sketch, estimator.posterior)
+        # Only one-state models are grouped, and their one coefficient is 1.
+        x, energies = adapter.packed_energies(numbers, positions, cells, pbc, counts)
+        return energy_deviations(adapter, x, lambda x: energies(x)[0], estimator.sketch, estimator.posterior)
 
     @torch.inference_mode(False)
     def evaluate(self, numbers, positions, cells, pbc, counts):
@@ -708,8 +752,9 @@ class NTKPackedEvaluator:
 class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):
     """Ordinary one-member dynamics with NTK acquisition checks.
 
-    ``ntk_batch_size`` bounds the number of independent structures per derivative calculation.
-    Values above one require an adapter with ``packed_energies``. Physical predictions are unchanged.
+    ``ntk_batch_size`` bounds the number of independent structures per derivative calculation, at checks
+    and at each step of biased dynamics. Values above one require an adapter with ``packed_energies``.
+    Physical predictions are unchanged.
 
     For adaptive selection, :meth:`enable_ntk_rows` makes each check also report ``ntk_rows``: the energy row,
     and for a basis fitted on forces, ``pick_force_probes`` force projections, from the same derivative pass

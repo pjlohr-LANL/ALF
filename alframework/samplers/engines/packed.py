@@ -2,6 +2,9 @@
 
 Optional engine libraries are imported by their adapters only. This module
 keeps the existing MLMD formulas and NumPy streams common to both engines.
+Every engine can bias dynamics with the ensemble energy spread. The packed
+engines also take a signal the evaluator differentiates itself, such as the
+NTK energy uncertainty of one model (``udd_bias_signal``).
 Cells are stored with lattice vectors as columns internally; the evaluator
 and ASE boundary always receive row-vector cells.
 """
@@ -81,6 +84,7 @@ class PackedMLMDEngine:
     state_class = PackedState
     # Evaluates the ensemble a sampler's batched_calculator loads (see engines.factory).
     accepts_batched_calculator = True
+    biases_with_model_signals = True
 
     def __init__(self, atoms_list, models, dt, temperatures_K, rngs, calculator_options=None, friction=0.02,
                  device="cpu"):
@@ -105,7 +109,8 @@ class PackedMLMDEngine:
         for atoms, enabled in zip(self._atoms, remove_com):
             if enabled:
                 atoms.set_constraint(FixCom())
-        self._options = biases.calculator_options(calculator_options, self.engine_name, n_models=self.n_models)
+        self._options = biases.calculator_options(calculator_options, self.engine_name, n_models=self.n_models,
+                                                  model_signals=getattr(self.evaluator, "bias_signals", ()))
         self._rngs = list(rngs)
         self._temperatures = [float(value) for value in temperatures_K]
         self._dt = float(dt) * units.fs
@@ -243,14 +248,49 @@ class PackedMLMDEngine:
             well_energy, well_force = self._well(well)
             energy, force = energy + well_energy, force + well_force
         weight = self._options["udd_bias_weight"]
-        if weight is not None:
+        if weight and self._options["udd_bias_signal"] != biases.ENSEMBLE_ENERGY:
+            energy_bias, force_bias = self._signal_bias(self._finite(energy, force))
+            energy, force = energy + energy_bias, force + force_bias
+        elif weight is not None:
             coefficients, energy_bias = biases.udd_coefficients(energies, weight, self._options["udd_bias_eps"])
             energy = energy + energy_bias
             force = force + (coefficients[:, state.system_idx, None] * (forces - forces.mean(0))).sum(0)
         state.energy, state.forces = energy, self._project_motion(force)
-        bad_atoms = (~torch.isfinite(force)).any(1).to(self.dtype)
-        bad = ~torch.isfinite(energy) | (torch.zeros_like(energy).index_add_(0, state.system_idx, bad_atoms) > 0)
+        bad = ~self._finite(energy, force)
         return [self._rows[row] for row in torch.nonzero(bad).flatten().tolist()]
+
+    def _finite(self, energy, force):
+        """Which systems have a finite energy and finite forces on every atom."""
+        torch, system_idx = self._torch, self.state.system_idx
+        bad_atoms = (~torch.isfinite(force)).any(1).to(self.dtype)
+        return torch.isfinite(energy) & (torch.zeros_like(energy).index_add_(0, system_idx, bad_atoms) == 0)
+
+    def _signal_bias(self, systems):
+        """The bias energy and forces of ``udd_bias_signal``, a score the evaluator differentiates itself.
+
+        ``systems`` marks those with finite predictions. The engine is about to drop the others, and scoring them
+        could raise an error for the whole batch.
+        """
+        torch, state = self._torch, self.state
+        signal, weight, eps = (self._options[f"udd_bias_{key}"] for key in ("signal", "weight", "eps"))
+        energy_bias, force_bias = torch.zeros_like(state.energy), torch.zeros_like(state.forces)
+        counts = [count for count, keep in zip(self._counts, systems.tolist()) if keep]
+        if not counts:
+            return energy_bias, force_bias
+        atoms = systems[state.system_idx]
+        values, gradients = self.evaluator.evaluate_signal(
+            signal, state.atomic_numbers[atoms], state.positions[atoms], state.cell.transpose(-1, -2)[systems],
+            self._pbc, counts)
+        if values.shape != (len(counts),) or gradients.shape != (sum(counts), 3):
+            raise ValueError(f"evaluate_signal({signal!r}) returned shapes {tuple(values.shape)} and "
+                             f"{tuple(gradients.shape)} for {len(counts)} systems with {sum(counts)} atoms. "
+                             "Supply one value per system and one gradient vector per atom.")
+        energy_bias[systems] = weight * values.detach().to(self.device, self.dtype)
+        force_bias[atoms] = -weight * gradients.detach().to(self.device, self.dtype)
+        # Like the ensemble bias, exert no force at or below the threshold.
+        small = systems.clone()
+        small[systems] = (values <= eps).to(self.device)
+        return energy_bias, force_bias.masked_fill(small[state.system_idx, None], 0.)
 
     def _apply_gap_seeking(self, energy, force):
         """Replace switched systems' propagation mean; ``_members`` stay unbiased for observations."""

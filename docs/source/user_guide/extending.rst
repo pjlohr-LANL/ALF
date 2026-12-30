@@ -252,6 +252,14 @@ uncertainty.
   separately. Return ``None`` to request a fresh search of the batch when the list no longer covers the supplied
   coordinates, cells or atom counts. Wrappers that preserve the geometry and ordering can forward this method.
 
+  An evaluator can let its own uncertainty bias the dynamics (:ref:`samplers-udd-model-signal`). List the names in
+  ``bias_signals`` and define ``evaluate_signal(name, numbers, positions, cells, pbc, counts)``. Return the uncertainty
+  of each structure, ``[structures]``, and its gradient in the positions, ``[atoms, 3]``, in the uncertainty's unit and
+  that unit per Å. The engine applies ``udd_bias_weight`` and the minus sign of the force. It calls the method after
+  ``evaluate`` at every step and leaves out structures whose energy or forces aren't finite. If the evaluator also
+  reports the uncertainty to acquisition, use the same name. ``check_evaluator`` compares the gradient with finite
+  differences.
+
 For ``predict``, the optional ``force_std`` gives each structure's population standard deviation over the members'
 forces in eV/Å. Supply one finite, nonnegative ``[atoms, 3]`` array per structure, or a stacked NumPy array for
 equal-sized structures. The packed engines compute this spread for the whole batch at once.

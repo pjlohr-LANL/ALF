@@ -159,7 +159,7 @@ class MLIAPEnsemble(MLIAPUnified):
         self.nparams = sum(int(getattr(member, 'nparams', 0)) for member in members)
         self.atom_property_values = {}
         self.atom_property_callback = None
-        self.udd_bias_weight, self.udd_bias_eps = udd_settings(udd_bias_weight, udd_bias_eps, n_models=len(members))
+        self.udd_bias_weight, self.udd_bias_eps, _ = udd_settings(udd_bias_weight, udd_bias_eps, n_models=len(members))
         self.comm = comm  # MPI.COMM_WORLD when LAMMPS runs on several ranks.
 
     @property

@@ -7,6 +7,7 @@ These functions check a ``properties_list`` against those names and describe eac
 
 from __future__ import annotations
 
+from itertools import combinations
 import math
 import re
 from typing import Any
@@ -89,6 +90,24 @@ def gap_key_for_pair(lower_state: int, upper_state: int) -> str:
     if 0 <= lower <= 9 and 0 <= upper <= 9:
         return f"dE{lower}{upper}"
     return f"dE{lower}_{upper}"
+
+
+def ntk_energy_signals(state_names) -> dict[str, tuple[float, ...]]:
+    """The NTK scores of a model's energies and gaps, each with the coefficient of every state it combines.
+
+    Each score is the posterior standard deviation of one state's energy, or of the gap between two states, by the
+    name acquisition reads: ``ntk_energy`` for a one-state model, else ``ntk_energy_E0``, ``ntk_dE01`` and so on.
+    """
+
+    states = range(len(state_names))
+    if len(states) == 1:
+        return {"ntk_energy": (1.0,)}
+    signals = {f"ntk_energy_{name}": tuple(float(state == index) for state in states)
+               for index, name in enumerate(state_names)}
+    for lower, upper in combinations(states, 2):
+        signals[f"ntk_{gap_key_for_pair(lower, upper)}"] = tuple(
+            float((state == upper) - (state == lower)) for state in states)
+    return signals
 
 
 def parse_gap_key(property_key: str) -> tuple[int, int] | None:

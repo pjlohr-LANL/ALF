@@ -118,8 +118,9 @@ The terms mix freely with the built-in ones, such as
 needed only when a built-in term is used, as it is by default.
 
 **One model.** Set ``n_models`` (or ``fine_tune.n_models``) to ``1`` when
-eligibility and ranking use only the model's own uncertainty and ensemble
-UDD is off. A single member's spread is zero. Giving a spread signal such
+eligibility and ranking use only the model's own uncertainty, and so does
+any UDD bias (:ref:`samplers-udd-model-signal`). A single member's spread is
+zero. Giving a spread signal such
 as ``Es`` or ``Fsrms`` a custom term name still requires an ensemble.
 Ensemble curvature also requires two or more members, even when you only
 record the scores. This includes state and gap scores such as
@@ -134,9 +135,8 @@ in the trajectory summary. The run report adds a panel for each beside the sprea
 (see :doc:`monitoring`).
 
 Both MLMD samplers accept named terms. Choose an engine and loader that
-supply the requested scores. UDD dynamics use the
-ensemble's spread as their bias and still need an ensemble. Gap-seeking moves on the
-mean state energies and forces, so one multi-state model can drive it.
+supply the requested scores. Gap-seeking moves on the mean state energies and forces,
+so one multi-state model can drive it.
 
 Selecting Atoms For Force Uncertainty
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

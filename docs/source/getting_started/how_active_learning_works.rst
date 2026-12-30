@@ -62,7 +62,7 @@ the final dataset covers.
   frames to QM per trial. To explore near a recently labeled frame, add a
   :ref:`revisit recipe <builders-revisit>`.
 * **Uncertainty-driven dynamics** adds a bias that pushes trajectories toward structures where the
-  ensemble disagrees, reaching them sooner than plain MD at the same temperature.
+  ensemble disagrees or one model is uncertain, reaching them sooner than plain MD at the same temperature.
 * **Runtime screens** end trajectories that reach unphysical structures, such as atoms closer than
   ``distcut``, so they aren't sent to QM.
 

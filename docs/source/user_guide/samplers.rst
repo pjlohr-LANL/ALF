@@ -200,7 +200,7 @@ interface requirements.
      - Import string for the ML calculator or model-loader function.
    * - ``MLMD_calculator_options``
      - Options passed to ``MLMD_calculator``: ``well_params`` (see `Well Potential`_)
-       and ``udd_bias_weight`` (see `Uncertainty-Driven Dynamics`_). Omitting the
+       and ``udd_bias_weight`` with its options (see `Uncertainty-Driven Dynamics`_). Omitting the
        block or setting it to ``null`` is equivalent to an empty dictionary.
    * - ``translate_to_center``
      - Whether to translate the incoming structure so its center of mass is
@@ -331,8 +331,9 @@ Dynamics engines
    environment; see :doc:`../getting_started/installation`. They support ASE's
    ``FixAtoms`` with at least one mobile atom, a fixed cell (``end_dens: null``),
    and ``translate_to_center: false``. Their ``MLMD_calculator_options``, like the ``lammps`` engine's, are limited
-   to ``well_params``, ``udd_bias_weight``, ``udd_bias_eps``, and ``debug_print``, with the same formulas as the
-   ``ase`` engine.
+   to ``well_params``, ``udd_bias_weight``, ``udd_bias_eps``, ``udd_bias_signal``, and ``debug_print``, with the same
+   formulas as the ``ase`` engine. Only ``torchsim`` and ``alchemi`` can bias with a model's own uncertainty; see
+   :ref:`samplers-udd-model-signal`.
 
    The ``ase`` engine and ``simple_mlmd_sampling_task`` integrate with ASE's ``Langevin``; ``torchsim`` and
    ``alchemi`` with a BAOAB splitting (Leimkuhler and Matthews, 2013). Those engines sample the same canonical
@@ -397,6 +398,8 @@ Well Potential
 The well adds ``force`` times the distance beyond ``r_start`` to the energy, times the mass when mass-weighted. QM
 labels don't include it. Distances don't use periodic images, so use a well for finite structures only.
 
+.. _samplers-udd:
+
 Uncertainty-Driven Dynamics
 ---------------------------
 
@@ -425,9 +428,10 @@ mean back to single precision before subtracting it from large energies.
 
 Acquisition still uses the unbiased predictions at the sampled geometry.
 You can keep existing ``Escut``, ``Fscut`` and ``well_params`` settings.
-A force cutoff or a model's own uncertainty can select frames for QM, but
-the bias always uses the ensemble energy spread. A nonzero weight requires
-at least two members, including in later `Sampling Windows`_.
+The bias uses the ensemble energy spread, whichever signals select frames
+for QM. It then needs at least two members, including in later
+`Sampling Windows`_. To bias with another uncertainty, or with one model,
+see :ref:`samplers-udd-model-signal`.
 
 For the single-structure sampler (``simple_mlmd_sampling_task``) and the
 multi-trajectory sampler (``mlmd_trajectories_task``), put the weight inside
@@ -442,6 +446,77 @@ accepts both locations if their values agree. Keep ``udd_bias_eps`` inside
 ``MLMD_calculator_options`` in either case.
 
 The NeuroChem sampler path and gap-seeking require the bias to be off.
+
+.. _samplers-udd-model-signal:
+
+Biasing With A Model's Own Uncertainty
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``udd_bias_signal`` names the uncertainty that drives the dynamics. The default,
+``"Es"``, is the ensemble energy spread. Name a score of the model's own to
+bias one model without an ensemble. This sampler explores where the neural
+tangent kernel (NTK) of one ground-state HIPPYNN model is uncertain about the
+total energy, and labels frames by the same score.
+
+.. code-block:: json
+
+   {
+     "driver": {"strategy": "batched", "engine": "torchsim"},
+     "batching": {"batch_size": 32},
+     "batched_calculator": "alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk",
+     "batched_calculator_options": {"energy_score": true, "ntk_batch_size": 8},
+     "MLMD_calculator_options": {
+       "udd_bias_weight": -0.5,
+       "udd_bias_signal": "ntk_energy"
+     },
+     "acquisition": {
+       "terms": {"energy_ntk": {"uncertainty": "ntk_energy", "cutoff": 0.2}},
+       "eligibility": ["energy_ntk"],
+       "strategy": "largest"
+     }
+   }
+
+This needs ``mlmd_trajectories_task``, the ``torchsim`` or ``alchemi`` engine,
+and a ``batched_calculator`` whose model supplies the signal:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 44 56
+
+   * - Loader
+     - ``udd_bias_signal``
+   * - ``load_hippynn_ground_state_ntk``, ``load_mace_ntk`` and ``load_uma_ntk``
+     - ``ntk_energy``, the uncertainty of the total energy.
+   * - ``load_hippynn_excited_state_ntk``
+     - ``ntk_energy_E0``, ``ntk_energy_E1`` and so on for the energy of a state, and ``ntk_dE01`` and so on for
+       the gap between two states. The signal is the same whichever state moves the trajectory.
+   * - A loader of your own
+     - The names in its evaluator's ``bias_signals``; see :ref:`extending-models`.
+
+:ref:`Neural tangent kernel <uncertainty-ntk>` lists the loaders and how to prepare each basis.
+ALF stops at startup if the engine or a built-in loader can't supply the signal.
+
+**Choosing the weight.** The weight times the signal is an energy in eV, and
+``udd_bias_eps`` has the signal's unit. NTK scores are uncalibrated and their
+size depends on the basis, so a weight chosen for an ensemble doesn't carry over.
+Start with short runs at a small weight, and check that the trajectories stay
+physical. Choose it again after refitting the basis with other scales.
+
+**Cost.** The ensemble bias reuses the forces the members already computed. A
+model's own signal needs its gradient at **every MD step**, on top of the
+physical forces, while acquisition scores are computed only at checks. For
+an NTK signal, ALF differentiates the model's energy twice, in its weights and
+then in the coordinates, one structure at a time. With
+``load_hippynn_ground_state_ntk``, ``ntk_batch_size`` structures share the
+calculation, at each step as well as at checks. Larger groups can be faster on
+a GPU and need more memory. Compare a few sizes on your own structures. ALF
+keeps the NTK's random directions on the device if they take at most 1 GiB, about
+four million trainable parameters with 64 directions in single precision. Beyond
+that, it regenerates them at every step, which is slow.
+
+**Records.** The bias doesn't add its signal to the metadata. In the example,
+``energy_score`` makes each check report ``ntk_energy``. Screening, cutoffs and
+recorded energies and forces still read the unbiased predictions.
 
 .. _samplers-initial-velocities:
 

@@ -111,6 +111,63 @@ def test_udd_needs_ensemble_energies_even_when_acquisition_uses_only_model_score
     require_members([object()], config)
 
 
+def test_one_model_can_drive_udd_with_an_uncertainty_of_its_own():
+    options = {"udd_bias_weight": -0.45, "udd_bias_signal": "ntk_energy"}
+    require_members([object()], {"acquisition": OWN, "MLMD_calculator_options": options})
+    options["udd_bias_signal"] = "Es"
+    with pytest.raises(ValueError, match="two ensemble members.*udd_bias_signal"):
+        require_members([object()], {"acquisition": OWN, "MLMD_calculator_options": options})
+
+
+NTK_LOADER = "alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk"
+MACE_NTK_LOADER = "alframework.ml_interfaces.ntk.mace.load_mace_ntk"
+STATES_NTK = {
+    "batched_calculator": "alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk",
+    "batched_calculator_options": {"properties_list": {
+        key: [key, "system" if key[0] == "E" else "atomic", 1.0] for key in ("E0", "E1", "F0", "F1")}},
+    "model_mode": "excited_state", "state_selection": {"mode": "fixed", "state": 1},
+}
+
+
+def _biased(signal, engine="torchsim", weight=-0.45, **settings):
+    options = {"udd_bias_weight": weight, "udd_bias_signal": signal}
+    return {"acquisition": OWN, "driver": {"engine": engine}, "MLMD_calculator_options": options, **settings}
+
+
+@pytest.mark.parametrize("config", [
+    _biased("ntk_energy", batched_calculator=NTK_LOADER),
+    _biased("ntk_energy", "alchemi", batched_calculator=MACE_NTK_LOADER),
+    _biased("ntk_energy_E1", **STATES_NTK),
+    _biased("ntk_dE01", **STATES_NTK),
+    _biased("own_score", batched_calculator="worker_only.custom_loader"),  # Only the worker can ask this model.
+    _biased("ntk_energy", "ase", weight=0),
+    _biased("Es", "ase"),
+], ids=["ground-state", "mace", "state", "gap", "custom", "disabled", "ensemble"])
+def test_a_bias_the_model_supplies_passes_the_startup_check(config):
+    validate_task_config(mlmd_trajectories_task, config, {})
+
+
+@pytest.mark.parametrize("config, message", [
+    (_biased("ntk_force_rms", batched_calculator=NTK_LOADER), r"load_hippynn_ground_state_ntk.*\['ntk_energy'\]"),
+    (_biased("ntk_energy", **STATES_NTK), r"\['ntk_energy_E0', 'ntk_energy_E1', 'ntk_dE01'\]"),
+    (_biased("ntk_energy", batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"),
+     "load_hippynn_batched_ensemble.*such as an NTK loader"),
+    (_biased("ntk_energy"), "ase_calculator ensemble cannot.*batched_calculator that provides it"),
+    (_biased("ntk_energy", "ase"), "driver.engine 'ase' cannot.*'torchsim' or 'alchemi'"),
+    (_biased("ntk_energy_E1", "ase", **STATES_NTK), "driver.engine 'ase' cannot"),
+    (_biased("ntk_energy", "lammps"), "LAMMPS engine cannot"),
+    (_biased("ntk_energy", weight=None), "udd_bias_signal='ntk_energy' needs udd_bias_weight"),
+    (_biased(["ntk_energy"], batched_calculator=NTK_LOADER), "must name an uncertainty"),
+    ({"acquisition": OWN, "driver": {"engine": "torchsim"}, "batched_calculator": NTK_LOADER, "sampling_windows": [
+        {"until_stored_labels": 10}, {"MLMD_calculator_options": {"udd_bias_weight": 1, "udd_bias_signal": "ntk_hessian"}}]},
+     "cannot.*udd_bias_signal='ntk_hessian'"),
+], ids=["score", "state-name", "ensemble-loader", "no-loader", "ase", "ase-states", "lammps", "no-weight", "type",
+        "later-window"])
+def test_a_bias_nothing_supplies_stops_the_run_at_startup(config, message):
+    with pytest.raises(ValueError, match=message):
+        validate_task_config(mlmd_trajectories_task, config, {})
+
+
 @pytest.mark.parametrize("task", [simple_mlmd_sampling_task, mlmd_trajectories_task], ids=["single", "multi"])
 @pytest.mark.parametrize("weight", [-0.45, 0.0])
 def test_mlmd_tasks_refuse_a_misplaced_weight_at_startup_and_on_workers(task, weight):

@@ -33,6 +33,13 @@ Alternatively, ``observe_uncertainty_batch(numbers, positions, cells, pbc, count
 energies, forces)`` receives the packed geometry and unbiased member predictions
 at a check and returns one observation mapping per structure in batch order.
 The batched hook takes precedence over the single-structure hook.
+
+A packed evaluator can also bias dynamics with an uncertainty of its own (``MLMD_calculator_options.udd_bias_signal``).
+It lists the names it supports in ``bias_signals`` and implements ``evaluate_signal(name, numbers, positions, cells,
+pbc, counts)``, which the packed engines call after every ``evaluate`` of biased dynamics. The method returns the
+uncertainty as a tensor ``[n_systems]`` and its gradient in the positions as ``[n_atoms, 3]``, in the uncertainty's
+unit and that unit per Angstrom. The engine applies the weight and sign. Use the names the evaluator reports to
+acquisition, so that one name means one quantity in both places.
 """
 
 from collections.abc import Mapping
@@ -56,10 +63,11 @@ class SelectedStateEvaluator:
                 raise ValueError('Adjacent gaps require at least two states')
         elif gap_pair is not None and not 0 <= gap_pair[0] < gap_pair[1] < evaluator.n_states:
             raise ValueError('Gap pair is absent from the ensemble')
-        for name in ('observe_uncertainty', 'observe_uncertainty_batch', 'minimum_distances'):
+        for name in ('observe_uncertainty', 'observe_uncertainty_batch', 'minimum_distances', 'evaluate_signal'):
             hook = getattr(evaluator, name, None)
             if callable(hook):
                 setattr(self, name, hook)
+        self.bias_signals = getattr(evaluator, 'bias_signals', ())
 
     def predict(self, atoms_list):
         states = self.evaluator.predict_states(atoms_list)

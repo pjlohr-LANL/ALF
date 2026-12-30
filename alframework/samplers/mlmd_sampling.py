@@ -326,7 +326,7 @@ def validate_ase_curvature(config):
 
 def _validate_mlmd_config(config, master_config):
     """Check the calculator settings before loading a model on a worker."""
-    weight, _ = sampler_udd(config)
+    weight = sampler_udd(config, model_signals=(), source='The single-structure sampler').weight
     validate_ase_curvature(config)
     if (config.get('use_potential_specific_code') or '').lower() == 'neurochem':
         if weight:

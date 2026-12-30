@@ -16,6 +16,7 @@
 | --- | --- |
 | One trajectory per task, ASE dynamics | `alframework.samplers.mlmd_sampling.simple_mlmd_sampling_task` |
 | Bias the dynamics toward model disagreement | `alframework.samplers.udd_sampling.simple_udd_sampling_task` |
+| Bias one model by its own NTK uncertainty | `alframework.samplers.batched_mlmd.mlmd_trajectories_task` with `udd_bias_signal` |
 | Many trajectories per task, a choice of engine, frame ranking | `alframework.samplers.batched_mlmd.mlmd_trajectories_task` |
 | Reaction paths, one reaction per task, NEB or dimer | `alframework.samplers.reactive_sampler.reactive_sampling` |
 | NEB for many reactions per task (needs the `neb` extra) | `alframework.samplers.batched_reactive.batched_reactive_task` |
@@ -32,6 +33,10 @@ The docs call the first the single-structure sampler and `mlmd_trajectories_task
   By default a pair closer than `distcut` (Å) stops the trajectory and ALF discards that frame. With
   `acquisition.distcut_frames` set to `"label"`, `first_trigger` stops and labels the contact, while
   `final_frame` labels the first contact and runs the full trajectory.
+- **Uncertainty-driven dynamics.** In `MLMD_calculator_options`, a negative `udd_bias_weight` seeks uncertain
+  structures. The default signal is the ensemble energy spread. To bias a single model, set `udd_bias_signal`, for
+  example to `ntk_energy`, with an NTK `batched_calculator` and the `torchsim` or `alchemi` engine. That adds a
+  gradient calculation to every MD step, and the weight needs its own tuning.
 - **Acquisition.** `Escut` (eV, total-energy spread) and `Fscut` (eV/Å) are the default cutoffs.
   Only the multi-trajectory sampler accepts `acquisition.selection`. See the acquisition guide for eligibility,
   score terms and selection modes.

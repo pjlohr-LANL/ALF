@@ -252,6 +252,10 @@ The inputs use the same packed geometry as ``evaluate``, with unbiased energies
 and forces on the engine device. Return one observation mapping per structure in
 the same order. This hook takes precedence if both observation hooks are present.
 
+A packed evaluator can also drive the dynamics with its uncertainty. See
+:ref:`samplers-udd-model-signal` for the sampler settings and
+:ref:`extending-models` for the method it needs.
+
 A provider can expose multiple scores, for example:
 
 .. code-block:: python
@@ -326,6 +330,8 @@ For ASE, a custom ``ase_calculator`` loader can return a list with one
 ``LocalEnvironmentNovelty(reference_structures, device=device)`` from
 ``alframework.samplers.local_novelty``. The ASE wrapper uses the same radial
 descriptor and nearest-reference scoring with ASE's neighbor search.
+
+.. _uncertainty-ntk:
 
 Neural Tangent Kernel
 ---------------------
@@ -757,7 +763,9 @@ Structures in a group share the model, basis and periodicity. They may have
 different atom counts, cells and selected atoms. The model must recognize
 every element in the group. Each trajectory keeps its own scores, local
 atom indices and rows for adaptive selection. The setting leaves the
-MD forces and the interval between acquisition checks unchanged.
+MD forces and the interval between acquisition checks unchanged. In
+:ref:`dynamics biased with an NTK score <samplers-udd-model-signal>`, the same
+groups share the derivatives of the bias at every step.
 
 Larger groups can share work in forward mode and require more memory.
 Changing the group size can change which engine ``"auto"`` selects.

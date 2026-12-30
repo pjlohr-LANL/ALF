@@ -152,35 +152,44 @@ def _forward_rows(adapter, values, sketch, keys, direction_batch):
     return primal, rows
 
 
-def _flat_gradients(part, parameters, adapter):
-    """Parameter gradients ``[len(part), P]`` of each output, batched when the model's backward allows it."""
+def _flat_gradients(part, parameters, adapter, *, create_graph=False):
+    """Parameter gradients ``[len(part), P]`` of each output, batched when the model's backward allows it.
+
+    With ``create_graph``, they can be differentiated again. One output then takes a plain backward pass, which more
+    models support than a batched one.
+    """
     def flatten(grads, count):
         return torch.cat([(g if g is not None else torch.zeros(count, *p.shape, dtype=p.dtype, device=p.device))
                           .reshape(count, -1) for g, p in zip(grads, parameters)], dim=1)
 
     if not part.requires_grad:
         return flatten([None] * len(parameters), len(part))
-    if getattr(adapter, "_ntk_batched_reverse", True):
+    if getattr(adapter, "_ntk_batched_reverse", True) and not (create_graph and len(part) == 1):
         eye = torch.eye(len(part), dtype=part.dtype, device=part.device)
         try:
             grads = torch.autograd.grad(part, parameters, grad_outputs=eye, retain_graph=True,
-                                        allow_unused=True, is_grads_batched=True)
+                                        create_graph=create_graph, allow_unused=True, is_grads_batched=True)
             return flatten(grads, len(part))
         except RuntimeError:
             # Some backward formulas can't be batched. Remember that for this adapter and loop instead.
             adapter._ntk_batched_reverse = False
     rows = []
     for value in part:
-        grads = torch.autograd.grad(value, parameters, retain_graph=True, allow_unused=True)
+        grads = torch.autograd.grad(value, parameters, retain_graph=True, create_graph=create_graph,
+                                    allow_unused=True)
         rows.append(flatten([None if g is None else g[None] for g in grads], 1))
     return torch.cat(rows)
 
 
-def _reverse_rows(adapter, evaluate, sketch, keys, output_chunk):
+def _live_parameters(adapter, sketch):
     live = adapter.live_parameters()
     if tuple(live) != sketch.names:
         raise ValueError("The sketch does not match the adapter's trainable parameters.")
-    parameters = list(live.values())
+    return list(live.values())
+
+
+def _reverse_rows(adapter, evaluate, sketch, keys, output_chunk):
+    parameters = _live_parameters(adapter, sketch)
     with adapter.reverse_context():
         values = evaluate()
         rows = {}
@@ -233,6 +242,24 @@ def _differentiate(adapter, sketch, keys, n_outputs, functional, reverse, engine
             values, rows = _reverse_rows(adapter, reverse, sketch, keys, output_chunk)
     check_finite("predictions or NTK rows", *values.values(), *rows.values())
     return values, rows
+
+
+def energy_deviations(adapter, x, evaluate, sketch, posterior):
+    """Posterior standard deviations ``[n]`` of energies and their gradients ``[N, 3]`` in the coordinates.
+
+    ``evaluate`` maps coordinates ``x`` ``[N, 3]`` to energies q ``[n]``, none of which depends on another's atoms. An
+    energy's sketched row is r = S ∂q/∂θ, so ∂σ/∂x = ∂/∂x ⟨∂q/∂θ, Sᵀ ∂σ/∂r⟩ with the second factor held fixed. That
+    takes one more backward pass for all the energies together, however many coordinates there are.
+    """
+    parameters = _live_parameters(adapter, sketch)
+    with torch.inference_mode(False), torch.enable_grad(), adapter.reverse_context():
+        x = x.detach().clone().requires_grad_(True)
+        tangents = _flat_gradients(evaluate(x), parameters, adapter, create_graph=True).to(sketch.dtype)
+        deviations, slopes = posterior.deviation(sketch.project(tangents.detach()))
+        gradient = None
+        if tangents.requires_grad:
+            gradient, = torch.autograd.grad((tangents * sketch.lift(slopes)).sum(), x, allow_unused=True)
+    return deviations, torch.zeros_like(x) if gradient is None else gradient
 
 
 def packed_force_rows(adapter, x, evaluate, counts, requests, sketch, *, engine, direction_batch=None):

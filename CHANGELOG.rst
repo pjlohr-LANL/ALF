@@ -397,6 +397,16 @@ Batched Sampling
   ``gap_uncertainty.pair``. Set ``gap_edges_eV`` and ``gap_quotas`` in ``selection``.
   ALF fills unused places from the highest-ranked remaining eligible frames.
   With ``gap_uncertainty``, ALF checks the built-in loader and available states at startup.
+- **Drive the dynamics of one model with its own uncertainty.** Set
+  ``udd_bias_signal`` in ``MLMD_calculator_options`` beside
+  ``udd_bias_weight``. With TorchSim or ALCHEMI and an NTK loader for
+  HIPPYNN, MACE or UMA, ``ntk_energy`` steers trajectories by the
+  uncertainty of the total energy, without an ensemble. Excited-state
+  HIPPYNN models also offer each state's energy and each gap, such as
+  ``ntk_dE01``. The signal's gradient is computed at every MD step, for
+  groups of ``ntk_batch_size`` ground-state HIPPYNN structures. A model of
+  your own can supply other signals through ``evaluate_signal``. Without
+  the setting, the bias uses the ensemble energy spread.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it

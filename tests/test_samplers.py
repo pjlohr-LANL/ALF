@@ -462,6 +462,8 @@ def test_udd_task_requires_a_bias_weight(h2_atoms):
     (simple_udd_sampling_task, {"udd_bias_weight": 0.5, "MLMD_calculator_options": {"udd_bias_weight": -0.5}},
      r"Top-level udd_bias_weight=0\.5 conflicts with MLMD_calculator_options\.udd_bias_weight=-0\.5"),
     (simple_mlmd_sampling_task, {"MLMD_calculator_options": {"udd_bias_eps": -1.0}}, "udd_bias_eps"),
+    (simple_udd_sampling_task, {"udd_bias_weight": -0.5, "MLMD_calculator_options": {"udd_bias_signal": "ntk_energy"}},
+     r"(single-structure sampler|MLMD_calculator) cannot.*udd_bias_signal='ntk_energy'.*mlmd_trajectories_task"),
     (simple_mlmd_sampling_task, {"batched_calculator_options": {"hessian_probes": 8}},
      r"batched_calculator_options\.hessian_probes=8.*mlmd_trajectories_task"),
     (simple_udd_sampling_task, {"udd_bias_weight": -0.5, "batched_calculator_options": {

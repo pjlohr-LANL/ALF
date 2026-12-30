@@ -121,6 +121,44 @@ def test_an_evaluator_can_stack_the_force_spread_of_equal_sized_structures():
     assert [(row["Fs"], row["Fsmax"]) for row in rows] == [(2., 4.), (6.5, 8.5)]
 
 
+@pytest.mark.parametrize("mistake, message", [
+    (None, None), ("sign", "without a force's minus sign"), ("order", "the values change by"),
+    ("zero", "the values change by"), ("shape", "returned shapes"), ("name", "One name must mean one quantity"),
+    ("nan", "non-finite"),
+])
+def test_an_evaluator_whose_bias_gradient_is_not_the_gradient_of_its_uncertainty_is_named(mistake, message):
+    torch = pytest.importorskip("torch")
+
+    class OwnBias:
+        """No forces, and the uncertainty s = sum of c_i |r_i|^2 with a different c_i for each atom of a structure."""
+        n_models, bias_signals = 1, ("radius",)
+
+        @staticmethod
+        def scores(positions, counts):
+            weights = torch.cat([torch.arange(1.0, count + 1) for count in counts]).to(positions)
+            system = torch.repeat_interleave(torch.arange(len(counts)), torch.as_tensor(counts))
+            atoms = weights * positions.square().sum(1)
+            return atoms.new_zeros(len(counts)).index_add_(0, system, atoms), 2 * weights[:, None] * positions
+
+        def evaluate(self, numbers, positions, cells, pbc, counts):
+            scale = 2.0 if mistake == "name" else 1.0
+            self.last_uncertainty = [{"radius": scale * float(value)} for value in self.scores(positions, counts)[0]]
+            return positions.new_zeros(1, len(counts)), positions.new_zeros(1, len(positions), 3)
+
+        def evaluate_signal(self, name, numbers, positions, cells, pbc, counts):
+            values, gradients = self.scores(positions, counts)
+            changed = {"sign": -gradients, "order": gradients.flip(0), "zero": 0 * gradients,
+                       "shape": gradients.T, "nan": gradients * float("nan")}
+            return values, changed.get(mistake, gradients)
+
+    structures = [WATER, SPRING_WATER[:2]]
+    if mistake is None:
+        assert {"radius"} < set(check_evaluator(OwnBias(), structures)[0])
+        return
+    with pytest.raises(ContractError, match=message):
+        check_evaluator(OwnBias(), structures)
+
+
 @pytest.mark.parametrize("wrong", ["value", "moved", "dropped", "negative infinity", "array"])
 def test_an_evaluator_with_wrong_minimum_distances_is_named(wrong):
     """A wrong distance, and distances that ignore that the atoms moved or that a structure left."""

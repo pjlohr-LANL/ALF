@@ -42,8 +42,7 @@ def gap_seeking_settings(config):
             raise ValueError(f"gap_seeking.{key} must be '{supported}'.")
     if config.get("model_mode", "ground_state") != "excited_state":
         raise ValueError("gap_seeking requires model_mode excited_state.")
-    weight, _ = configured_udd(config.get("MLMD_calculator_options"))
-    if weight:
+    if configured_udd(config.get("MLMD_calculator_options")).weight:
         # UDD's bias comes from the selected state's spread, which doesn't describe a gap-seeking replica.
         raise ValueError("gap_seeking can't be combined with a nonzero udd_bias_weight.")
     settings = {}

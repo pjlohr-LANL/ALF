@@ -232,6 +232,53 @@ def _evaluate_packed(evaluator, atoms_list):
     return prediction
 
 
+def _check_bias_signals(evaluator, atoms_list, rows, step=0.005):
+    """``evaluate_signal`` for each of ``bias_signals``: its shapes, its agreement with the value acquisition reads by
+    the same name, and its gradient against a central difference of ``step`` angstroms.
+
+    Each structure moves along its gradient plus a random direction of equal length, so that a wrong sign, a wrong
+    atom order and a missing gradient all change the comparison.
+    """
+    counts = [len(atoms) for atoms in atoms_list]
+    numbers, positions, cells, _ = _packed(atoms_list)
+    pbc = atoms_list[0].pbc
+    index = np.repeat(np.arange(len(counts)), counts)
+
+    def evaluate(name, coordinates):
+        result = evaluator.evaluate_signal(name, numbers, positions.new_tensor(coordinates), cells,
+                                           positions.new_tensor(pbc).bool(), counts)
+        return [np.asarray(value.detach().cpu() if hasattr(value, 'detach') else value, dtype=float)
+                for value in result]
+
+    def lengths(vectors):
+        return np.sqrt(np.bincount(index, (vectors ** 2).sum(1), len(counts)))
+
+    for name in evaluator.bias_signals:
+        where = f'evaluate_signal({name!r})'
+        start = positions.numpy()
+        values, gradients = evaluate(name, start)
+        if values.shape != (len(counts),) or gradients.shape != start.shape:
+            raise ContractError(f'{where} returned shapes {values.shape} and {gradients.shape}, not '
+                                f'{(len(counts),)} values and {start.shape} gradients.')
+        if not (np.isfinite(values).all() and np.isfinite(gradients).all()):
+            raise ContractError(f'{where} returned non-finite values for these structures.')
+        for value, row in zip(values, rows):
+            if name in row and not np.isclose(value, row[name], rtol=1e-3, atol=1e-6):
+                raise ContractError(f'{where} gives {value:.6g}, but acquisition reads {name}={row[name]:.6g}. One '
+                                    'name must mean one quantity.')
+        random = np.random.default_rng(0).standard_normal(start.shape)
+        size = lengths(gradients)
+        direction = gradients / np.where(size > 0, size, 1)[index, None] + random / lengths(random)[index, None]
+        slope = np.bincount(index, (gradients * direction).sum(1), len(counts))
+        forward, backward = (evaluate(name, start + sign * step * direction)[0] for sign in (1, -1))
+        measured = (forward - backward) / (2 * step)
+        # Leave room for single precision and for the curvature within a step.
+        if np.any(np.abs(slope - measured) > 0.05 * np.abs(measured) + 0.01 * np.abs(values)):
+            raise ContractError(f'{where} gradients give slopes {slope.tolist()}, but the values change by '
+                                f'{measured.tolist()} per angstrom. Return the gradient of the value in the '
+                                'positions, without a force\'s minus sign.')
+
+
 def check_evaluator(evaluator, atoms_list):
     """Check a sampler's evaluator, what a ``batched_calculator`` loader returns.
 
@@ -242,7 +289,8 @@ def check_evaluator(evaluator, atoms_list):
     ``last_uncertainty`` after ``evaluate``) and optional atom scores (``"atomic_uncertainty"`` or
     ``last_atomic_uncertainty``). For packed evaluators, also check the optional
     ``observe_uncertainty_batch`` or ``observe_uncertainty`` hook and, for fully periodic structures, the optional
-    ``minimum_distances``. Returns the per-structure signals acquisition would read. When both methods
+    ``minimum_distances``. For an evaluator with ``bias_signals``, compare each ``evaluate_signal`` gradient with
+    finite differences. Returns the per-structure signals acquisition would read. When both methods
     are present, keep ``predict``'s values for shared signals and include scores unique to the packed path.
     """
     members = getattr(evaluator, 'n_models', None)
@@ -257,6 +305,8 @@ def check_evaluator(evaluator, atoms_list):
         rows = _check_prediction(evaluator.predict(list(atoms_list)), members, atoms_list, 'predict()')
     if 'evaluate' in methods:
         packed = _check_prediction(_evaluate_packed(evaluator, list(atoms_list)), members, atoms_list, 'evaluate()')
+        if getattr(evaluator, 'bias_signals', ()):
+            _check_bias_signals(evaluator, list(atoms_list), packed)
         if rows is None:
             return packed
         return [observed | predicted for observed, predicted in zip(packed, rows, strict=True)]

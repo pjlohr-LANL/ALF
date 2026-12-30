@@ -34,7 +34,8 @@ ensemble loader, ``"batched_calculator":
 With ``random_seed``, each trajectory's random stream (schedule draws,
 trajectory-file selection, Langevin noise) is derived from the seed and its
 molecule ID, so results do not depend on how trajectories are grouped. UDD is
-selected with ``MLMD_calculator_options.udd_bias_weight``.
+selected with ``MLMD_calculator_options.udd_bias_weight``, and ``udd_bias_signal``
+chooses the uncertainty that drives it.
 """
 
 import copy
@@ -57,10 +58,9 @@ from alframework.samplers.adaptive_ntk import HESSIAN_SCORES
 # Keep the old paths importable, including for previously pickled calculators.
 from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _PredictedMember,
                                              _StateMeanCalculator, has_fixed_atoms)
-from alframework.samplers.engines.biases import sampler_udd
+from alframework.samplers.engines.biases import ENSEMBLE_ENERGY, sampler_udd
 from alframework.samplers.engines.factory import BUILT_IN_ENGINES, engine_class as named_engine_class, make_engine
 from alframework.samplers.mlmd_sampling import NONPERIODIC_DENSITY, langevin_friction, validate_ase_curvature
-from alframework.tools.excited_state_schema import derive_state_property_table
 from alframework.tools.gap_seeking import adjacent_pairs, gap_seeking_settings, select_trigger
 from alframework.tools.geometry import minimum_distance
 from alframework.tools.molecules import MoleculesObject
@@ -70,6 +70,8 @@ from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_
 from alframework.tools.annealing import annealing_schedule, check_step as md_check_step, md_steps
 from alframework.tools.capabilities import supports
 from alframework.tools.config import finite_float, integer, load_module_from_config, load_module_from_string
+from alframework.tools.excited_state_schema import derive_state_property_table, ntk_energy_signals
+from alframework.tools.sampling_windows import validated_windows
 from alframework.tools.tasks import alf_task
 from alframework.tools.velocities import initialize_velocities, kinetic_temperature, seeded_rng
 
@@ -865,6 +867,8 @@ _LOCAL_NOVELTY = 'alframework.samplers.local_novelty.load_local_novelty_batched'
 _EXCITED_NTK = 'alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk'
 _WORKER_NTK_LOADERS = ('alframework.ml_interfaces.ntk.mace.load_mace_ntk',
                        'alframework.ml_interfaces.ntk.uma.load_uma_ntk')
+_GROUND_STATE_NTK_LOADERS = (*_WORKER_NTK_LOADERS,
+                             'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk')
 _WORKER_LOADER_REQUIRED = {
     _LOCAL_NOVELTY: ('base_loader', 'reference_path'),
     _EXCITED_NTK: ('properties_list',),
@@ -977,6 +981,35 @@ def _validate_gap_loader(config, loader, options):
                          f"Choose two states from 0 to {len(states) - 1}.")
 
 
+def _bias_signals(path, options):
+    """The signals a loader's model can bias dynamics with. None for a custom loader, which only the worker can ask."""
+    if _external_loader(path):
+        return None
+    if path in _GROUND_STATE_NTK_LOADERS:
+        return tuple(ntk_energy_signals(('energy',)))
+    if path == _EXCITED_NTK:
+        states = derive_state_property_table(options['properties_list'])
+        return tuple(ntk_energy_signals([state['energy_key'] for state in states]))
+    return ()
+
+
+def _check_bias_signal(config):
+    """Refuse a bias on the model's own uncertainty that the engine or model can't supply, in any sampling window."""
+    for window in validated_windows(config) or [{}]:
+        settings = {**config, **window}
+        udd = sampler_udd(settings)
+        if not udd.weight or udd.signal == ENSEMBLE_ENERGY:
+            continue
+        engine, loader = driver_settings(config)['engine'], config.get('batched_calculator')
+        if not getattr(named_engine_class(engine), 'biases_with_model_signals', False):
+            sampler_udd(settings, model_signals=(), source=f'driver.engine {engine!r}')
+        elif loader is None:
+            sampler_udd(settings, model_signals=(), source='The ase_calculator ensemble')
+        else:
+            sampler_udd(settings, model_signals=_bias_signals(loader, config.get('batched_calculator_options') or {}),
+                        source=f'batched_calculator {loader!r}')
+
+
 def _validate_batched_calculator(config, master_config):
     from alframework.tools.molecular_topology import check_topology_settings
     from alframework.tools.surface_screen import anomaly_check_settings
@@ -986,6 +1019,7 @@ def _validate_batched_calculator(config, master_config):
     anomaly_check_settings(config)
     loader, options = config.get('batched_calculator'), _batched_calculator_options(config)
     _validate_loader_options(loader, options)
+    _check_bias_signal(config)
     if 'gap_uncertainty' in config:
         _validate_gap_loader(config, loader, options)
     if loader is None:
@@ -1004,7 +1038,7 @@ def _validate_batched_calculator(config, master_config):
         if mode != required:
             raise ValueError(f"batched_calculator_options.hessian_probes={count!r} with {loader} requires "
                              f"model_mode {required!r}. Received {mode!r}.")
-    ntk = loader in (*_WORKER_NTK_LOADERS, 'alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk')
+    ntk = loader in _GROUND_STATE_NTK_LOADERS
     for name, term in custom_terms(config).items():
         signal = term['uncertainty']
         if is_curvature_signal(signal, include_unknown_targets=True):

@@ -114,7 +114,7 @@ preview when users need one.
 | NTK uncertainty for a model | An `NTKAdapter` subclass (`ml_interfaces/ntk/adapter.py`), in the model's package or in `ml_interfaces/ntk/<model>.py` | `uncertainty_sources.rst` |
 | A dynamics engine | `samplers/engines/<name>.py`, registered in `BUILT_IN_ENGINES` (`engines/factory.py`). A packed engine subclasses `PackedMLMDEngine` (`engines/packed.py`) | "Dynamics Engines" in `extending.rst`; `check_engine` |
 | An acquisition strategy, score term, selection mode or cohort selector | `samplers/acquisition.py` (`STRATEGIES`, `SCORE_TERMS`, `SELECTION_MODES`, `COHORT_SELECTORS`, dispatched in `select_candidates`). A selector with its own math gets a module in `samplers/` (as `adaptive_ntk.py`) | `acquisition.rst` |
-| An uncertainty source | A model's own score, reported through `observe_uncertainty` or `alf_uncertainty`. A model-independent score is a wrapping loader in `samplers/` (as `local_novelty.py`) | `uncertainty_sources.rst` |
+| An uncertainty source | A model's own score, reported through `observe_uncertainty` or `alf_uncertainty`; `evaluate_signal` lets it bias dynamics. A model-independent score is a wrapping loader in `samplers/` (as `local_novelty.py`) | `uncertainty_sources.rst` |
 | A sampler task | `samplers/<name>_sampling.py`, only when no engine or acquisition option fits | `samplers.rst` |
 | Machinery shared across stages | `tools/<topic>.py` | The page of the subsystem it serves |
 | A Parsl template | An example's `parsl_configs.py`; `alframework/parsl_resource_configs/` only for maintained site templates | `parsl.rst` |

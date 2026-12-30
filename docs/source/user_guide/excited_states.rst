@@ -474,8 +474,9 @@ its selected state, and ``Es`` and ``Fs`` uncertainty is measured on that state.
        :doc:`acquisition`.
    * - ``MLMD_calculator_options``
      - Optional ``well_params`` and ``udd_bias_weight``, as in :doc:`samplers`. They
-       act on the selected state's member energies and forces. Screening and
-       uncertainty still read unbiased predictions.
+       act on the selected state's member energies and forces, unless ``udd_bias_signal``
+       names an uncertainty of the model's own. Screening and uncertainty still read
+       unbiased predictions.
 
 Limits:
 
@@ -568,6 +569,9 @@ It saves ``ntk_basis.npz`` in the member directory and reuses it when the model,
 settings match. An older cache without a recorded split is rebuilt from the manifest. If the training
 shards moved, pass their paths in manifest order as ``batched_calculator_options.shards``. ALF verifies
 the file checksums.
+
+To bias the dynamics with the uncertainty of a state's energy or of a gap, set ``udd_bias_signal`` to a score
+such as ``ntk_dE12``; see :ref:`samplers-udd-model-signal`.
 
 Progress Plots
 --------------

@@ -78,7 +78,8 @@ class Well_Potential(Calculator):
         
 class MLMD_calculator(Calculator):
     """This is a calculator that enables MLMD sampling with an ensemble of ML potentials"""
-    def __init__(self, models, well_params=None, debug_print=False, udd_bias_weight=None, udd_bias_eps=1e-12):
+    def __init__(self, models, well_params=None, debug_print=False, udd_bias_weight=None, udd_bias_eps=1e-12,
+                 udd_bias_signal=None):
         """
         Args:
             models (list): A list of ASE calculators that are joined to perform MD.
@@ -86,6 +87,7 @@ class MLMD_calculator(Calculator):
             debug_print (bool): Print debug information if true.
             udd_bias_weight (float): Signed weight on the energy spread. Negative favors exploration.
             udd_bias_eps (float): Minimum energy standard deviation used before the UDD force bias is zeroed.
+            udd_bias_signal (str): Only ``"Es"``, the energy spread, which is also the default.
 
         """
         Calculator.__init__(self)
@@ -94,7 +96,9 @@ class MLMD_calculator(Calculator):
         # Adding a well must not turn it into a member when the caller reuses this ensemble.
         self.models = list(models)
         self.weights = [1/self.N_models for _ in range(self.N_models)]
-        self.udd_bias_weight, self.udd_bias_eps = udd_settings(udd_bias_weight, udd_bias_eps, n_models=self.N_models)
+        self.udd_bias_weight, self.udd_bias_eps, _ = udd_settings(
+            udd_bias_weight, udd_bias_eps, udd_bias_signal, n_models=self.N_models, model_signals=(),
+            source='MLMD_calculator')
         self.calculator_properties = list(set.intersection(*(set(calc.implemented_properties) for calc in self.models)))
         if debug_print:
             print("calculator properties:" + str(self.calculator_properties))
