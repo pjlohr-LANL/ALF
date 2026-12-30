@@ -72,9 +72,9 @@ from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_
 from alframework.tools.annealing import annealing_schedule, check_step as md_check_step, md_steps
 from alframework.tools.capabilities import supports
 from alframework.tools.config import finite_float, integer, load_module_from_config, load_module_from_string
-from alframework.tools.excited_state_schema import (derive_state_property_table, ntk_force_probe_count,
-                                                   ntk_gap_pairs, ntk_signals, ntk_state_scales,
-                                                   validate_ground_ntk_scores)
+from alframework.tools.excited_state_schema import derive_state_property_table, ntk_state_scales
+from alframework.tools.ntk_scores import (ntk_force_probe_count, ntk_gap_pairs, ntk_signals,
+                                          validate_ground_ntk_scores)
 from alframework.tools.tasks import alf_task
 from alframework.tools.sampling_windows import validated_windows
 from alframework.tools.velocities import initialize_velocities, kinetic_temperature, seeded_rng

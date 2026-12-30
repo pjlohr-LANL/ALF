@@ -14,9 +14,10 @@ from alframework.ml_interfaces.ntk.rows import (RowRequest, compute_rows, deviat
                                                 signal_outputs)
 from alframework.ml_interfaces.ntk.sketch import Sketch
 from alframework.tools.config import finite_float, integer
-from alframework.tools.excited_state_schema import (gap_key_for_pair, ntk_force_probe_count, ntk_gap_pairs, ntk_signals,
-                                                   validate_ground_ntk_scores)
+from alframework.tools.excited_state_schema import gap_key_for_pair
 from alframework.tools.label_validation import validate_hessian_probes
+from alframework.tools.ntk_scores import (ntk_force_probe_count, ntk_gap_pairs, ntk_signals,
+                                          validate_ground_ntk_scores)
 from alframework.tools.probes import gaussian_probes
 
 BASIS_VERSION = 2

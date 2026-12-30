@@ -10,9 +10,9 @@ import numpy as np
 
 from alframework.ml_interfaces.hippynn.training_selection import source_positions, training_groups
 from alframework.tools.config import finite_float, integer
-from alframework.tools.excited_state_schema import validate_ground_ntk_scores
 from alframework.tools.files import cached_sha256, write_json_atomic
 from alframework.tools.label_hdf5 import shard_fingerprint
+from alframework.tools.ntk_scores import validate_ground_ntk_scores
 
 MANIFEST_FILE = "ntk_training_split.json"
 BASIS_FILE = "ntk_basis.npz"
