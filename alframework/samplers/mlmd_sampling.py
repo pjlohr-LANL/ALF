@@ -258,6 +258,7 @@ def mlmd_sampling(molecule_object, ase_calculator, dt, maxt, *, Ncheck, Tamp, Tp
     meta_dict.update(kinetic_temperature_K=kinetic_temperature(ase_atoms),
                      thermostat_temperature_K=temps[-1] if temps else T)
     if failed and decision['outcome'] == 'eligible':
+        meta_dict['ranking_score'] = decision['ranking_score']
         atomic = atomic_uncertainty_arrays(results.get('alf_atomic_uncertainty', {}), len(ase_atoms))
         if atomic:
             meta_dict['atomic_uncertainty'] = {name: values.copy() for name, values in atomic.items()}
@@ -336,7 +337,7 @@ def _validate_mlmd_config(config, master_config):
             _check_neurochem_acquisition(config, acquisition_settings(config))
 
 
-@alf_task('sampler', declares=('MLMD_calculator_options',), validate_config=_validate_mlmd_config)
+@alf_task('sampler', declares=('MLMD_calculator_options', 'revisit_frames'), validate_config=_validate_mlmd_config)
 def simple_mlmd_sampling_task(molecule_object, sampler_config, model_path, current_model_id, gpus_per_node):
     """ A simple implementation of uncertainty based MD sampling.
 

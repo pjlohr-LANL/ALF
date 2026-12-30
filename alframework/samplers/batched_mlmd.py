@@ -1075,7 +1075,7 @@ def _check_ntk_labels(models, sampler_config, properties_list, hessian_probes):
 
 
 @alf_task('sampler', declares=('returned_metadata', 'returned_momenta', 'metadata_files', 'frame_spool',
-                               'MLMD_calculator_options'),
+                               'MLMD_calculator_options', 'revisit_frames'),
           validate_config=_validate_batched_calculator)
 def mlmd_trajectories_task(molecule_objects, sampler_config, model_path, current_model_id, gpus_per_node=None,
                            frame_spool=None, properties_list=None, hessian_probes=None):

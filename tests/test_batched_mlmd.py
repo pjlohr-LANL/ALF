@@ -108,10 +108,12 @@ def test_selected_ensemble_forces_follow_trajectory_masks_and_cohort_frame(engin
 
 
 @pytest.mark.parametrize("mode", ["first_trigger", "cohort_top_k"])
-def test_a_selected_frame_keeps_its_state_magnetic_moments_and_constraints(mode):
+def test_a_selected_frame_keeps_its_state_magnetic_moments_and_constraints(mode, tmp_path):
     """The same frame reaches QM with the same charge, spin, per-atom data and constraints, whichever selection
-    picks it."""
+    picks it, and so does a trajectory that starts from it."""
     from ase.constraints import FixCartesian
+
+    from alframework.tools.revisit_frames import RevisitFrames
 
     selection = {"mode": mode} if mode == "first_trigger" else {"mode": mode, "cohort_size": 1, "k": 1}
     config = dict(BASE, maxt=0.001, Ncheck=1, Escut=1.0, device="cpu", random_seed=3,
@@ -124,6 +126,8 @@ def test_a_selected_frame_keeps_its_state_magnetic_moments_and_constraints(mode)
     atoms.set_constraint(FixCartesian(0, mask=(True, False, False)))
     atoms.info.update(charge=2, mult=9)
     molecule = MoleculesObject(atoms, "fe2")
+    molecule.update_metadata({"mult": 9, "vacuum_axes": [2]})
+    RevisitFrames.note_builder_metadata(molecule)
     pool = CohortPool(selection) if mode == "cohort_top_k" else None
     if pool is not None:
         pool.admit(molecule, 0)
@@ -135,13 +139,18 @@ def test_a_selected_frame_keeps_its_state_magnetic_moments_and_constraints(mode)
     else:
         pool.record(result)
         [frame] = pool.ready()
-    labeled = frame.get_atoms()
-    assert (labeled.info["charge"], labeled.info["mult"]) == (2, 9)
-    np.testing.assert_allclose(labeled.get_initial_magnetic_moments(), [2.0, -2.0])
-    [constraint] = labeled.constraints
-    assert isinstance(constraint, FixCartesian)
-    np.testing.assert_array_equal(constraint.index, [0])
-    np.testing.assert_array_equal(constraint.mask, [True, False, False])
+    RevisitFrames(tmp_path, "data-{:04d}.h5", 1).save([frame], {"current_h5_id": 1})
+    [saved] = pickle.loads((tmp_path / "selected-0001-00000000.pkl").read_bytes())["frames"]
+    assert saved["metadata"] == {"mult": 9, "vacuum_axes": [2]} and saved["score"] == pytest.approx(2.0)
+    assert saved["id"] == frame.get_moleculeid()
+    np.testing.assert_array_equal(saved["atoms"].positions, frame.get_atoms().positions)
+    for labeled in (frame.get_atoms(), saved["atoms"]):
+        assert (labeled.info["charge"], labeled.info["mult"]) == (2, 9)
+        np.testing.assert_allclose(labeled.get_initial_magnetic_moments(), [2.0, -2.0])
+        [constraint] = labeled.constraints
+        assert isinstance(constraint, FixCartesian)
+        np.testing.assert_array_equal(constraint.index, [0])
+        np.testing.assert_array_equal(constraint.mask, [True, False, False])
 
 
 def test_scalar_ase_acquisition_records_selected_ensemble_forces():
@@ -202,6 +211,7 @@ def test_single_trajectory_matches_legacy_mlmd_sampling(case):
     if expected == "eligible":
         np.testing.assert_array_equal(legacy.get_atoms().get_positions(), new.get_atoms().get_positions())
         assert new_md["ranking_score"] > 1.0 or case == "trigger_at_start"
+        assert old_md["ranking_score"] == new_md["ranking_score"]
     if case == "density":
         assert len(new_md["denss"]) > 0 and new_md["denss"][0] != new_md["denss"][-1]
 

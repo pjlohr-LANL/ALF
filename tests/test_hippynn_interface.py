@@ -2548,6 +2548,27 @@ def test_separate_test_set_matches_the_training_arrays_and_leaves_them_alone(tmp
     assert len(train["energy"]) + len(database.splits["valid"]["energy"]) == 4
 
 
+def test_ntk_and_revisit_rows_follow_source_groups_even_if_training_rows_are_reordered(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from alframework.ml_interfaces.hippynn.ntk_basis import capture_training_split
+    from alframework.ml_interfaces.hippynn.training_selection import record_revisit_rows
+    from tests.helpers.hippynn import write_water_shard
+
+    write_water_shard(tmp_path / "data", frames=3, hydroxyl=True)
+    shard = str(tmp_path / "data" / "data.h5")
+    original = np.array([80, 40, 90, 20, 10, 70])
+    train = dict(indices=torch.tensor([70, 40, 20]), coordinates=torch.zeros(3, 3, 3))
+    database = SimpleNamespace(splits={"train": train}, excited_state_properties=None,
+                               alf_frame_groups=[(shard, "/hydroxyl", 3), (shard, "/water", 3)])
+    split = capture_training_split(database, original, species_key="species", coordinates_key="coordinates",
+                                   cell_key=None, energy_key="energy", force_key="forces")
+    assert split["files"][0]["groups"] == [{"path": "/hydroxyl", "rows": [1]}, {"path": "/water", "rows": [0, 2]}]
+    monkeypatch.chdir(tmp_path)
+    record_revisit_rows(database, original, dict(paths=[shard], shards=1, model=0, members=1))
+    assert json.loads((tmp_path / "revisit_rows.json").read_text())["rows"] == [
+        [0, "hydroxyl", 1], [0, "water", 0], [0, "water", 2]]
+
+
 @pytest.mark.parametrize("full,fit_hessian", [(True, True), (True, False), (False, True), (False, False)])
 def test_ntk_training_geometry_reads_only_the_probes_needed_for_the_fit(monkeypatch, full, fit_hessian):
     from alframework.ml_interfaces.hippynn.ntk_basis import _training_geometries
@@ -2584,13 +2605,17 @@ def test_selection_reloads_a_ground_state_member_with_validation_and_no_test_spl
                          device_string="cpu", valid_size=0.25, test_size=0, model_id=1,
                          controller_options=dict(batch_size=4, eval_batch_size=4, max_epochs=1,
                                                  termination_patience=10, fraction_train_eval=1.0),
-                         plot_every=1000, training_selection={"method": "random", "max_structures": 6})
+                         plot_every=1000, training_selection={"method": "random", "max_structures": 6},
+                         _revisit=dict(paths=[str(tmp_path / "data" / "data.h5")], shards=1, model=0, members=2))
     restored = _reload_checkpoint(SimpleNamespace(member=member))["database"]
     assert set(restored.splits) == {"train", "valid"}
     selection = json.loads((member / "training_selection.json").read_text())
     assert selection["split_seed"] == ml.model_member_seed({}, 1)
     assert selection["eligible_count"] == 12 and selection["selected_count"] == 6
     assert restored.splits["train"]["indices"].tolist() == selection["files"][0]["groups"][0]["rows"]
+    assert json.loads((member / "revisit_rows.json").read_text())["rows"] == [
+        [0, "water", i] for i in restored.splits["train"]["indices"].tolist()]
+    assert not (member / "ntk_training_split.json").exists()
     expected = np.random.default_rng(selection["split_seed"]).permutation(16)[:4]
     assert restored.splits["valid"]["indices"].tolist() == sorted(expected)
 
@@ -3010,6 +3035,7 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
     config = dict(two_state_ensemble.config, split={"method": "gap_stratified", "bins": 2, "pairs": [[0, 1]]},
                   valid_size=0.2, test_size=0.2, max_epochs=1, exports={"pdf": False, "png": False, "csv": False})
     config.update(mixed_molecules=True, random_seed=0,
+                  _revisit=dict(paths=[str(data / "data.h5")], shards=1, model=0, members=config["n_models"]),
                   network_params=dict(config["network_params"], possible_species=[0, 1, 8, 9]))
     if select:
         config["training_selection"] = {"method": "fps", "max_structures": 5, "features": {"method": "radial"}}
@@ -3034,6 +3060,9 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
                                              str(member / "best_checkpoint.pt"), map_location="cpu",
                                              restart_db=True)["database"]
     assert {key: values["indices"].tolist() for key, values in restored.splits.items()} == manifest["splits"]
+    rows = json.loads((member / "revisit_rows.json").read_text())["rows"]
+    trained = [manifest["frames"][i] for i in manifest["splits"]["train"]]
+    assert rows == [[0, frame["group"], frame["frame"]] for frame in trained]
     with pytest.raises(ValueError, match="split.method"):
         ml.validate_excited_state_training_config(dict(config, split={"method": "kmeans"}), _properties(with_gap=True))
 

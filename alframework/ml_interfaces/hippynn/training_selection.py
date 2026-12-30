@@ -57,6 +57,46 @@ def _selection_structures(database, frames, species):
         yield Atoms(numbers=numbers[keep], positions=xyz[keep], cell=cell, pbc=pbc)
 
 
+def source_positions(database, original_indices):
+    """Return positions in source order, independent of how the trainer ordered its split."""
+    indices = database.splits['train']['indices'].cpu().numpy()
+    positions = np.flatnonzero(np.isin(original_indices, indices))
+    if len(positions) != len(indices) or len(np.unique(original_indices)) != len(original_indices):
+        raise ValueError('Cannot map the HIPPYNN training split to unique rows in the label shards.')
+    return positions
+
+
+def training_groups(database, positions, original_count):
+    """Yield the source shard, group and zero-based rows for each ground-state group used in training."""
+    offset = 0
+    for shard, group, count in database.alf_frame_groups:
+        left, right = np.searchsorted(positions, (offset, offset + count))
+        if left < right:
+            yield shard, group, (positions[left:right] - offset).tolist()
+        offset += count
+    if offset != original_count:
+        raise ValueError('The HIPPYNN source groups do not match the original training database.')
+
+
+def _training_frames(database, positions, original_count):
+    if database.excited_state_properties is None:
+        for shard, group, rows in training_groups(database, positions, original_count):
+            for row in rows:
+                yield dict(shard=shard, group=group, row=row)
+    else:
+        for index in positions:
+            frame = database.alf_frame_manifest[index]
+            yield dict(shard=frame['file'], group='/' + frame['group'].lstrip('/'), row=frame['frame'])
+
+
+def record_revisit_rows(database, original_indices, context):
+    """Record only the final training rows in the member's working directory."""
+    from alframework.tools.revisit_frames import write_revisit_rows
+
+    positions = source_positions(database, original_indices)
+    write_revisit_rows('.', context, _training_frames(database, positions, len(original_indices)))
+
+
 def apply_training_selection(database, selection, original_indices, species_key, split_seed, *,
                              energy_key='energy', quadrupole_key=None, h5_test_dir=None,
                              hessian_training=None, probe_count=None):
@@ -67,29 +107,16 @@ def apply_training_selection(database, selection, original_indices, species_key,
     import torch
 
     train = database.splits['train']
-    indices = train['indices'].cpu().numpy()
-    # HIPPYNN preserves source order when removing rows, even for preassigned, nonconsecutive database indices.
-    positions = np.flatnonzero(np.isin(original_indices, indices))
-    if (len(np.unique(original_indices)) != len(original_indices)
-            or not np.array_equal(original_indices[positions], indices)):
-        raise ValueError('Cannot map the HIPPYNN training split to unique rows in the label shards.')
-    if database.excited_state_properties is None:
-        frames = []
-        offset = 0
-        for shard, group, count in database.alf_frame_groups:
-            left, right = np.searchsorted(positions, (offset, offset + count))
-            frames.extend(dict(shard=shard, group=group, row=int(row)) for row in positions[left:right] - offset)
-            offset += count
-        if offset != len(original_indices):
-            raise ValueError('The HIPPYNN source groups do not match the original training database.')
-    else:
-        frames = [dict(shard=frame['file'], group='/' + frame['group'].lstrip('/'), row=frame['frame'])
-                  for frame in (database.alf_frame_manifest[i] for i in positions)]
+    positions = source_positions(database, original_indices)
+    # Selection pairs each source row with the corresponding training arrays, so their order must match.
+    if not np.array_equal(original_indices[positions], train['indices'].cpu().numpy()):
+        raise ValueError('The HIPPYNN training split must be in source order for training_selection.')
+    frames = list(_training_frames(database, positions, len(original_indices)))
     species = train[species_key].cpu().numpy()
     structures = (_selection_structures(database, frames, species) if selection.get('method') in GEOMETRY_METHODS
                   else None)
     selected = select_rows(selection, frames, species, Path.cwd(), split_seed=split_seed, structures=structures)
-    if len(selected) < len(indices):
+    if len(selected) < len(positions):
         for key, values in train.items():
             train[key] = values[selected]
         train['split_indices'] = torch.arange(len(selected))

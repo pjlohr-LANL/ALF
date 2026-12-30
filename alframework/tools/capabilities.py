@@ -42,6 +42,13 @@ def supports(task, feature):
     return feature in declared(task)
 
 
+def wrapped_tasks(task, config):
+    """``[(task, settings), ...]`` for the tasks that ``task`` runs with ``config``, from its ``wrapped_settings``
+    (:func:`alframework.tools.tasks.alf_task`); empty for a task that runs no other."""
+    wrapped_settings = getattr(getattr(task, 'func', task), 'wrapped_settings', None)
+    return wrapped_settings(config) if wrapped_settings is not None else []
+
+
 def require(task, task_path, feature, setting=None):
     """Raise ``ValueError`` unless ``task`` declares ``feature``; ``setting`` names what asked for it."""
     if not supports(task, feature):

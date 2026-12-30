@@ -669,8 +669,8 @@ def test_mace_failure_reports_the_end_of_its_log(tmp_path, monkeypatch):
     assert not mace(tmp_path).member_complete(tmp_path)
 
 
-@pytest.mark.parametrize("select", [False, True])
-def test_mace_copy_trains_on_a_split_alf_made(tmp_path, monkeypatch, select):
+@pytest.mark.parametrize("select,revisit", [(False, False), (False, True), (True, True)])
+def test_mace_copy_trains_on_a_split_alf_made(tmp_path, monkeypatch, select, revisit):
     """Without NTK too, ALF splits the labels, so valid_fraction is sized as in every other trainer."""
     import subprocess
 
@@ -680,8 +680,10 @@ def test_mace_copy_trains_on_a_split_alf_made(tmp_path, monkeypatch, select):
     config = ml_config(tmp_path / "foundation.model", adapter=MACE, E0s="estimated")
     if select:
         config["training_selection"] = {"method": "stratified", "max_atoms": 12}
-    adapter = MaceFineTuner(fine_tune_settings(config))
     shard = water_labels(tmp_path / "shards", count=15) / "data-0000.h5"
+    if revisit:
+        config["_revisit"] = dict(paths=[str(shard)], shards=1, model=0, members=3)
+    adapter = MaceFineTuner(fine_tune_settings(config))
     data = adapter.prepare_data([str(shard)], tmp_path)
     commands = []
 
@@ -698,6 +700,16 @@ def test_mace_copy_trains_on_a_split_alf_made(tmp_path, monkeypatch, select):
     train, valid = (read(args[key], index=":") for key in ("train_file", "valid_file"))
     assert [len(train), len(valid)] == [4 if select else 13, 2]
     assert all("alf_frame" not in atoms.info for atoms in train + valid)
+    record = tmp_path / "revisit_rows.json"
+    if revisit:
+        rows = json.loads(record.read_text())["rows"]
+        assert len(rows) == len(train)
+        source = shard_atoms([str(shard)])
+        for (file, group, row), frame in zip(rows, train, strict=True):
+            assert (file, group) == (0, "water")
+            np.testing.assert_allclose(source[row].positions, frame.positions, atol=1e-8)
+    else:
+        assert not record.exists()
 
 
 @pytest.mark.parametrize("method", [None, "random", "fps", "environments"])
@@ -907,9 +919,12 @@ def test_lineage_records_the_adapters_defaults(run):
 
     (run / "models").mkdir()
     settings = fine_tune_settings({"fine_tune": dict(adapter=MACE, foundation_model=str(run / "foundation.model"),
-                                                     E0s="foundation")})
+                                                     E0s="foundation"),
+                                   "_revisit": dict(paths=[str(run / "h5" / "data-0000.h5")], shards=1,
+                                                    model=0, members=4)})
     write_lineage(run / "models", settings, [str(run / "h5" / "data-0000.h5")])
     recorded = json.loads((run / "models" / fine_tuning.LINEAGE).read_text())["settings"]
+    assert "_revisit" not in recorded and recorded["n_models"] == 4
     assert (recorded["E0s"], recorded["dtype"], recorded["max_num_epochs"]) == ("foundation", "float64", 6)
     assert recorded["replay_file"] is None and recorded["mace_options"]["ema_decay"] == 0.999
 
@@ -1251,17 +1266,23 @@ def test_hippynn_uses_a_separate_test_set(tmp_path, pretrained, monkeypatch, sel
     test_dir = water_labels(tmp_path / "qm_test", count=6, seed=9)
     config = ml_config(pretrained, adapter=HIPPYNN, E0s="foundation", h5_test_dir=str(test_dir),
                        controller_options=QUICK, record_ntk_training_split=select)
+    config["_revisit"] = dict(paths=[str(tmp_path / "h5" / "data-0000.h5")], shards=1, model=0, members=3)
     if select:
         config["training_selection"] = {"method": "fps", "max_structures": 10,
                                         "features": {"method": "pair_distances"}}
     member = fine_tune_in_process(tmp_path, fine_tuning.load_adapter(fine_tune_settings(config)))
     assert used == [str(test_dir)]
+    rows = json.loads((member / "revisit_rows.json").read_text())["rows"]
     if select:
         manifest = json.loads((member / "training_selection.json").read_text())
         ntk = json.loads((member / "ntk_training_split.json").read_text())
         assert manifest["eligible_count"] == 14 and ntk["training_structure_count"] == 10
         assert manifest["files"] == ntk["files"]
         assert {2, 11}.isdisjoint(ntk["files"][0]["groups"][0]["rows"])
+        assert rows == [[0, "water", i] for i in ntk["files"][0]["groups"][0]["rows"]]
+    else:
+        assert rows == [[0, "water", i] for i in range(16) if i not in (2, 11)]
+        assert not (member / "ntk_training_split.json").exists()
 
 
 @pytest.mark.slow
@@ -1874,9 +1895,10 @@ def test_uma_splits_differ_by_seed_and_keep_one_structure_aside():
         split(1, 0.1, seed=0)
 
 
-@pytest.mark.parametrize("method", ["random", "fps", "environments"])
+@pytest.mark.parametrize("method", [None, "random", "fps", "environments"])
 def test_uma_training_selection_keeps_the_original_validation_rows(tmp_path, monkeypatch, method):
     from alframework.ml_interfaces.fine_tuning import uma
+    from alframework.tools.label_hdf5 import frame_ids
 
     path = tmp_path / "labels.h5"
     # Only periodic images distinguish these one-atom frames. The split holds out both 3 Å cells.
@@ -1884,8 +1906,10 @@ def test_uma_training_selection_keeps_the_original_validation_rows(tmp_path, mon
               for i, side in enumerate([8.0, 8.0, 3.0, 8.0, 3.0, 8.0, 3.2, 4.5])]
     store_current_data(str(path), frames, PROPERTIES)
     config = ml_config(tmp_path / "uma.pt", adapter=UMA, task="omat", E0s="average", valid_fraction=0.25)
-    config["training_selection"] = {"method": method, "max_structures": 3}
-    if method != "random":
+    config["_revisit"] = dict(paths=[str(path)], shards=1, model=0, members=3)
+    if method is not None:
+        config["training_selection"] = {"method": method, "max_structures": 3}
+    if method in ("fps", "environments"):
         config["training_selection"]["features"] = {"method": "radial"}
     if method == "environments":
         config["training_selection"]["tolerance"] = 0.1
@@ -1900,8 +1924,15 @@ def test_uma_training_selection_keeps_the_original_validation_rows(tmp_path, mon
     monkeypatch.setattr(uma, "write_database", capture)
     with pytest.raises(StopIteration):
         uma.fine_tune_uma_member(dict(shards=[str(path)], settings=adapter.settings, member_dir=str(tmp_path), seed=0))
-    manifest = json.loads((tmp_path / "training_selection.json").read_text())
     assert written["valid"] == [-2, -4]
+    ids = frame_ids(path)
+    rows = json.loads((tmp_path / "revisit_rows.json").read_text())["rows"]
+    assert all(shard == 0 for shard, _, _ in rows)
+    assert [-int(ids[group, row]) for _, group, row in rows] == written["train"]
+    if method is None:
+        assert written["train"] == [0, -1, -3, -5, -6, -7]
+        return
+    manifest = json.loads((tmp_path / "training_selection.json").read_text())
     if method == "fps":
         assert written["train"] == [0, -6, -7]
     if method == "environments":

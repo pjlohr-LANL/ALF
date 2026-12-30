@@ -59,7 +59,8 @@ the final dataset covers.
   structures. Span the conditions where the finished model will be used, and a bit beyond.
 * **Starting structures** determine which environments trajectories explore first.
   The :ref:`adaptive builder <builders-adaptive>` can favor recipes that send more
-  frames to QM per trial.
+  frames to QM per trial. To explore near a recently labeled frame, add a
+  :ref:`revisit recipe <builders-revisit>`.
 * **Uncertainty-driven dynamics** adds a bias that pushes trajectories toward structures where the
   ensemble disagrees, reaching them sooner than plain MD at the same temperature.
 * **Runtime screens** end trajectories that reach unphysical structures, such as atoms closer than
