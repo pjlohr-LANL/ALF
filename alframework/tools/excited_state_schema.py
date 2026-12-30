@@ -108,6 +108,30 @@ def gap_key_for_pair(lower_state: int, upper_state: int) -> str:
     return f"dE{lower}_{upper}"
 
 
+def validate_ground_ntk_scores(options, *, prefix=""):
+    """Check the shared ground-state NTK loader options without importing the worker's ML stack."""
+    if "force_score" in options and options["force_score"] not in ("projected", "exact", "selected"):
+        raise ValueError(f"{prefix}force_score must be 'projected', 'exact', or 'selected'. "
+                         f"Received {options['force_score']!r}.")
+    if "force_probes" in options:
+        integer(options["force_probes"], prefix + "force_probes", minimum=1)
+    if "energy_score" in options and type(options["energy_score"]) is not bool:
+        raise ValueError(f"{prefix}energy_score must be true or false. Received {options['energy_score']!r}.")
+
+
+def ntk_state_scales(properties_list, states, *, prefix=""):
+    """Return the conversion factors for NTK energies and their negative gradients in state order."""
+    scales = []
+    for row in states:
+        energy_key, force_key = row["energy_key"], row["force_key"]
+        energy, force = (_property_scale(properties_list, key) for key in (energy_key, force_key))
+        if energy <= 0 or not math.isclose(energy, force):
+            raise ValueError(f"{prefix}properties_list must give {energy_key} and {force_key} the same positive "
+                             f"scale because NTK forces are energy derivatives. Received {energy!r} and {force!r}.")
+        scales.append(energy)
+    return scales
+
+
 def ntk_force_probe_count(forces, force_probes, *, default_exact, prefix=""):
     """Resolve the same NTK force scores on the coordinator and worker, without loading PyTorch.
 

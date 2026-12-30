@@ -246,6 +246,24 @@ def test_udd_requires_matching_property_scales_only_for_states_whose_energies_bi
     validate_task_config(mlmd_trajectories_task, config, {})
 
 
+@pytest.mark.parametrize("policy, bias", [
+    ({"mode": "fixed", "state": 1}, {"udd_bias_weight": -0.5}),
+    ({"mode": "batch_cycle", "states": [0, 1]}, {"udd_bias_weight": -0.5, "udd_bias_signal": "Es"}),
+])
+def test_the_energy_spread_checks_every_state_a_window_can_propagate(policy, bias):
+    properties = dict(STATES["batched_calculator_options"]["properties_list"], F1=["F1", "atomic", 2.])
+    config = dict(STATES, batched_calculator_options={"properties_list": properties},
+                  sampling_windows=[{"until_stored_labels": 5}, {"MLMD_calculator_options": bias}])
+    config["state_selection"] = policy
+    with pytest.raises(ValueError, match=r"Es.*E1.*F1.*1.0.*2.0"):
+        validate_task_config(mlmd_trajectories_task, config, {})
+    config["state_selection"] = {"mode": "fixed", "state": 0}
+    validate_task_config(mlmd_trajectories_task, config, {})
+    # A seed may instead supply the state, which only the worker knows.
+    del config["state_selection"]
+    validate_task_config(mlmd_trajectories_task, config, {})
+
+
 @pytest.mark.parametrize("task", [simple_mlmd_sampling_task, mlmd_trajectories_task], ids=["single", "multi"])
 @pytest.mark.parametrize("weight", [-0.45, 0.0])
 def test_mlmd_tasks_refuse_a_misplaced_weight_at_startup_and_on_workers(task, weight):
@@ -261,18 +279,30 @@ def test_mlmd_tasks_refuse_a_misplaced_weight_at_startup_and_on_workers(task, we
 
 @pytest.mark.parametrize("task", [simple_mlmd_sampling_task, mlmd_trajectories_task, simple_udd_sampling_task],
                          ids=["single", "multi", "legacy-weight"])
-def test_a_misplaced_force_signal_cannot_silently_bias_the_energy_spread(task):
+@pytest.mark.parametrize("section, key, value", [
+    (None, "udd_bias_signal", "Fsrms"), (None, "udd_bias_eps", 1.0),
+    ("batched_calculator_options", "udd_bias_signal", "Fsrms"),
+    ("batched_calculator_options", "udd_bias_weight", -0.5),
+    ("batched_calculator_options", "udd_bias_eps", 1.0),
+])
+def test_misplaced_bias_settings_are_rejected_before_sampling(task, section, key, value):
+    from alframework.samplers.batched_mlmd import worker_ensemble
+
     config = ({"udd_bias_weight": -0.5} if task is simple_udd_sampling_task
               else {"MLMD_calculator_options": {"udd_bias_weight": -0.5}})
-    config["udd_bias_signal"] = "Fsrms"
-    message = r"udd_bias_signal='Fsrms'.*MLMD_calculator_options\.udd_bias_signal"
+    block = config.setdefault(section, {}) if section else config
+    block[key] = value
+    message = rf"{key}={value!r}.*MLMD_calculator_options\.{key}"
     with pytest.raises(ValueError, match=message):
         validate_task_config(task, config, {})
+    if task is mlmd_trajectories_task:
+        with pytest.raises(ValueError, match=message):
+            worker_ensemble(config, "missing", "cpu")
     molecules = _molecules(1)
     with pytest.raises(ValueError, match=message):
         error = task.func(molecules if task is mlmd_trajectories_task else molecules[0], config, "model-{:04d}", 0, 1)
         error.reraise()
-    config.setdefault("MLMD_calculator_options", {})["udd_bias_signal"] = config.pop("udd_bias_signal")
+    config.setdefault("MLMD_calculator_options", {})[key] = block.pop(key)
     validate_task_config(task, config, {})
 
 
@@ -680,7 +710,32 @@ def test_local_novelty_bias_gradient_matches_finite_differences(pbc):
 
 
 @pytest.mark.science
-@pytest.mark.parametrize('block_size', [1, 2])
+@pytest.mark.parametrize('periodic', [False, True])
+def test_packed_local_novelty_has_no_bias_force_at_a_reference_geometry(periodic):
+    """Several same-element neighbours can enter the ASE and packed sums in different orders."""
+    require_engine('torchsim')
+    from ase.build import bulk, molecule
+    from alframework.samplers.engines.packed import ASECalculatorBatch, PackedMLMDEngine
+    from alframework.samplers.local_novelty import LocalEnvironmentNovelty, LocalNoveltyEvaluator
+    from tests.helpers.fakes import FixedCalculator
+
+    reference = bulk('Si', cubic=True) if periodic else molecule('C6H6')
+    moved = reference.copy()
+    moved.positions[1, 1] += 0.001
+    novelty = LocalEnvironmentNovelty([reference], device=DEVICE)
+    potential = ASECalculatorBatch([FixedCalculator(0., np.zeros_like(reference.positions))])
+    evaluator = LocalNoveltyEvaluator(potential, novelty)
+    options = dict(udd_bias_signal='local_novelty_max', udd_bias_weight=-1.)
+    engine = PackedMLMDEngine([reference.copy(), moved], evaluator, 0.1, [0., 0.],
+                              [np.random.RandomState(i) for i in range(2)], options, device=DEVICE)
+    match, displaced = engine.state.forces.split(len(reference))
+    assert match.abs().max().item() < 1e-8
+    assert displaced.abs().max().item() > 0.01
+    np.testing.assert_allclose(-engine.state.energy.cpu(), [0., novelty.score_atoms(moved).max()], atol=1e-8)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('block_size', [1, 2, 3, 4])
 def test_local_novelty_shares_the_gradient_of_tied_references_across_and_within_blocks(block_size):
     pytest.importorskip('torch')
     from ase.calculators.lj import LennardJones
@@ -689,11 +744,12 @@ def test_local_novelty_shares_the_gradient_of_tied_references_across_and_within_
     # With one H neighbour, O's descriptor is halfway between its references with zero and two. Their
     # gradients cancel. The H atom sees only O in the reference and the query and scores zero.
     reference = Atoms('OHH', positions=[[0, 0, 0], [1.5, 0, 0], [-1.5, 0, 0]])
-    novelty = LocalEnvironmentNovelty([Atoms('O'), reference], cutoff=2.5, distance_block_size=block_size)
-    calculator = LocalNoveltyCalculator(LennardJones(), novelty)
-    value, gradient = calculator.evaluate_signal('local_novelty_max', reference[:2])
-    assert value > 0.1
-    np.testing.assert_allclose(gradient, 0., atol=1e-7)
+    for pair in ([Atoms('O'), reference], [reference, Atoms('O')]):
+        novelty = LocalEnvironmentNovelty(pair * 2, cutoff=2.5, distance_block_size=block_size)
+        calculator = LocalNoveltyCalculator(LennardJones(), novelty)
+        value, gradient = calculator.evaluate_signal('local_novelty_max', reference[:2])
+        assert value > 0.1
+        np.testing.assert_allclose(gradient, 0., atol=1e-7)
 
 
 def test_local_novelty_keeps_the_same_gradient_and_memory_when_reference_blocks_repeat():

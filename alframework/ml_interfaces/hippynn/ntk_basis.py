@@ -10,6 +10,7 @@ import numpy as np
 
 from alframework.ml_interfaces.hippynn.training_selection import source_positions, training_groups
 from alframework.tools.config import finite_float, integer
+from alframework.tools.excited_state_schema import validate_ground_ntk_scores
 from alframework.tools.files import cached_sha256, write_json_atomic
 from alframework.tools.label_hdf5 import shard_fingerprint
 
@@ -206,6 +207,7 @@ def load_hippynn_ground_state_ntk_estimator(model_directory, device="cpu", *, me
 
 def _validate_ntk_options(options):
     integer(options.get("ntk_batch_size", 1), "batched_calculator_options.ntk_batch_size", minimum=1)
+    validate_ground_ntk_scores(options, prefix="batched_calculator_options.")
 
 
 def load_hippynn_ground_state_ntk(model_directory, device="cuda:0", *, member=0, basis_file=BASIS_FILE,
@@ -219,7 +221,8 @@ def load_hippynn_ground_state_ntk(model_directory, device="cuda:0", *, member=0,
     ``hessian_probes`` controls the score projections. A Hessian-trained basis uses
     ``pick_hessian_probes`` projections for each adaptive update.
     """
-    _validate_ntk_options({"ntk_batch_size": ntk_batch_size})
+    _validate_ntk_options(dict(ntk_batch_size=ntk_batch_size, force_score=force_score,
+                               force_probes=force_probes, energy_score=energy_score))
     from alframework.ml_interfaces.hippynn.interface import HippynnBatchedEnsemble
     from alframework.ml_interfaces.hippynn.ntk import _PreparedHippynnEvaluator
 

@@ -22,6 +22,15 @@ from alframework.samplers.engines.biases import udd_coefficients, udd_settings, 
 _FORCE_SPREADS = ('forces_stdev_mean', 'forces_stdev_max', 'forces_stdev_rms')
 
 
+def ase_signal_bias(name, weight, eps, value, gradient):
+    """Return one ASE structure's added energy and force. At agreement the gradient can be undefined."""
+    energy = weight * value
+    forces = np.zeros_like(gradient) if value <= eps else -weight * gradient
+    if not np.isfinite(energy) or not np.isfinite(forces).all():
+        raise FloatingPointError(f"Non-finite bias for udd_bias_signal={name!r}. Check the signal and its gradient.")
+    return energy, forces
+
+
 class Well_Potential(Calculator):
     """ This calculator applies a restoring force to constrain a series of particles.
 
@@ -154,30 +163,32 @@ class MLMD_calculator(Calculator):
             add_properties.extend(["energy", "forces"])
 
         run_properties = list(set.intersection(set(self.calculator_properties), set(add_properties)))
-        self.results = self.mixer.get_properties(run_properties, atoms)
+        # Publish only a complete result. ASE can otherwise reuse the physical force after a failed bias.
+        results = self.mixer.get_properties(run_properties, atoms)
 
         # Match packed dynamics and acquisition. A float32 mean can create apparent disagreement
         # even for identical members, or distort a small spread on top of a large total energy.
         if 'energy_stdev' in properties or self.udd_bias_weight is not None:
-            energies = np.asarray(self.results['energy_contributions'][:self.N_models], dtype=float)
-            self.results['energy_stdev'] = np.std(energies)
+            energies = np.asarray(results['energy_contributions'][:self.N_models], dtype=float)
+            results['energy_stdev'] = np.std(energies)
 
         if need_force_spreads or self.udd_bias_weight is not None:
-            forces = np.asarray(self.results['forces_contributions'][:self.N_models], dtype=float)
+            forces = np.asarray(results['forces_contributions'][:self.N_models], dtype=float)
         if need_force_spreads:
             force_stdev = np.std(forces, axis=0)
-            self.results.update(zip(_FORCE_SPREADS, force_spreads(force_stdev), strict=True))
+            results.update(zip(_FORCE_SPREADS, force_spreads(force_stdev), strict=True))
 
         # Uncertainty the members report of their own (see ensemble_inference.member_uncertainty).
         signal = self.udd_bias_signal if self.udd_bias_weight else None
         own, atomic = calculator_uncertainties(self.models[:self.N_models], len(atoms), signal)
         if own:
-            self.results['alf_uncertainty'] = own
+            results['alf_uncertainty'] = own
         if atomic:
-            self.results['alf_atomic_uncertainty'] = atomic
+            results['alf_atomic_uncertainty'] = atomic
 
         if self.udd_bias_weight is not None:
-            self._apply_udd_bias(atoms, energies, forces)
+            self._apply_udd_bias(atoms, results, energies, forces)
+        self.results = results
 
     def _signal_gradient(self, atoms, forces):
         """The value and gradient of a ``udd_bias_signal`` other than the energy spread."""
@@ -195,9 +206,9 @@ class MLMD_calculator(Calculator):
 
         return value, finite_difference_response(member_forces, atoms.get_positions(), slopes, system, 1)
 
-    def _apply_udd_bias(self, atoms, energy_contributions, force_contributions):
-        unbiased_energy = self.results['energy']
-        unbiased_forces = self.results['forces'].copy()
+    def _apply_udd_bias(self, atoms, results, energy_contributions, force_contributions):
+        unbiased_energy = results['energy']
+        unbiased_forces = results['forces'].copy()
 
         if self.udd_bias_signal == ENSEMBLE_ENERGY or not self.udd_bias_weight:
             coefficients, energy_bias = udd_coefficients(energy_contributions, self.udd_bias_weight, self.udd_bias_eps)
@@ -205,12 +216,12 @@ class MLMD_calculator(Calculator):
                                 * (force_contributions - np.mean(force_contributions, axis=0)), axis=0)
         else:
             value, gradient = self._signal_gradient(atoms, force_contributions)
-            energy_bias = self.udd_bias_weight * value
-            force_bias = -self.udd_bias_weight * gradient * (value > self.udd_bias_eps)
-        self.results['unbiased_energy'] = unbiased_energy
-        self.results['unbiased_forces'] = unbiased_forces
-        self.results['E_en_bias'] = energy_bias
-        self.results['F_en_bias'] = force_bias
-        self.results['energy'] = unbiased_energy + energy_bias
-        self.results['forces'] = unbiased_forces + force_bias
+            energy_bias, force_bias = ase_signal_bias(self.udd_bias_signal, self.udd_bias_weight, self.udd_bias_eps,
+                                                      value, gradient)
+        results['unbiased_energy'] = unbiased_energy
+        results['unbiased_forces'] = unbiased_forces
+        results['E_en_bias'] = energy_bias
+        results['F_en_bias'] = force_bias
+        results['energy'] = unbiased_energy + energy_bias
+        results['forces'] = unbiased_forces + force_bias
         

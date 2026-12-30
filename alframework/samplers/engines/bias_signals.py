@@ -211,7 +211,22 @@ def signal_gradient(evaluator, name, numbers, positions, cells, pbc, counts, ene
     geometry = (numbers, positions, cells, pbc, counts)
     spread = ensemble_spread(name, getattr(evaluator, 'gap_pair', None)) if evaluator.n_models > 1 else None
     if spread is None:
-        return evaluator.evaluate_signal(name, *geometry)
+        values, gradients = evaluator.evaluate_signal(name, *geometry)
+    else:
+        values, gradients = _spread_gradient(evaluator, spread, geometry, energies, forces, states)
+    if not torch.is_tensor(values) or not torch.is_tensor(gradients):
+        raise ValueError(f"evaluate_signal({name!r}) must return tensors for the values and gradients.")
+    if values.shape != (len(counts),) or gradients.shape != (sum(counts), 3):
+        raise ValueError(f"evaluate_signal({name!r}) returned shapes {tuple(values.shape)} and "
+                         f"{tuple(gradients.shape)} for {len(counts)} systems with {sum(counts)} atoms. "
+                         "Supply one value per system and one gradient vector per atom.")
+    return values, gradients
+
+
+def _spread_gradient(evaluator, spread, geometry, energies, forces, states):
+    import torch
+
+    _, positions, _, _, counts = geometry
     system_idx = torch.repeat_interleave(torch.arange(len(counts), device=positions.device),
                                          torch.as_tensor(counts, device=positions.device), output_size=len(positions))
     if spread.states == ADJACENT_GAPS:

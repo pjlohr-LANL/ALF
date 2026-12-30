@@ -470,6 +470,63 @@ def test_ase_refuses_to_bias_with_only_some_of_the_members_reporting_a_score(eng
         bias_energy_and_forces(engine, [WATER], [ScoredSpring(3.0, 1.0), spectator], options)
 
 
+def test_ase_retries_the_bias_after_a_signal_callback_fails():
+    class Unavailable(PairSpringCalculator):
+        bias_signals = ("extent",)
+
+        def evaluate_signal(self, name, atoms):
+            raise FloatingPointError("extent unavailable")
+
+    atoms = WATER.copy()
+    atoms.calc = MLMD_calculator([Unavailable(2.0)], udd_bias_signal="extent", udd_bias_weight=-0.5)
+    # The mixer has already computed both properties when the callback fails.
+    for read in (atoms.get_forces, atoms.get_potential_energy, atoms.get_forces):
+        with pytest.raises(FloatingPointError, match="extent unavailable"):
+            read()
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("selected", [False, True], ids=["ase", "selected-state"])
+def test_ase_ignores_an_undefined_gradient_only_at_or_below_the_bias_threshold(selected):
+    atoms = WATER.copy()
+    gradient = np.full_like(atoms.positions, np.nan)
+    value = 0.5
+    if selected:
+        model = QuadraticStateEnsemble()
+        model.bias_signals = ("extent",)
+        model.evaluate_signal = lambda name, numbers, x, *args: (x.new_tensor([value]), x.new_tensor(gradient))
+        models = SelectedStateEvaluator(model, 1)
+        prediction = models.predict([atoms])
+        energy, forces = prediction["energies"].mean(), prediction["forces"][0].mean(0)
+    else:
+        member = PairSpringCalculator(2.0)
+        member.bias_signals = ("extent",)
+        member.evaluate_signal = lambda name, atoms: (value, gradient)
+        models = [member]
+        energy, forces = member.get_potential_energy(atoms), member.get_forces(atoms)
+    options = {"udd_bias_signal": "extent", "udd_bias_weight": -0.2, "udd_bias_eps": 0.5}
+    ASEEngine([atoms], models, 0.5, [0.0], [np.random.RandomState(0)], calculator_options=options)
+    np.testing.assert_allclose(atoms.get_forces(apply_constraint=False), forces, atol=1e-12)
+    assert atoms.get_potential_energy() == pytest.approx(energy - 0.1)
+    for value, gradient in ((1., gradient), (np.nan, np.zeros_like(gradient))):
+        with pytest.raises(FloatingPointError, match="extent"):
+            atoms.calc.calculate(atoms, ["forces"])
+        with pytest.raises(FloatingPointError, match="extent"):
+            atoms.get_potential_energy()
+
+
+@pytest.mark.parametrize("value_shape, gradient_shape", [((1,), (3,)), ((1, 1), (3, 3))])
+def test_ase_requires_one_state_signal_per_structure_and_one_gradient_vector_per_atom(value_shape, gradient_shape):
+    model = QuadraticStateEnsemble()
+    model.bias_signals = ("extent",)
+    model.evaluate_signal = lambda name, numbers, x, *args: (x.new_ones(value_shape), x.new_ones(gradient_shape))
+    atoms = WATER.copy()
+    ASEEngine([atoms], SelectedStateEvaluator(model, 1), 0.5, [0.0], [np.random.RandomState(0)],
+              calculator_options={"udd_bias_weight": -0.5, "udd_bias_signal": "extent"})
+    with pytest.raises(ValueError, match="extent.*shape"):
+        atoms.get_forces()
+
+
 @pytest.mark.science
 @pytest.mark.parametrize("engine", ["ase", "torchsim", "alchemi"])
 def test_an_ase_calculators_own_uncertainty_biases_dynamics(engine):

@@ -303,7 +303,7 @@ The score is dimensionless and describes radial novelty. Choose a cutoff using
 held-out QM force errors for the potential in use.
 
 For TorchSim or ALCHEMI, wrap any single-member packed potential with the
-loader below. It uses TorchSim's device neighbor search and scores only at
+loader below. It uses TorchSim's device neighbor search and scores at
 acquisition checks. The example uses a HIPPYNN loader for the underlying
 potential. Preserve any options for that loader under ``base_options``.
 
@@ -336,8 +336,13 @@ For ASE, a custom ``ase_calculator`` loader can return a list with one
 ``alframework.samplers.local_novelty``. The ASE wrapper uses the same radial
 descriptor and nearest-reference scoring with ASE's neighbor search.
 
-Both can also steer the dynamics toward unfamiliar environments, with
-``udd_bias_signal`` set to ``local_novelty_max``. See :ref:`samplers-udd-model-signal`.
+To steer dynamics toward unfamiliar environments, set ``udd_bias_signal``
+to ``local_novelty_max`` and use a negative weight in eV. Both wrappers
+then compute the score and its gradient at every step. An exact match
+with a reference contributes zero gradient. Equidistant nearest references
+share the gradient equally across all comparison blocks. You can tune
+``distance_block_size`` (default 1024) to limit memory without giving
+later blocks more weight. See :ref:`samplers-udd-model-signal`.
 
 .. _uncertainty-ntk:
 
@@ -735,6 +740,13 @@ energies and forces during packed MD. At acquisition checks, ``projected`` uses
 eight force probes by default and reports only frame-level RMS uncertainty. For
 exact atom scores, set ``force_score`` to ``"exact"`` and use ``ntk_force_max``
 as the acquisition signal. Both modes use the same basis.
+
+For the ground-state HIPPYNN, MACE and UMA NTK loaders, ``force_score``
+accepts ``"projected"``, ``"exact"`` or ``"selected"``. If you supply
+``force_probes``, use a positive integer. Omit it for exact or selected
+scores. ``energy_score`` takes a Boolean and defaults to ``false``.
+The excited-state HIPPYNN loader uses the separate ``scores`` options
+of ``NTKEstimator.score``, where zero force probes default to exact rows.
 
 To replay the projected example on a held-out ASE structure ``atoms``, load the
 same member and basis and match the sampler's probe count.

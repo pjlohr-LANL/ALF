@@ -1428,18 +1428,39 @@ def test_ensemble_curvature_also_needs_two_members_when_only_reporting_scores():
     assert not uses_spread(config)
 
 
-@pytest.mark.parametrize("value", [0, True, 1.5, "2", None])
-def test_ntk_batch_size_is_checked_before_loading_the_basis(value):
+@pytest.mark.parametrize("key, value, problem", [
+    *(("ntk_batch_size", value, "positive integer") for value in (0, True, 1.5, "2", None)),
+    ("force_probes", 0, "positive integer"),
+    ("force_score", "project", "projected"),
+    ("energy_score", "false", "true or false"),
+])
+def test_ground_ntk_settings_are_checked_before_loading_the_basis(key, value, problem):
     from alframework.ml_interfaces.hippynn.ntk_basis import load_hippynn_ground_state_ntk
     from alframework.tools.capabilities import validate_task_config
 
-    options = {"ntk_batch_size": value}
+    options = {key: value}
     config = dict(batched_calculator="alframework.ml_interfaces.hippynn.ntk_basis.load_hippynn_ground_state_ntk",
                   batched_calculator_options=options)
-    with pytest.raises(ValueError, match="ntk_batch_size.*positive integer"):
+    with pytest.raises(ValueError, match=rf"batched_calculator_options\.{key}.*{problem}"):
         validate_task_config(batched_mlmd.mlmd_trajectories_task, config, {})
-    with pytest.raises(ValueError, match="ntk_batch_size.*positive integer"):
+    with pytest.raises(ValueError, match=rf"batched_calculator_options\.{key}.*{problem}"):
         load_hippynn_ground_state_ntk("missing", device="cpu", **options)
+
+
+def test_excited_ntk_checks_all_force_scales_before_loading_a_model():
+    from alframework.tools.capabilities import validate_task_config
+
+    properties = {f"{key}{i}": [f"{key}{i}", scope, 2.0]
+                  for i in range(2) for key, scope in [("E", "system"), ("F", "atomic")]}
+    config = dict(model_mode="excited_state", state_selection={"mode": "fixed", "state": 0},
+                  batched_calculator="alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk",
+                  batched_calculator_options={"properties_list": properties},
+                  MLMD_calculator_options={"udd_bias_weight": -0.5, "udd_bias_signal": "ntk_energy_E0"})
+    task = batched_mlmd.mlmd_trajectories_task
+    validate_task_config(task, config, {})
+    properties["F1"][2] = 3.0
+    with pytest.raises(ValueError, match=r"batched_calculator_options\.properties_list.*E1.*F1.*2.0.*3.0"):
+        validate_task_config(task, config, {})
 
 
 @pytest.mark.parametrize("config, message", [
@@ -1486,6 +1507,9 @@ def test_batched_options_cannot_be_silently_ignored_at_startup_or_on_workers(con
     ("hippynn.ntk_basis.load_hippynn_ground_state_ntk", {"compile_networks": True}, "compile_networks"),
     ("hippynn.ntk_basis.load_hippynn_ground_state_ntk", {"hessian_probes": -1}, "hessian_probes"),
     ("ntk.mace.load_mace_ntk", {"hessian_probes": True}, "hessian_probes"),
+    ("ntk.mace.load_mace_ntk", {"force_probes": False}, "force_probes.*positive integer"),
+    ("ntk.uma.load_uma_ntk", {"force_score": ["exact"]}, "force_score.*projected"),
+    ("ntk.uma.load_uma_ntk", {"energy_score": 1}, "energy_score.*true or false"),
     ("ntk.uma.load_uma_ntk", {"pick_hessian_probes": 1.5}, "pick_hessian_probes"),
     ("hippynn.ntk.load_hippynn_excited_state_ntk", {}, "properties_list"),
     ("ntk.mace.load_mace_ntk", {"ntk_batch_size": 2}, r"batched_calculator_options\.ntk_batch_size=2.*Remove"),
@@ -1554,6 +1578,7 @@ def test_batched_options_cannot_repeat_device_for_external_loaders(wrapped):
     ("alframework.ml_interfaces.fine_tuning.uma.load_uma_batched_ensemble", {"task": "omat"}),
     ("worker_only.custom_loader", {"compile_networks": True, "model_directory": "auxiliary"}),
     ("worker_only.custom_loader", {"ntk_batch_size": "auto"}),
+    ("worker_only.custom_loader", {"force_probes": 0, "force_score": "custom", "energy_score": "auto"}),
 ])
 def test_valid_batched_options_do_not_require_a_model_or_worker_dependencies(loader, options):
     from alframework.tools.capabilities import validate_task_config

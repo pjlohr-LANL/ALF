@@ -10,7 +10,7 @@ from ase.constraints import FixCom
 from ase.md.langevin import Langevin
 
 from alframework.ml_interfaces.ensemble_inference import SelectedStateEvaluator, add_observed_uncertainty
-from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator
+from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator, ase_signal_bias
 from alframework.samplers.engines import biases
 from alframework.samplers.engines.bias_signals import signal_gradient
 from alframework.tools.gap_seeking import gap_seeking_energy_forces
@@ -65,6 +65,7 @@ class _StateMeanCalculator(Calculator):
 
     def calculate(self, atoms=None, properties=None, system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
+        self.results = {}
         self.prediction = self.evaluator.predict([atoms])
         mean_energy = float(self.prediction['energies'].mean())
         mean_forces = self.prediction['forces'][0].mean(0)
@@ -75,8 +76,9 @@ class _StateMeanCalculator(Calculator):
             energy, forces = float(self.bias.results['energy']), self.bias.results['forces']
         if self.signal is not None:
             value, gradient = self._signal_gradient(atoms)
-            energy = energy + self.signal.weight * value
-            forces = forces - self.signal.weight * gradient * (value > self.signal.eps)
+            bias = self.signal
+            added_energy, added_force = ase_signal_bias(bias.signal, bias.weight, bias.eps, value, gradient)
+            energy, forces = energy + added_energy, forces + added_force
         if self.gap_seeking is not None:
             lower, upper = self.gap_seeking['pair']
             state_energies = self.prediction['state_energies'][:, :, 0].mean(0)
@@ -101,7 +103,7 @@ class _StateMeanCalculator(Calculator):
             self.evaluator, self.signal.signal, torch.as_tensor(atoms.numbers), tensor(atoms.positions),
             tensor(atoms.cell.array)[None], torch.as_tensor(atoms.pbc), [len(atoms)], tensor(prediction['energies']),
             tensor(prediction['forces'][0]), states)
-        return float(value), gradient.cpu().numpy()
+        return float(value.detach()), gradient.detach().cpu().numpy()
 
 
 class ASEEngine:

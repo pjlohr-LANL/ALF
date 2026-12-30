@@ -549,10 +549,12 @@ its selected state, and ``Es`` and ``Fs`` uncertainty is measured on that state.
        uncertainty, also add ``"gap"`` to ``acquisition.eligibility``. See
        :doc:`acquisition`.
    * - ``MLMD_calculator_options``
-     - Optional ``well_params`` and ``udd_bias_weight``, as in :doc:`samplers`. They
-       act on the selected state's member energies and forces. ``udd_bias_signal`` can instead
-       name the uncertainty of any state or gap (:ref:`samplers-udd-model-signal`). Screening and uncertainty still read
-       unbiased predictions.
+     - Optional ``well_params`` and ``udd_bias_weight``, as in :doc:`samplers`.
+       The default bias signal ``Es`` follows the selected state. To keep
+       the bias on one state or gap as the propagated state changes, set
+       ``udd_bias_signal`` to a name such as ``E1_stdev`` or ``dE01_stdev``.
+       See :ref:`samplers-udd-model-signal` for force and scale requirements.
+       Screening and uncertainty still read unbiased predictions.
 
 Limits:
 
@@ -639,7 +641,9 @@ An excited-state HIPPYNN member can report its own NTK uncertainty in the state-
 ``"model_mode": "excited_state"`` and the same ``state_selection`` settings as for ensemble sampling.
 For the model loader, use ``"batched_calculator":
 "alframework.ml_interfaces.hippynn.ntk.load_hippynn_excited_state_ntk"`` with ``batched_calculator_options``
-giving ``properties_list`` and ``scores`` (see :doc:`uncertainty_sources`). Use named NTK acquisition terms,
+giving ``properties_list`` and ``scores`` (see :doc:`uncertainty_sources`). The NTK loader derives
+forces from each state's energy. Give each energy and its force the same positive
+scale in ``properties_list``, including states you do not propagate. Use named NTK acquisition terms,
 such as ``ntk_dE12``. ASE, TorchSim, and ALCHEMI evaluate these scores at acquisition checks. On its first
 load, ALF fits the posterior on the exact training split in the member's ``training_input_manifest.json``.
 It saves ``ntk_basis.npz`` in the member directory and reuses it when the model, training split, and fit

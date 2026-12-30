@@ -309,10 +309,6 @@ class PackedMLMDEngine:
             values, gradients = signal_gradient(
                 self.evaluator, signal, state.atomic_numbers[atoms], state.positions[atoms],
                 state.cell.transpose(-1, -2)[rows], self._pbc, sizes, energies[:, rows], forces[:, atoms], states)
-            if values.shape != (len(sizes),) or gradients.shape != (sum(sizes), 3):
-                raise ValueError(f"evaluate_signal({signal!r}) returned shapes {tuple(values.shape)} and "
-                                 f"{tuple(gradients.shape)} for {len(sizes)} systems with {sum(sizes)} atoms. "
-                                 "Supply one value per system and one gradient vector per atom.")
             values = values.detach().to(self.device, self.dtype)
             energy_bias[rows] = weight * values
             force_bias[atoms] = -weight * gradients.detach().to(self.device, self.dtype)

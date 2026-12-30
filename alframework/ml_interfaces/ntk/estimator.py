@@ -14,7 +14,8 @@ from alframework.ml_interfaces.ntk.rows import (RowRequest, compute_rows, deviat
                                                 signal_outputs)
 from alframework.ml_interfaces.ntk.sketch import Sketch
 from alframework.tools.config import finite_float, integer
-from alframework.tools.excited_state_schema import gap_key_for_pair, ntk_force_probe_count, ntk_gap_pairs, ntk_signals
+from alframework.tools.excited_state_schema import (gap_key_for_pair, ntk_force_probe_count, ntk_gap_pairs, ntk_signals,
+                                                   validate_ground_ntk_scores)
 from alframework.tools.label_validation import validate_hessian_probes
 from alframework.tools.probes import gaussian_probes
 
@@ -855,12 +856,7 @@ class GroundStateNTKPackedEvaluator(NTKPackedEvaluator):
                 raise ValueError("pick_force_probes must be a positive integer.")
         self.pick_force_probes = pick_force_probes
         self.ntk_rows_enabled = False
-        if force_score not in {"projected", "exact", "selected"}:
-            raise ValueError("force_score must be 'projected', 'exact', or 'selected'.")
-        if type(force_probes) is not int or force_probes < 1:
-            raise ValueError("force_probes must be a positive integer.")
-        if type(energy_score) is not bool:
-            raise ValueError("energy_score must be true or false.")
+        validate_ground_ntk_scores(dict(force_score=force_score, force_probes=force_probes, energy_score=energy_score))
         self.inference = inference
         if callable(getattr(inference, "minimum_distances", None)):
             self.minimum_distances = inference.minimum_distances

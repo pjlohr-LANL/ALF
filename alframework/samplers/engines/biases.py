@@ -78,6 +78,14 @@ def udd_settings(weight, eps=1e-12, signal=None, *, n_models=None, signals=None,
     return UDDSettings(weight, eps, signal)
 
 
+def energy_bias_states(signal, gap_pair, selected_states):
+    """States whose forces supply an energy or gap spread's gradient. Es follows the selected state."""
+    spread = ensemble_spread(signal, gap_pair)
+    if spread is None or spread.reduce is not None:
+        return ()
+    return spread.states or selected_states
+
+
 def configured_udd(options, *, legacy_weight=None, evaluator=None, **checks):
     """Read the bias from MLMD_calculator_options, allowing the UDD task's legacy weight. ``checks`` are the
     remaining arguments of :func:`udd_settings`."""
@@ -98,24 +106,31 @@ def configured_udd(options, *, legacy_weight=None, evaluator=None, **checks):
     udd = udd_settings(weight, options.get('udd_bias_eps', 1e-12), options.get('udd_bias_signal'),
                        prefix='MLMD_calculator_options.', **checks)
     if udd.weight and isinstance(evaluator, SelectedStateEvaluator):
-        # A spread of state energies uses the corresponding force heads as negative energy gradients.
-        spread = ensemble_spread(udd.signal, evaluator.gap_pair)
+        states = energy_bias_states(udd.signal, evaluator.gap_pair, (evaluator.selected_state,))
         validate = getattr(evaluator.evaluator, 'validate_energy_bias', None)
-        if callable(validate) and spread is not None and spread.states and spread.reduce is None:
-            validate(udd.signal, spread.states)
+        if callable(validate) and states:
+            validate(udd.signal, states)
     return udd
+
+
+def check_udd_placement(config, *, allow_legacy=False):
+    """The dynamics engine reads the bias from MLMD_calculator_options, even with a batched model loader."""
+    loader = config.get('batched_calculator_options')
+    for key in ('udd_bias_signal', 'udd_bias_eps', 'udd_bias_weight'):
+        if isinstance(loader, dict) and key in loader:
+            raise ValueError(f'This sampler does not read batched_calculator_options.{key}={loader[key]!r}. '
+                             f'Set MLMD_calculator_options.{key} instead.')
+        if key == 'udd_bias_weight' and (allow_legacy or config.get(key) is None):
+            continue
+        if key in config:
+            raise ValueError(f'This sampler does not read top-level {key}={config[key]!r}. '
+                             f'Set MLMD_calculator_options.{key} instead.')
 
 
 def sampler_udd(config, *, allow_legacy=False, **checks):
     """Check bias placement before loading models, then check the ensemble size and signals when known."""
-    if 'udd_bias_signal' in config:
-        raise ValueError(f"This sampler does not read top-level udd_bias_signal={config['udd_bias_signal']!r}. "
-                         "Set MLMD_calculator_options.udd_bias_signal instead.")
-    legacy = config.get('udd_bias_weight')
-    if legacy is not None and not allow_legacy:
-        raise ValueError(f'This sampler does not read top-level udd_bias_weight={legacy!r}. '
-                         'Set MLMD_calculator_options.udd_bias_weight instead.')
-    return configured_udd(config.get('MLMD_calculator_options'), legacy_weight=legacy, **checks)
+    check_udd_placement(config, allow_legacy=allow_legacy)
+    return configured_udd(config.get('MLMD_calculator_options'), legacy_weight=config.get('udd_bias_weight'), **checks)
 
 
 def calculator_options(options, engine_name, *, n_models=None, evaluator=None):

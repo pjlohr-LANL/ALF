@@ -259,7 +259,9 @@ uncertainty.
   that unit per Å. The engine applies ``udd_bias_weight`` and the minus sign of the force. It calls the method after
   ``evaluate`` at every step and leaves out structures whose energy or forces aren't finite. If a derivative
   raises ``FloatingPointError``, the packed engines retry the remaining structures individually and retire the
-  trajectories that fail. If the evaluator also reports the uncertainty to acquisition, use the same name.
+  trajectories that fail. The selected-state ASE and packed engines check both shapes.
+  Return a separate gradient vector for each atom, even when all the vectors are equal.
+  If the evaluator also reports the uncertainty to acquisition, use the same name.
   If you write the uncertainty in PyTorch,
   ``alframework.ml_interfaces.ensemble_inference.differentiate_signal`` returns both. ``check_evaluator`` compares the
   gradient with finite differences.
@@ -282,6 +284,11 @@ Either can report uncertainty of its own, an ASE calculator in ``results["alf_un
 ALF averages both over the members that supply the name. A signal can drive dynamics alone. If you also
 report the score in ``alf_uncertainty``, the same members must report it and supply its gradient. See
 :doc:`excited_states` for the additional outputs of an excited-state model.
+
+At or below ``udd_bias_eps`` the bias keeps its energy and adds zero force.
+Return a finite score and a finite gradient. If the calculation fails,
+raise ``FloatingPointError``. ASE discards incomplete results so a retry
+at the same geometry must evaluate the bias again.
 
 .. _ml-interface-new-architecture-template:
 

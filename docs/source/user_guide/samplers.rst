@@ -443,8 +443,10 @@ and the signal, or set the weight to zero.
 Only ``simple_udd_sampling_task`` accepts a top-level ``udd_bias_weight``.
 If your sampler JSON already has ``"udd_bias_weight": -0.45`` at the top
 level for this task, you can keep it. The task requires a weight and
-accepts both locations if their values agree. Keep ``udd_bias_signal`` and ``udd_bias_eps``
-inside ``MLMD_calculator_options`` in either case.
+accepts both locations if their values agree. Put ``udd_bias_signal`` and
+``udd_bias_eps`` inside ``MLMD_calculator_options`` in either case. ALF
+rejects either key at the top level and all three bias settings in
+``batched_calculator_options``. That block configures the model loader.
 
 The NeuroChem sampler path and gap-seeking require the bias to be off.
 
@@ -455,7 +457,6 @@ Choosing The Uncertainty That Biases The Dynamics
 
 Set ``udd_bias_signal`` in ``MLMD_calculator_options`` using the name that
 acquisition reads. The default is ``"Es"``, the ensemble energy spread.
-ALF rejects a top-level ``udd_bias_signal`` at startup.
 
 .. list-table::
    :header-rows: 1
@@ -534,11 +535,19 @@ built-in loader settings in each sampling window at startup. The worker checks
 the available signals when it loads the models.
 
 **Forces must be conservative.** ALF uses the members' forces to differentiate
-energy and gap spreads. For ``E1_stdev``, ``dE01_stdev`` and ``gap_std``, the
-excited-state HIPPYNN ensemble requires each involved state's forces to be the
-negative gradient of its energy. Give the energy and force entries of each such
-state the same scale in ``properties_list``. For adjacent gaps, this applies to
-every state. Force spreads rely on the symmetry of each member's Hessian.
+energy and gap spreads. For an excited-state HIPPYNN ensemble, each state
+in the spread must supply the negative gradient of its energy. Give its
+energy and force entries the same scale in ``properties_list``.
+
+* ``Es`` follows the propagated state. On S1 it gives the same bias as
+  ``E1_stdev``. ALF checks the fixed state or every state in a cycle at
+  startup. The worker checks the state selected for each task, including
+  a state supplied by the seed's metadata.
+* A named spread such as ``E1_stdev`` always uses the specified state.
+  A gap such as ``dE01_stdev`` uses both states. With ``gap_std`` and
+  adjacent pairs, the check covers every state.
+
+Force spreads rely on the symmetry of each member's Hessian.
 Avoid force and Hessian signals with models that predict forces directly.
 
 **Choosing the weight.** The weight times the signal is an energy in eV, and
@@ -549,6 +558,12 @@ NTK scores are uncalibrated and their size depends on the basis, so
 choose their weight again after refitting with other scales. Start with short runs
 at a small weight, and check that the trajectories stay physical. A strong bias can
 push atoms together, because models are often least certain at short distances.
+
+**Rotation.** For an isolated molecule with rotationally invariant member
+energies, ``Fsrms`` preserves that symmetry by summing squared force spreads
+over all three axes. ``Fs`` and ``Fsmax`` use individual Cartesian components.
+Rotating the molecule can change their bias energy, so the bias can exert
+a torque.
 
 **Mean or maximum.** ``Fs``, ``Fsrms`` and ``ntk_force_rms`` average over the whole
 structure, so one uncertain site feels a weaker bias in a larger cell. ``Fsmax``,

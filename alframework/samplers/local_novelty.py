@@ -47,7 +47,7 @@ class LocalEnvironmentNovelty:
         lookup = torch.full((119,), -1, dtype=torch.long)
         lookup[species] = torch.arange(len(species))
         self._lookup = lookup
-        self._centers = torch.linspace(0., cutoff, radial_bins, dtype=torch.float32)
+        self._centers = torch.linspace(0., cutoff, radial_bins, dtype=torch.float64)
         self._n_species = len(species)
         descriptors = torch.cat([self._ase_descriptor(atoms) for atoms in reference])
         self._references = tuple(descriptors[numbers == element].to(self.device) for element in species)
@@ -63,12 +63,14 @@ class LocalEnvironmentNovelty:
     def _descriptor(self, channels, first, second, distances):
         import torch
 
+        # ASE and packed searches can visit the same neighbours in different orders. Sum in double precision
+        # before rounding for storage and distance comparisons, or the bias can normalize roundoff to a full force.
         distances = distances.to(self._centers.dtype).clamp(max=self.cutoff)
         radial = radial_weights(distances, self._centers, self.cutoff, backend=torch)
         rows = first * self._n_species + channels[second]
         descriptor = radial.new_zeros((len(channels) * self._n_species, len(self._centers)))
         descriptor.index_add_(0, rows, radial)
-        return descriptor.reshape(len(channels), -1)
+        return descriptor.reshape(len(channels), -1).float()
 
     def _ase_descriptor(self, atoms):
         import torch
@@ -90,29 +92,29 @@ class LocalEnvironmentNovelty:
         """Keep one distance and, for a bias, one reference descriptor per query atom.
 
         Differentiating through every cdist would retain the full distance matrix until backward. Instead the
-        derivative is (query - reference) / distance, zero at a match. Ties share it like amin within a block
-        and minimum between blocks, so the reference in this expression is their weighted mean.
+        derivative is (query - reference) / distance, zero at a match. Every tied reference shares the gradient
+        equally, so use their mean over all blocks.
         """
         import torch
 
         x = query.detach()
         nearest = x.new_full((len(x),), float('inf'))
         if query.requires_grad:
-            winner = torch.zeros_like(x)
+            # Avoid reduced-precision matrix products when a reference lies close to the query.
+            total = torch.zeros_like(x, dtype=torch.float64)
+            count = total.new_zeros((len(x), 1))
         for ref in references.split(self.block_size):
             distances = torch.cdist(x, ref, compute_mode='donot_use_mm_for_euclid_dist')
-            candidate, index = distances.min(1)
+            previous = nearest
+            nearest = torch.minimum(previous, distances.amin(1))
             if query.requires_grad:
-                ties = (distances == candidate[:, None]).to(x)
-                count = ties.sum(1, keepdim=True)
-                # Use the descriptor directly for a unique match, even under reduced matmul precision.
-                chosen = torch.where(count == 1, ref[index], (ties @ ref) / count)
-                chosen = torch.where((candidate == nearest)[:, None], (chosen + winner) / 2, chosen)
-                winner = torch.where((candidate <= nearest)[:, None], chosen, winner)
-            nearest = torch.minimum(nearest, candidate)
+                keep = (nearest == previous)[:, None]
+                ties = (distances == nearest[:, None]).to(total)
+                total = total * keep + ties @ ref.double()
+                count = count * keep + ties.sum(1, keepdim=True)
         if query.requires_grad:
             # Supply the local derivative while keeping acquisition's exact distance, including at ties.
-            slope = torch.where(nearest[:, None] > 0, (x - winner) / nearest[:, None], 0.)
+            slope = torch.where(nearest[:, None] > 0, (x - total / count) / nearest[:, None], 0.).to(x)
             nearest = nearest + ((query - x) * slope).sum(1)
         return nearest
 

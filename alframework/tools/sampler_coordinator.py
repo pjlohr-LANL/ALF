@@ -52,6 +52,13 @@ FIXED_SETTINGS = ("driver", "batching", "acquisition", "model_mode", "state_sele
 FIXED_COHORT_SETTINGS = ("Escut", "Fscut", "gap_std_cut")
 
 
+def policy_states(policy):
+    """States a fixed or cycling policy can select. With metadata alone the worker resolves the state."""
+    if policy is None:
+        return ()
+    return [policy.get('state')] if policy['mode'] == 'fixed' else policy.get('states')
+
+
 def state_settings(config):
     """Validate opt-in molecular state selection without importing model libraries."""
     mode = config.get('model_mode', 'ground_state')
@@ -66,7 +73,7 @@ def state_settings(config):
     if policy is not None:
         if not isinstance(policy, dict) or policy.get('mode') not in ('fixed', 'batch_cycle'):
             raise ValueError('state_selection requires fixed or batch_cycle mode')
-        states = [policy.get('state')] if policy['mode'] == 'fixed' else policy.get('states')
+        states = policy_states(policy)
         if not isinstance(states, (list, tuple)) or not states:
             raise ValueError('State selection requires a nonempty state list')
         for state in states:

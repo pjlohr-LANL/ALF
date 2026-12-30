@@ -257,18 +257,26 @@ Sampling And Run Completion
   trajectories shows their temperature, and their labels remain valid. To
   reproduce them, set ``friction_per_fs`` to 0 and add ``fix langevin`` with
   ``zero yes`` to ``lammps.commands``.
-- **Check the location of the UDD bias signal.** Put ``udd_bias_signal``
-  inside ``MLMD_calculator_options``. ALF rejects a top-level signal. Older
-  runs that set only the weight inside this block used the default energy
-  spread (``Es``). Remove the top-level signal to repeat that behavior.
-  To use a different signal, check the units of the weight before restarting.
-- **Check the location of the UDD bias weight.** The single-structure and
-  multi-trajectory MLMD samplers reject a top-level ``udd_bias_weight`` that
-  they previously ignored. Remove it to reproduce an unbiased run or put it
-  under ``MLMD_calculator_options`` to apply the bias. The dedicated
-  ``simple_udd_sampling_task`` accepts either location and rejects conflicting
-  values. With NeuroChem, omit the bias or set the weight to zero. Use
+- **Check the location of UDD settings.** Put ``udd_bias_weight``,
+  ``udd_bias_signal`` and ``udd_bias_eps`` inside ``MLMD_calculator_options``.
+  ALF rejects them in ``batched_calculator_options`` or at the top level.
+  Only ``simple_udd_sampling_task`` accepts a top-level weight and it rejects
+  conflicting values. Removing previously ignored keys preserves the old
+  behavior. An ignored weight could leave the bias off, and an ignored signal
+  or threshold could leave the defaults in effect (``Es`` and ``1e-12``).
+  To apply the intended settings, move the keys and check the weight and
+  threshold units for the chosen signal.
+  With NeuroChem, omit the bias or set the weight to zero. Use
   ``force_mean`` or ``force_max`` for acquisition. NeuroChem lacks ``force_rms``.
+- **Check excited-state HIPPYNN runs biased by the energy spread.**
+  With ``Es``, including when ``udd_bias_signal`` is omitted, the bias
+  force could disagree with the negative gradient of the added energy.
+  ALF checks that each propagated state's energy and force have matching
+  scales and that its force is the negative energy gradient.
+  Before restarting, check ``properties_list`` against the training data
+  and the checkpoint's force outputs. If they disagree, disable the bias
+  until you have a compatible model.
+  Review affected trajectories before reusing them.
 - **Check the final model when a run reaches its label budget.** ALF used
   to exit with code 0 at ``maximum_stored_labels`` even if the last training
   failed or was interrupted. Check the status file. If ``current_model_id``
@@ -694,6 +702,19 @@ VASP And Quantum ESPRESSO
 Sampling And Uncertainty
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Packed ``local_novelty_max`` could apply a bias force to a structure
+  identical to a reference. ALF sums the radial descriptors in double
+  precision. Tied nearest references share the gradient equally, independent
+  of reference order and ``distance_block_size``. Scores near a cutoff can
+  differ slightly from earlier runs.
+- ASE discards incomplete results after a failed bias calculation. A retry
+  at the same geometry recomputes the bias. A score at or below ``udd_bias_eps``
+  adds zero force even when its gradient is undefined. Selected-state ASE
+  rejects a single gradient vector supplied for a multi-atom structure.
+- ALF checks ground-state NTK ``force_score``, ``force_probes`` and
+  ``energy_score`` before launching workers. Use a positive probe count
+  for projected forces. Excited-state HIPPYNN NTK checks the energy and
+  force scales of all states at startup.
 - The multi-trajectory sampler checks the fixed state or the full
   ``state_selection`` cycle against the built-in excited-state loader's
   ``properties_list`` at startup. This also works when the configuration

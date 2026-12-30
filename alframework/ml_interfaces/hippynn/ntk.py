@@ -26,6 +26,7 @@ from alframework.ml_interfaces.ntk.adapter import (NTKAdapter, resolve_device_dt
 from alframework.ml_interfaces.ntk.estimator import (GroundStateNTKPackedEvaluator, NTKASECalculator,
                                                      NTKEstimator, NTKPackedEvaluator,
                                                      read_basis_metadata)
+from alframework.tools.excited_state_schema import ntk_state_scales
 
 # NTKASECalculator and NTKPackedEvaluator are imported for convenience; they are documented in the core.
 __all__ = ["HippynnNTKAdapter", "EnergyForceNTK", "EnergyNTK"]
@@ -281,16 +282,9 @@ def excited_state_ntk_adapter(member_directory, properties_list, *, device="cpu"
     from alframework.ml_interfaces.hippynn.interface import _load_member, validate_excited_state_training_properties
 
     table = validate_excited_state_training_properties(properties_list)
+    scales = ntk_state_scales(properties_list, table)
     model = _load_member(str(Path(member_directory).resolve()), "cpu")
     graph = _energy_graph(model, [row["energy_db_name"] for row in table])
-    scales = []
-    for row in table:
-        energy, force = (float(properties_list[row[key]][2]) if len(properties_list[row[key]]) > 2 else 1.0
-                         for key in ("energy_key", "force_key"))
-        if not math.isclose(energy, force):
-            raise ValueError("NTK forces are energy derivatives, so each state's energy and force conversion "
-                             "factors must be equal.")
-        scales.append(energy)
     return HippynnNTKAdapter(graph, device=device, dtype=dtype, parameters=parameters,
                              state_names=tuple(row["energy_key"] for row in table), energy_scales=scales)
 
