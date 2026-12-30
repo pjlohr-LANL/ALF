@@ -385,6 +385,13 @@ Batched Sampling
   Scoring is off by default and needs no Hessian training labels. When
   enabled, it uses orthogonal directions. To reproduce a Gaussian run,
   set ``"hessian_probe_method": "gaussian"`` with the same count and seed.
+- **Select frames by excited-state curvature.** With a batched HIPPYNN
+  ensemble, set ``hessian_probes`` and list ``hessian_targets`` in
+  ``batched_calculator_options``. Choose state energies, gaps or half the
+  squared gap. Each target has its own scores, independent of the state
+  driving the trajectory. The half-squared gap uses eV²/Å² for both scores.
+  All targets share orthogonal probes by default. Set
+  ``"hessian_probe_method": "gaussian"`` for independent Gaussian draws.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it
@@ -652,6 +659,11 @@ Sampling And Uncertainty
 - The ensemble curvature helper requires a positive probe count and handles
   constant and linear energy terms with trainable parameters. A sampler
   probe count of zero still disables scoring.
+- A custom uncertainty score can share a prefix with an ensemble curvature
+  signal without requiring a second model. ALF still checks the member
+  count for its own state and gap scores.
+- ``check_evaluator`` returns packed observer scores alongside the signals
+  from ``predict``, including state energies and gap spreads.
 - Frame metadata reports each of ``Ecrit``, ``Fcrit`` and ``Fmcrit`` when
   its signal and cutoff are available. Omitting ``Escut`` used to clear both
   force flags, and omitting ``Fscut`` cleared the energy flag. Eligibility

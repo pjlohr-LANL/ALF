@@ -459,6 +459,9 @@ its selected state, and ``Es`` and ``Fs`` uncertainty is measured on that state.
    * - ``batched_calculator``, ``batched_calculator_options``
      - The model loader, which must provide every state. Options must include the
        ``properties_list`` used in training, and can include ``hippynn_kernel``.
+       To select frames by disagreement in :ref:`state and gap curvature
+       <excited-ensemble-curvature>`, set ``hessian_probes`` and ``hessian_targets``
+       in the ensemble loader options.
    * - ``gap_uncertainty``
      - Optional. ``pair`` names one lower and one upper state, and ALF records the
        standard deviation of their gap for each frame as ``gap_std``. Use

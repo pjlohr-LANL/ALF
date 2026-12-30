@@ -74,7 +74,9 @@ def test_uses_spread_says_whether_a_run_needs_two_members(config, spread):
     require_members([PairSpringCalculator(3.5)] * 2, config)
 
 
-@pytest.mark.parametrize("signal", ["Es", "Fs", "Fsmax", "Fsrms", "gap_std", "ensemble_hessian", "ensemble_hvp_rms"])
+@pytest.mark.parametrize("signal", ["Es", "Fs", "Fsmax", "Fsrms", "gap_std", "ensemble_hessian", "ensemble_hvp_rms",
+                                    "ensemble_hessian_E1", "ensemble_hvp_rms_half_squared_dE12",
+                                    "ensemble_hessian_dE0_10", "ensemble_hvp_rms_half_squared_dE1_12"])
 def test_an_alias_for_a_spread_still_needs_an_ensemble(signal):
     terms = {**OWN["terms"], "alias": {"uncertainty": signal, "cutoff": 0.1}}
     own = dict(OWN, terms=terms)
@@ -83,6 +85,21 @@ def test_an_alias_for_a_spread_still_needs_an_ensemble(signal):
         with pytest.raises(ValueError, match="one member"):
             require_members([object()], {"acquisition": block})
         require_members([object(), object()], {"acquisition": block})
+
+
+@pytest.mark.parametrize("task, loader, signal", [
+    (simple_mlmd_sampling_task, "ase_calculator", "ensemble_hessian_feature_distance"),
+    (mlmd_trajectories_task, "batched_calculator", "ensemble_hvp_rms_calibrated"),
+])
+def test_a_custom_score_with_a_curvature_prefix_can_come_from_one_model(task, loader, signal):
+    config = {loader: "worker_only.custom_loader", "acquisition": {
+        "strategy": "largest", "terms": {"custom": {"uncertainty": signal, "cutoff": 0.5}},
+        "eligibility": ["custom"]}}
+    validate_task_config(task, config, {})
+    require_members([object()], config)
+    decision = assess_frame({signal: 0.75}, 2.0, 1.0, config, acquisition_settings(config))
+    assert decision["outcome"] == "eligible"
+    assert decision["ranking_score"] == pytest.approx(1.5)
 
 
 def test_udd_needs_ensemble_energies_even_when_acquisition_uses_only_model_scores():

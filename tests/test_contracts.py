@@ -184,6 +184,22 @@ def test_an_evaluator_with_its_own_uncertainty_passes():
     assert [row["dropout_std"] for row in rows] == [0.1, 0.2]
 
 
+def test_check_evaluator_keeps_prediction_and_packed_observation_scores_in_order():
+    torch = pytest.importorskip("torch")
+
+    class DualEvaluator(_Evaluator):
+        def evaluate(self, numbers, positions, cells, pbc, counts):
+            self.last_uncertainty = [{"dropout_std": 0.5}, {"dropout_std": 0.6}]
+            return torch.zeros((2, len(counts))), torch.zeros((2, sum(counts), 3))
+
+        def observe_uncertainty_batch(self, numbers, positions, cells, pbc, counts, energies, forces):
+            return [{"uncertainty": {"novelty": 0.4}}, {"uncertainty": {"novelty": 0.3}}]
+
+    model = DualEvaluator(uncertainty=[{"dropout_std": 0.1}, {"dropout_std": 0.2}])
+    rows = check_evaluator(model, [SPRING_WATER, WATER])
+    assert [(row["dropout_std"], row["novelty"]) for row in rows] == [(0.1, 0.4), (0.2, 0.3)]
+
+
 @pytest.mark.parametrize("engine", ["ase", "torchsim", "tests.helpers.engines.CountingASEEngine"])
 def test_the_built_in_engines_keep_the_contract(engine):
     from tests.helpers.engines import require_engine

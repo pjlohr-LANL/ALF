@@ -300,7 +300,7 @@ def validate_ase_curvature(config):
 
     External calculators may supply their own curvature signals through ``alf_uncertainty``.
     """
-    from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_CURVATURE_SIGNALS, ENSEMBLE_PROBE_OPTIONS
+    from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_PROBE_OPTIONS, is_curvature_signal
     from alframework.samplers.acquisition import custom_terms
 
     for section in ('', 'batched_calculator_options', 'MLMD_calculator_options'):
@@ -318,7 +318,7 @@ def validate_ase_curvature(config):
     external = isinstance(loader, str) and not loader.startswith('alframework.ml_interfaces.')
     for name, term in custom_terms(config).items():
         signal = term['uncertainty']
-        if signal in ENSEMBLE_CURVATURE_SIGNALS and not external:
+        if not external and is_curvature_signal(signal, include_unknown_targets=True):
             raise ValueError(f"acquisition.terms.{name} requests {signal!r}, but ase_calculator={loader!r} cannot "
                              "supply it. Use mlmd_trajectories_task with a batched_calculator that supports ensemble "
                              "curvature.")

@@ -242,7 +242,8 @@ def check_evaluator(evaluator, atoms_list):
     ``last_uncertainty`` after ``evaluate``) and optional atom scores (``"atomic_uncertainty"`` or
     ``last_atomic_uncertainty``). For packed evaluators, also check the optional
     ``observe_uncertainty_batch`` or ``observe_uncertainty`` hook and, for fully periodic structures, the optional
-    ``minimum_distances``. Returns the per-structure signals acquisition would read.
+    ``minimum_distances``. Returns the per-structure signals acquisition would read. When both methods
+    are present, keep ``predict``'s values for shared signals and include scores unique to the packed path.
     """
     members = getattr(evaluator, 'n_models', None)
     if isinstance(members, bool) or not isinstance(members, int) or members < 1:
@@ -256,7 +257,9 @@ def check_evaluator(evaluator, atoms_list):
         rows = _check_prediction(evaluator.predict(list(atoms_list)), members, atoms_list, 'predict()')
     if 'evaluate' in methods:
         packed = _check_prediction(_evaluate_packed(evaluator, list(atoms_list)), members, atoms_list, 'evaluate()')
-        rows = packed if rows is None else rows
+        if rows is None:
+            return packed
+        return [observed | predicted for observed, predicted in zip(packed, rows, strict=True)]
     return rows
 
 

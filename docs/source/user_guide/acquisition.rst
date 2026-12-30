@@ -122,8 +122,11 @@ eligibility and ranking use only the model's own uncertainty and ensemble
 UDD is off. A single member's spread is zero. Giving a spread signal such
 as ``Es`` or ``Fsrms`` a custom term name still requires an ensemble.
 Ensemble curvature also requires two or more members, even when you only
-record the scores.
-ALF checks both the configured member count and the loaded model.
+record the scores. This includes state and gap scores such as
+``ensemble_hessian_E1`` and ``ensemble_hvp_rms_dE01``. A custom calculator
+can report a different score with the same prefix without triggering
+that requirement. ALF checks both the configured member count and the
+loaded model.
 
 **Records.** Each trajectory records the largest value each of these reached during
 the trajectory, as ``max_uncertainty`` in its metadata and ``max_uncertainty_<name>``

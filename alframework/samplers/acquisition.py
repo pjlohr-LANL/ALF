@@ -64,7 +64,7 @@ import hashlib
 
 import numpy as np
 
-from alframework.ml_interfaces.ensemble_curvature import ENSEMBLE_CURVATURE_SIGNALS
+from alframework.ml_interfaces.ensemble_curvature import is_curvature_signal
 from alframework.samplers.engines.biases import sampler_udd
 from alframework.tools.config import finite_float, integer
 
@@ -147,9 +147,9 @@ def uses_spread(sampler_config):
         from alframework.samplers.batched_mlmd import supports_ensemble_curvature
         if supports_ensemble_curvature(sampler_config.get('batched_calculator')):
             return True
-    settings = acquisition_settings(sampler_config)
-    spreads = {signal for signal, _, _ in SCORE_TERMS.values()} | {ENSEMBLE_FORCE_SELECTED, *ENSEMBLE_CURVATURE_SIGNALS}
-    return bool(spreads & used_signals(settings, sampler_config))
+    signals = used_signals(acquisition_settings(sampler_config), sampler_config)
+    spreads = {signal for signal, _, _ in SCORE_TERMS.values()} | {ENSEMBLE_FORCE_SELECTED}
+    return any(signal in spreads or is_curvature_signal(signal) for signal in signals)
 
 
 def resolve_force_atom_indices(selection, atoms, trajectory_id):

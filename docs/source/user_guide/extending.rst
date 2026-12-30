@@ -578,3 +578,9 @@ The checks cover IDs and periodicity, labels ALF can store and failures that say
 and finite values, the engine's methods and step counts, and the selector's frame positions and element coverage.
 They don't check the science.
 ALF's own tests run them on its built-in pieces.
+
+If your evaluator has both ``predict`` and ``evaluate``, ``check_evaluator``
+checks both methods. Each returned row keeps the values from ``predict``
+and adds signals available only in the packed evaluation, including those
+from the uncertainty observer. For example, a selected-state evaluator
+can return both the gap spread and a curvature score for the same frame.

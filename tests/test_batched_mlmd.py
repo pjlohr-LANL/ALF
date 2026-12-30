@@ -1200,7 +1200,8 @@ def test_ensemble_curvature_terms_require_enabled_probes_on_a_supported_loader(s
     validate_task_config(task, dict(acquisition=config["acquisition"], ase_calculator="custom.ensemble"), {})
 
 
-@pytest.mark.parametrize("signal", ["ensemble_hessian", "ensemble_hvp_rms"])
+@pytest.mark.parametrize("signal", ["ensemble_hessian", "ensemble_hvp_rms", "ensemble_hessian_E1",
+                                    "ensemble_hvp_rms_dE01", "ensemble_hvp_rms_half_squared_dE01"])
 @pytest.mark.parametrize("loader", ["hippynn.HIPNN_ASE_load_ensemble", "neurochem_interface.NeuroChemCalculator"])
 def test_samplers_refuse_curvature_terms_alf_ase_calculators_cannot_report(signal, loader):
     from alframework.samplers.mlmd_sampling import simple_mlmd_sampling_task
@@ -1217,6 +1218,58 @@ def test_samplers_refuse_curvature_terms_alf_ase_calculators_cannot_report(signa
             validate_task_config(task, config, {})
         # A custom calculator can report its own score under this name.
         validate_task_config(task, dict(config, ase_calculator="worker_only.custom_calculator"), {})
+
+
+def test_excited_state_curvature_checks_the_requested_scores_before_sampling():
+    from alframework.samplers.acquisition import require_members
+    from alframework.tools.capabilities import validate_task_config
+
+    task = batched_mlmd.mlmd_trajectories_task
+    properties = {f"{key}{i}": [f"{key}{i}", scope, 1.0]
+                  for i in range(3) for key, scope in [("E", "system"), ("F", "atomic")]}
+    options = dict(properties_list=properties, hessian_probes=4, hessian_targets=["E1", "dE12", "half_squared_dE12"])
+    config = dict(batched_calculator="alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble",
+                  model_mode="excited_state", batched_calculator_options=options, acquisition={"strategy": "random"})
+    # No gap labels, gap-spread trigger or curvature-based ranking. Diagnostics still require an ensemble.
+    validate_task_config(task, config, {})
+    for method in ("orthogonal", "gaussian"):
+        explicit = dict(options, hessian_probe_method=method, hessian_probe_seed=17)
+        validate_task_config(task, dict(config, batched_calculator_options=explicit), {})
+    for change, problem in [
+        ({"hessian_probe_method": "unknown"}, "hessian_probe_method.*unknown"),
+        ({"hessian_probes": 0, "hessian_probe_method": "gaussian"}, "hessian_probes.*hessian_probe_method"),
+        ({"hessian_probes": 0}, "hessian_targets.*positive hessian_probes"),
+    ]:
+        with pytest.raises(ValueError, match=problem):
+            validate_task_config(task, dict(config, batched_calculator_options={**options, **change}), {})
+    with pytest.raises(ValueError, match="hessian_targets"):
+        validate_task_config(task, dict(config, batched_calculator_options=dict(properties_list=properties,
+                                                                               hessian_probes=4)), {})
+    with pytest.raises(ValueError, match="one member"):
+        require_members([object()], config)
+    with pytest.raises(ValueError, match="model_mode.*excited_state"):
+        validate_task_config(task, dict(config, model_mode="ground_state"), {})
+
+    def named(signal):
+        return dict(config, acquisition={"strategy": "largest", "eligibility": ["bend"],
+                                         "terms": {"bend": {"uncertainty": signal, "cutoff": 0.1}}})
+
+    for signal in ("ensemble_hessian_E1", "ensemble_hvp_rms_dE12", "ensemble_hessian_half_squared_dE12"):
+        validate_task_config(task, named(signal), {})
+    for signal in ("ensemble_hessian", "ensemble_hvp_rms_E0", "ensemble_hvp_rms_half_squared_dE01",
+                   "ensemble_hessian_invalid", "ensemble_hvp_rms_dE1_2"):
+        with pytest.raises(ValueError, match=rf"acquisition.terms.bend.*{signal}.*hessian_targets"):
+            validate_task_config(task, named(signal), {})
+    term = named("ensemble_hessian_E1")
+    with pytest.raises(ValueError, match="ensemble_hessian_E1.*hessian_probes"):
+        validate_task_config(task, dict(term, batched_calculator_options={"properties_list": properties}), {})
+    ground = "alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"
+    with pytest.raises(ValueError, match="ensemble_hessian_E1"):
+        validate_task_config(task, dict(term, model_mode="ground_state", batched_calculator=ground,
+                                        batched_calculator_options={"hessian_probes": 4}), {})
+    with pytest.raises(ValueError, match="ntk_hessian_E1"):
+        validate_task_config(task, named("ntk_hessian_E1"), {})
+    validate_task_config(task, dict(term, batched_calculator="other.custom_loader"), {})
 
 
 @pytest.mark.parametrize("change, problem", [
@@ -1269,6 +1322,7 @@ def test_ntk_batch_size_is_checked_before_loading_the_basis(value):
      r"hessian_probe_method='gaussian'.*batched_calculator_options\.hessian_probe_method"),
     ({"ase_calculator": "unused", "batched_calculator_options": {"hessian_probe_method": "orthogonal"}},
      r"batched_calculator_options\.hessian_probe_method='orthogonal'.*requires batched_calculator"),
+    ({"hessian_targets": ["E1"]}, r"hessian_targets=.*batched_calculator_options\.hessian_targets"),
     ({"ase_calculator": "unused", "batched_calculator_options": {"hessian_probe_seed": 3}},
      r"batched_calculator_options\.hessian_probe_seed=3.*requires batched_calculator"),
 ])
@@ -1285,6 +1339,9 @@ def test_batched_options_cannot_be_silently_ignored_at_startup_or_on_workers(con
     ("hippynn.load_hippynn_batched_ensemble", {"device": "cpu"}, "device"),
     ("hippynn.interface.load_hippynn_batched_ensemble", {"model_directory": "models"}, "model_directory"),
     ("hippynn.load_hippynn_excited_state_ensemble", {}, "properties_list"),
+    ("hippynn.load_hippynn_batched_ensemble", {"hessian_targets": ["E0"]}, "hessian_targets"),
+    ("hippynn.ntk.load_hippynn_excited_state_ntk", {"properties_list": {}, "hessian_targets": ["E0"]},
+     "hessian_targets"),
     ("fine_tuning.uma.load_uma_batched_ensemble", None, "task"),
     ("fine_tuning.uma.load_uma_batched_ensemble", {"task": "omat", "compile_networks": True}, "compile_networks"),
     ("fine_tuning.mace.load_mace_batched_ensemble", {"compile_networks": True}, "compile_networks"),
@@ -1297,6 +1354,7 @@ def test_batched_options_cannot_be_silently_ignored_at_startup_or_on_workers(con
     ("ntk.mace.load_mace_ntk", {"warn_low_distances": False}, "warn_low_distances"),
     ("ntk.mace.load_mace_ntk", {"hessian_probe_seed": 3}, "hessian_probe_seed"),
     ("ntk.mace.load_mace_ntk", {"hessian_probe_method": "gaussian"}, "hessian_probe_method"),
+    ("ntk.mace.load_mace_ntk", {"hessian_targets": ["E1"]}, "hessian_targets"),
     ("ntk.uma.load_uma_ntk", {"compile_networks": True}, "compile_networks"),
     ("ntk.uma.load_uma_ntk", {"device": "cuda"}, "device"),
 ])

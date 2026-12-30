@@ -137,3 +137,69 @@ def test_ensemble_curvature_refuses_nonfinite_derivatives(power):
 
     with pytest.raises(FloatingPointError, match="curvature"):
         curvature.ensemble_curvature(energies, x, [1], 2, 2)
+
+
+@pytest.mark.parametrize("names", [[], "E1", [0], ["E01"], ["E2"], ["E1", "E1"], ["dE10"], ["dE11"],
+                                   ["dE0_1"], ["half_squared_E1"], ["half_squared_dE02"]])
+def test_excited_curvature_requires_unique_targets_on_available_states(names):
+    with pytest.raises(ValueError, match="hessian_targets"):
+        curvature.curvature_targets(names, 2)
+
+
+@pytest.mark.science
+def test_gap_curvature_cancels_shared_curvature_and_keeps_the_gradient_term_at_zero_gap():
+    torch = pytest.importorskip("torch")
+    x = torch.zeros((8, 3), dtype=torch.float64, requires_grad=True)
+    targets = curvature.curvature_targets(["E1", "dE1_10", "half_squared_dE1_10"], 11)
+
+    def energies():
+        for slope in (1., 3.):
+            # Both members predict a zero gap on the first frame. Only the second has a quadratic gap.
+            a, b = x[0, 0], x[7, 1]
+            lower = slope * torch.stack((a.square(), b.square()))
+            gap = torch.stack((slope * a, 2 + slope * b.square()))
+            yield {1: lower, 10: lower + gap}
+
+    rows = curvature.ensemble_curvature(energies, x, [1, 7], 21, 0, targets=targets)
+    assert len(rows) == 2
+    # For one nonzero element the spread is half the absolute difference between members.
+    # At a=0 the half-squared gap Hessian is slope², at b=0 it is 4 * slope.
+    for row, d, spreads in zip(rows, (3, 21), ((2., 0., 4.), (2., 2., 4.)), strict=True):
+        assert set(row["uncertainty"]) == set(curvature.curvature_signals(targets))
+        for name, std in zip(targets, spreads, strict=True):
+            assert row["uncertainty"][f"ensemble_hessian_{name}"] == pytest.approx(std / d)
+            assert row["uncertainty"][f"ensemble_hvp_rms_{name}"] == pytest.approx(std / math.sqrt(d))
+
+
+@pytest.mark.science
+def test_a_linear_gap_has_zero_curvature_but_its_half_square_retains_the_slope():
+    torch = pytest.importorskip("torch")
+    x = torch.zeros((1, 3), dtype=torch.float64, requires_grad=True)
+    targets = curvature.curvature_targets(["E0", "E1", "dE01", "half_squared_dE01"], 2)
+
+    def energies():
+        for value in (1., 3.):
+            offset = x.new_tensor(2., requires_grad=True)
+            slope = x.new_tensor(value, requires_grad=True)
+            yield {0: offset, 1: offset + slope * x[0, 0]}
+
+    row, = curvature.ensemble_curvature(energies, x, [1], 3, 0, targets=targets)
+    for target in ("E0", "E1", "dE01"):
+        assert row["uncertainty"][f"ensemble_hessian_{target}"] == 0
+    # The only nonzero Hessian entry is slope², with population spread (9 - 1) / 2.
+    assert row["uncertainty"]["ensemble_hessian_half_squared_dE01"] == pytest.approx(4 / 3)
+
+
+@pytest.mark.science
+def test_curvature_of_the_half_squared_gap_is_invariant_to_a_state_exchange():
+    torch = pytest.importorskip("torch")
+    x = torch.ones((2, 3), dtype=torch.float64, requires_grad=True)
+    targets = curvature.curvature_targets(["half_squared_dE01", "dE01"], 2)
+
+    def energies():
+        for sign in (1., -1.):
+            yield {0: -sign * x.square().sum(), 1: sign * x.square().sum()}
+
+    row, = curvature.ensemble_curvature(energies, x, [2], 6, 1, targets=targets)
+    assert row["uncertainty"]["ensemble_hvp_rms_half_squared_dE01"] == 0
+    assert row["uncertainty"]["ensemble_hvp_rms_dE01"] == pytest.approx(4.)
