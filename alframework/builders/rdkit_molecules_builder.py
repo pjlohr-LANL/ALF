@@ -17,6 +17,7 @@ import multiprocessing
 from pathlib import Path
 import platform
 import shutil
+import signal
 import tempfile
 
 import h5py
@@ -130,6 +131,23 @@ def stratum_seed(seed, level, round_index):
     """
     entropy = [int(seed), 4, int(level), 2, int(round_index)]
     return int(np.random.SeedSequence(entropy).generate_state(1, dtype=np.uint32)[0] % np.iinfo(np.int32).max)
+
+
+def _embed_conformers(mol, count, parameters):
+    """Let Python handle a pending Ctrl-C before an empty result can be retried or skipped.
+
+    Some RDKit versions install a temporary SIGINT handler and return zero conformers on interruption.
+    On POSIX, defer delivery on the calling thread and the embedding threads it starts until RDKit restores
+    the original handler. Keep the caller's signal mask even on failures.
+    """
+    _, AllChem = import_rdkit(RDKIT_FEATURE)
+    if not hasattr(signal, 'pthread_sigmask'):
+        return list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        return list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def _connectivity_graph(molecule):
@@ -267,7 +285,7 @@ def generate_pool(settings, context):
             parameters.boxSizeMult = settings['box_size_mult']
             parameters.SetBoundsMat(bounds)
             work = Chem.Mol(context['molecule'])
-            ids = list(AllChem.EmbedMultipleConfs(work, numConfs=missing, params=parameters))
+            ids = _embed_conformers(work, missing, parameters)
             rejected = Counter()
             for conformer_id in ids:
                 positions = np.asarray(work.GetConformer(conformer_id).GetPositions(), dtype=float)
@@ -495,7 +513,7 @@ def _reference_conformers(mol, seed, limit, threads):
     parameters.randomSeed = seed
     parameters.numThreads = threads
     count = 8 * limit if limit > 1 and Lipinski.NumRotatableBonds(Chem.RemoveHs(mol)) else 1
-    ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
+    ids = _embed_conformers(mol, count, parameters)
     if not ids:
         raise ValueError('RDKit could not embed a reference.')
     force_field = None
@@ -561,7 +579,8 @@ def _prepare_molecule(root, published, entry, settings, max_conformers):
             _interleave_conformer_seeds([root / route / 'seed.h5' for route in routes],
                                       root / seed_path, seed_size, identity)
     except (RuntimeError, ValueError):
-        shutil.rmtree(root / relative, ignore_errors=True)  # Its earlier conformers may be finished.
+        if (root / relative).exists():
+            shutil.rmtree(root / relative)  # A cleanup error must stop publication of earlier conformers.
         raise
     finally:
         path.unlink(missing_ok=True)
@@ -638,13 +657,15 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
     out and listed with the reason under ``skipped_molecules`` in the manifest.
     Mistakes in the settings or the molecule list still raise.
 
-    ``threads`` molecules are prepared at a time, in separate processes, so
-    a script that sets it above 1 needs an ``if __name__ == '__main__'``
-    guard. The seeds don't depend on it.
+    ``processes`` sets how many molecules to prepare at once. Each molecule
+    uses ``threads`` RDKit threads. Both default to one. For multiple processes,
+    call this function from an importable script under an
+    ``if __name__ == '__main__'`` guard.
     """
     if not isinstance(config, dict):
         raise TypeError('Collection configuration must be a JSON object.')
-    options = {'molecules', 'max_atoms', 'max_conformers', 'bootstrap_per_molecule', 'skip_failed_molecules'}
+    options = {'molecules', 'max_atoms', 'max_conformers', 'bootstrap_per_molecule', 'skip_failed_molecules',
+               'processes'}
     unknown = set(config) - set(DEFAULT_SETTINGS) - options
     if unknown:
         raise ValueError(f'Unknown collection keys: {sorted(unknown)}')
@@ -670,6 +691,7 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
     bootstrap = config.get('bootstrap_per_molecule', min(8, seed_size))
     if type(bootstrap) is not int or not 1 <= bootstrap <= seed_size <= settings['pool_size']:
         raise ValueError('Require 1 <= bootstrap_per_molecule <= seed_size <= pool_size.')
+    processes = integer(config.get('processes', 1), 'processes', minimum=1)
     skip = config.get('skip_failed_molecules', False)
     if not isinstance(skip, bool):
         raise ValueError(f'skip_failed_molecules must be true or false, not {skip!r}.')
@@ -682,10 +704,8 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
     with tempfile.TemporaryDirectory(prefix=f'.{output.name}-', dir=output.parent) as temporary:
         root = Path(temporary) / 'collection'
         root.mkdir()
-        workers = min(settings['threads'], len(records))
-        # With fewer molecules than threads, RDKit uses the rest within each molecule.
-        prepare = partial(_prepare_molecule, root, published, max_conformers=conformers,
-                          settings=dict(settings, threads=settings['threads'] // workers))
+        workers = min(processes, len(records))
+        prepare = partial(_prepare_molecule, root, published, max_conformers=conformers, settings=settings)
         panel, skipped = _prepare_molecules(prepare, records, workers, skip)
         if not any(row['split'] == 'train' for row in panel):
             first = next(row for row in skipped if row['split'] == 'train')
@@ -696,6 +716,8 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
         report = {'schema': COLLECTION_SCHEMA, 'molecules': panel, 'alf_configuration': workflow,
                   'settings': dict(settings, max_atoms=max_atoms, max_conformers=conformers,
                                    bootstrap_per_molecule=bootstrap)}
+        if 'processes' in config:
+            report['settings']['processes'] = processes
         if skip:
             report['settings']['skip_failed_molecules'] = True
             report['skipped_molecules'] = skipped

@@ -805,6 +805,40 @@ def test_rdkit_runtime_replay_strips_labels(prepared_seed, tmp_path):
     assert replay[0].get_results() == {} and not replay[0].get_metadata()["replay_external_bootstrap"]
 
 
+@pytest.fixture(params=["reference", "pool"])
+def interrupted_embedding(request, monkeypatch):
+    """Simulate an RDKit call which replaces the interrupt handler and returns no conformers on Ctrl-C."""
+    import signal
+
+    pytest.importorskip("rdkit")
+    from rdkit.Chem import AllChem
+
+    if not hasattr(signal, "pthread_sigmask"):
+        pytest.skip("Deferring signals during an embedding call requires POSIX.")
+    embed = AllChem.EmbedMultipleConfs
+    calls = []
+
+    def cancel_once(mol, numConfs, params):
+        stage = "pool" if params.trackFailures else "reference"
+        calls.append(stage)
+        if stage == request.param and calls.count(stage) == 1:
+            handler = signal.signal(signal.SIGINT, lambda number, frame: None)
+            try:
+                signal.raise_signal(signal.SIGINT)
+                return []
+            finally:
+                signal.signal(signal.SIGINT, handler)
+        return embed(mol, numConfs=numConfs, params=params)
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", cancel_once)
+    original = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, original)
+    assert calls == (["reference"] if request.param == "reference" else ["reference", "pool"])
+
+
 def test_failed_rdkit_preparation_writes_nothing(tmp_path, monkeypatch):
     pytest.importorskip("rdkit")
     from rdkit.Chem import AllChem
@@ -897,6 +931,13 @@ def test_rdkit_collection_rejects_duplicate_molecules_across_splits(tmp_path):
     assert not output.exists()
 
 
+def test_an_interrupted_rdkit_embedding_never_counts_as_a_skipped_molecule(tmp_path, interrupted_embedding):
+    config = {"molecules": ["CCO", "C=O"], "pool_size": 6, "seed_size": 2, "skip_failed_molecules": True}
+    with pytest.raises(KeyboardInterrupt):
+        seed.prepare_rdkit_collection(config, tmp_path / "collection")
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.fixture
 def unpreparable(monkeypatch):
     """Make preparation fail for the molecules added to this set, from their second reference conformer on."""
@@ -933,9 +974,26 @@ def test_rdkit_collection_skips_failed_molecules_and_lists_them_with_their_reaso
     alone = seed.prepare_rdkit_collection({**COLLECTION, 'molecules': ['C=O']}, tmp_path / 'alone')
     assert report['molecules'] == alone['molecules'] and len(alone['molecules']) == 1
     assert report['alf_configuration'] == alone['alf_configuration']
-    prepared, expected = ({path.relative_to(root) for path in root.rglob('*.h5')} for root in (output, tmp_path / 'alone'))
+    prepared, expected = ({path.relative_to(root) for path in root.rglob('*.h5')}
+                          for root in (output, tmp_path / 'alone'))
     assert prepared == expected and expected
     assert 'skipped_molecules' not in alone and 'skip_failed_molecules' not in alone['settings']
+
+
+def test_a_cleanup_error_stops_publication_of_a_partly_prepared_molecule(tmp_path, unpreparable, monkeypatch):
+    unpreparable.add('CCCCO')
+    unlink = os.unlink
+
+    def fail_on_finished_conformer(path, *, dir_fd=None):
+        if Path(path).name == 'seed.h5':
+            monkeypatch.setattr(os, 'unlink', unlink)  # Let the temporary directory clean up after the failure.
+            raise PermissionError(13, 'cannot remove first conformer', path)
+        unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, 'unlink', fail_on_finished_conformer)
+    with pytest.raises(PermissionError, match='cannot remove first conformer'):
+        seed.prepare_rdkit_collection({**COLLECTION, 'skip_failed_molecules': True}, tmp_path / 'run')
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize('skip, message', [
@@ -954,29 +1012,66 @@ def test_rdkit_collection_stops_at_a_failed_molecule_unless_skipping_it_leaves_o
     assert not list(tmp_path.iterdir())
 
 
+def _record_preparation_process(root, published, entry, settings, max_conformers):
+    from alframework.builders.rdkit_molecules_builder import _prepare_molecule
+
+    # Spawn imports the original function in the child. Record each attempt, including failed ones.
+    if _prepare_molecule is _record_preparation_process:
+        pytest.fail('expected preparation to run in a spawned worker')
+    (root / (entry["smiles"] + ".pid")).write_text(str(os.getpid()))
+    return _prepare_molecule(root, published, entry, settings, max_conformers)
+
+
 @pytest.mark.slow
-def test_rdkit_collection_gives_the_same_seeds_when_processes_prepare_its_molecules(tmp_path):
+def test_rdkit_collection_gives_the_same_seeds_when_processes_prepare_its_molecules(tmp_path, monkeypatch):
     """The screen refuses butanol, whose carbons two bonds apart are closer than 1.8 times their summed radii."""
     pytest.importorskip('rdkit')
     config = {'molecules': ['CCCCO', 'CO', 'C=O'], 'pool_size': 6, 'seed_size': 2, 'max_embedding_rounds': 1,
               'geometry_screen': {'nonbonded_min_scale': 1.8}, 'skip_failed_molecules': True}
-    alone, together = (seed.prepare_rdkit_collection({**config, 'threads': threads}, tmp_path / str(threads))
-                       for threads in (1, 7))
+    alone = seed.prepare_rdkit_collection(config, tmp_path / 'alone')
+    with monkeypatch.context() as patch:
+        patch.setattr(seed, '_prepare_molecule', _record_preparation_process)
+        together = seed.prepare_rdkit_collection({**config, 'processes': 2, 'threads': 2}, tmp_path / 'pool')
+    pids = [(tmp_path / 'pool' / (name + '.pid')).read_text() for name in config['molecules']]
+    assert all(int(pid) != os.getpid() for pid in pids)
     assert [row['smiles'] for row in together['molecules']] == ['CO', 'C=O']
     for key in ('molecules', 'skipped_molecules', 'alf_configuration'):
         assert together[key] == alone[key]
-    manifests = [json.loads(path.read_text()) for path in (tmp_path / '7').rglob('seed_manifest.json')]
-    assert [manifest['settings']['threads'] for manifest in manifests] == [2, 2], "three molecules share 7 threads"
+    assert together['settings']['processes'] == 2
+    manifests = [json.loads(path.read_text()) for path in (tmp_path / 'pool').rglob('seed_manifest.json')]
+    assert [manifest['settings']['threads'] for manifest in manifests] == [2, 2]
+
+
+def test_rdkit_embedding_threads_alone_do_not_spawn_collection_workers(tmp_path, monkeypatch):
+    pytest.importorskip('rdkit')
+
+    def unexpected_pool(max_workers, *, mp_context):
+        pytest.fail('threads is the number of RDKit threads per molecule')
+
+    monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', unexpected_pool)
+    report = seed.prepare_rdkit_collection({**COLLECTION, 'threads': 2}, tmp_path / 'run')
+    assert len(report['molecules']) == 3
+    assert 'processes' not in report['settings']
+
+
+def _exit_in_child(parent):
+    if os.getpid() == parent:
+        pytest.fail('the worker must run outside the test process')
+    os._exit(1)
 
 
 @pytest.mark.slow
+@pytest.mark.base_only
 def test_rdkit_collection_does_not_skip_a_molecule_because_a_worker_process_died():
     with pytest.raises(concurrent.futures.BrokenExecutor):
-        seed._prepare_molecules(os._exit, [1, 1], workers=2, skip=True)
+        seed._prepare_molecules(_exit_in_child, [os.getpid()] * 2, workers=2, skip=True)
 
 
 @pytest.mark.parametrize('change, message', [
     ({'skip_failed_molecules': 'yes'}, "skip_failed_molecules must be true or false, not 'yes'"),
+    ({'processes': 0}, 'processes.*0'),
+    ({'processes': True}, 'processes.*True'),
+    ({'processes': 1.5}, 'processes.*1.5'),
     ({'geometry_screen': {'min_distance': .7}}, 'geometry_screen contains unknown settings'),
     ({'torsion_scales': [0.]}, 'All ladder scale lists must have the same length'),
     ({'molecules': ['C=O', 'not a molecule']}, 'Expected one connected molecule'),
@@ -984,7 +1079,11 @@ def test_rdkit_collection_does_not_skip_a_molecule_because_a_worker_process_died
 def test_rdkit_collection_does_not_skip_molecules_over_a_mistake_in_its_configuration(
         tmp_path, monkeypatch, change, message):
     pytest.importorskip('rdkit')
-    monkeypatch.setattr(seed, '_prepare_molecule', lambda *args: pytest.fail('prepared a molecule first'))
+
+    def unexpected_molecule(root, published, entry, settings, max_conformers):
+        pytest.fail('prepared a molecule first')
+
+    monkeypatch.setattr(seed, '_prepare_molecule', unexpected_molecule)
     with pytest.raises(ValueError, match=message):
         seed.prepare_rdkit_collection({**COLLECTION, 'skip_failed_molecules': True, **change}, tmp_path / 'run')
 

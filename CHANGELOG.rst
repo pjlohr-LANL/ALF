@@ -508,12 +508,12 @@ Building And Labeling Structures
   ``panel_manifest.json`` lists them with the reasons. By default, the first
   failure still stops the preparation. ALF checks the collection's settings
   before it prepares any molecule.
-- Prepare a SMILES collection faster by setting ``threads`` in its
-  configuration. ALF prepares that many molecules at a time, in separate
-  processes, instead of splitting the embeddings of one molecule. The seeds
-  don't depend on ``threads``, which is 1 by default. A script that calls
-  ``prepare_rdkit_collection`` with more needs an
-  ``if __name__ == "__main__":`` guard.
+- Prepare several molecules at a time by setting ``processes`` in a SMILES
+  collection. The default is 1. Each process uses up to ``threads`` RDKit
+  threads per molecule. For multiple processes, run the command line tool or
+  call ``prepare_rdkit_collection`` in a script under an
+  ``if __name__ == "__main__":`` guard. Worker crashes and interruptions
+  stop preparation even when ``skip_failed_molecules`` is enabled.
 - Use ``ase_calculator_task`` with the ``ams`` extra to label molecules with
   ADF or fully periodic cells with BAND, including stress. The PLAMS adapter
   passes each structure's charge and multiplicity and checks electronic

@@ -1496,6 +1496,8 @@ equivalent SMILES are rejected even if they occur in different splits.
      "pool_size": 48,
      "seed_size": 12,
      "bootstrap_per_molecule": 8,
+     "processes": 2,
+     "skip_failed_molecules": true,
      "seed": 42
    }
 
@@ -1515,11 +1517,12 @@ sum of covalent radii. ``bootstrap_per_molecule`` defaults to 8 or
 ``seed_size``, whichever is smaller. ``max_atoms`` optionally caps the count
 including explicit hydrogens.
 
-Embedding takes most of the time. For a large collection, set ``threads`` to the
-number of CPU cores you want to use. ALF prepares that many molecules at a time,
-each in its own process. The default is 1, and the seeds are the same for any
-value. If you call ``prepare_rdkit_collection`` from a script with ``threads``
-above 1, put the call under ``if __name__ == "__main__":``.
+For a large collection, set ``processes`` to the number of molecules to prepare
+at once. Each worker uses up to ``threads`` RDKit threads for embedding one
+molecule. Both settings are positive integers and default to 1. Keep their
+product within your CPU allocation. For multiple processes, use the command
+above or call ``prepare_rdkit_collection`` from an importable script under
+``if __name__ == "__main__":``. Leave ``processes`` at 1 for interactive use.
 
 RDKit can't prepare every molecule. Strained cages and some metal compounds, for
 example, may have no reference it can embed or too few geometries that pass the
@@ -1531,7 +1534,9 @@ conformers fails. ``panel_manifest.json`` lists each one with its ``split`` and
 lost. Check these counts, because ALF doesn't replace the missing molecules. The
 other molecules keep the seeds they would have without the failed ones.
 Preparation still stops if no training molecule is left, or for a mistake in the
-settings or the ``molecules`` list.
+settings or the ``molecules`` list. A worker crash, a file cleanup error or
+a keyboard interrupt also stops preparation. On POSIX, Ctrl-C can take
+effect after the current embedding call finishes.
 
 In the generated directory, ``builder_config.json`` contains only training
 seeds. ``panel_manifest.json`` records seed and reference files for every split,
