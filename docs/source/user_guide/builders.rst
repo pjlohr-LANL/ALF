@@ -1515,6 +1515,18 @@ sum of covalent radii. ``bootstrap_per_molecule`` defaults to 8 or
 ``seed_size``, whichever is smaller. ``max_atoms`` optionally caps the count
 including explicit hydrogens.
 
+RDKit can't prepare every molecule. Strained cages and some metal compounds, for
+example, may have no reference it can embed or too few geometries that pass the
+screen. By default, preparation stops at the first molecule that fails and writes
+nothing. For a large collection, set ``skip_failed_molecules`` to ``true`` to
+prepare the others. A molecule is left out completely if any of its reference
+conformers fails. ``panel_manifest.json`` lists each one with its ``split`` and
+``reason`` under ``skipped_molecules``, and the command prints how many each split
+lost. Check these counts, because ALF doesn't replace the missing molecules. The
+other molecules keep the seeds they would have without the failed ones.
+Preparation still stops if no training molecule is left, or for a mistake in the
+settings or the ``molecules`` list.
+
 In the generated directory, ``builder_config.json`` contains only training
 seeds. ``panel_manifest.json`` records seed and reference files for every split,
 file fingerprints, and the generated ``alf_configuration``. Use the ``master``

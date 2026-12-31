@@ -502,6 +502,12 @@ Building And Labeling Structures
   past molecule IDs it may have used. ``--test_builder`` reports how many
   structures repeat a source frame. The default, ``"deterministic_hash"``,
   can repeat frames.
+- Prepare a large SMILES collection even if RDKit can't prepare every
+  molecule. Set ``skip_failed_molecules`` to ``true`` in the collection
+  configuration to leave out the ones that fail.
+  ``panel_manifest.json`` lists them with the reasons. By default, the first
+  failure still stops the preparation. ALF checks the collection's settings
+  before it prepares any molecule.
 - Use ``ase_calculator_task`` with the ``ams`` extra to label molecules with
   ADF or fully periodic cells with BAND, including stress. The PLAMS adapter
   passes each structure's charge and multiplicity and checks electronic

@@ -896,6 +896,77 @@ def test_rdkit_collection_rejects_duplicate_molecules_across_splits(tmp_path):
     assert not output.exists()
 
 
+@pytest.fixture
+def unpreparable(monkeypatch):
+    """Make preparation fail for the molecules added to this set, from their second reference conformer on."""
+    pytest.importorskip('rdkit')
+    failing, finished, generate_pool = set(), set(), seed.generate_pool
+
+    def fail_after_one_conformer(settings, context):
+        if settings['smiles'] in failing & finished:
+            raise RuntimeError('KDG ladder stratum could not meet its quota')
+        finished.add(settings['smiles'])
+        return generate_pool(settings, context)
+
+    monkeypatch.setattr(seed, 'generate_pool', fail_after_one_conformer)
+    return failing
+
+
+#: Butanol and pentane have several reference conformers, so one can be finished when a later one fails.
+COLLECTION = {'molecules': ['CCCCO', 'C=O', {'smiles': 'CCCCC', 'split': 'holdout'}],
+              'pool_size': 6, 'seed_size': 2, 'max_conformers': 2}
+
+
+def test_rdkit_collection_skips_failed_molecules_and_lists_them_with_their_reasons(tmp_path, unpreparable, capsys):
+    unpreparable.update(['CCCCO', 'CCCCC'])
+    path, output = tmp_path / 'collection.json', tmp_path / 'run'
+    path.write_text(json.dumps({**COLLECTION, 'skip_failed_molecules': True}))
+    assert seed.main(['--config', str(path), '--output-dir', str(output)]) == 0
+    assert 'could not be prepared: 1 train, 1 holdout.' in capsys.readouterr().out
+
+    report = json.loads((output / 'panel_manifest.json').read_text())
+    assert [(row['smiles'], row['split'], row['reason']) for row in report['skipped_molecules']] == [
+        ('CCCCO', 'train', 'KDG ladder stratum could not meet its quota'),
+        ('CCCCC', 'holdout', 'KDG ladder stratum could not meet its quota')]
+    # The run it describes is the one a panel without the failed molecules gives, with nothing left of them on disk.
+    alone = seed.prepare_rdkit_collection({**COLLECTION, 'molecules': ['C=O']}, tmp_path / 'alone')
+    assert report['molecules'] == alone['molecules'] and len(alone['molecules']) == 1
+    assert report['alf_configuration'] == alone['alf_configuration']
+    prepared, expected = ({path.relative_to(root) for path in root.rglob('*.h5')} for root in (output, tmp_path / 'alone'))
+    assert prepared == expected and expected
+    assert 'skipped_molecules' not in alone and 'skip_failed_molecules' not in alone['settings']
+
+
+@pytest.mark.parametrize('skip, message', [
+    (None, 'failed for CCCCO: KDG ladder.*\n.*skip_failed_molecules'),
+    (False, 'failed for CCCCO: KDG ladder.*\n.*skip_failed_molecules'),
+    (True, 'every training molecule.*CCCCO: KDG ladder'),
+])
+def test_rdkit_collection_stops_at_a_failed_molecule_unless_skipping_it_leaves_one_to_train_on(
+        tmp_path, unpreparable, skip, message):
+    unpreparable.add('CCCCO')
+    config = {**COLLECTION, 'molecules': ['CCCCO', {'smiles': 'CCCCC', 'split': 'holdout'}]}
+    if skip is not None:
+        config['skip_failed_molecules'] = skip
+    with pytest.raises(ValueError, match=message):
+        seed.prepare_rdkit_collection(config, tmp_path / 'run')
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('change, message', [
+    ({'skip_failed_molecules': 'yes'}, "skip_failed_molecules must be true or false, not 'yes'"),
+    ({'geometry_screen': {'min_distance': .7}}, 'geometry_screen contains unknown settings'),
+    ({'torsion_scales': [0.]}, 'All ladder scale lists must have the same length'),
+    ({'molecules': ['C=O', 'not a molecule']}, 'Expected one connected molecule'),
+])
+def test_rdkit_collection_does_not_skip_molecules_over_a_mistake_in_its_configuration(
+        tmp_path, monkeypatch, change, message):
+    pytest.importorskip('rdkit')
+    monkeypatch.setattr(seed, '_prepare_molecule', lambda *args: pytest.fail('prepared a molecule first'))
+    with pytest.raises(ValueError, match=message):
+        seed.prepare_rdkit_collection({**COLLECTION, 'skip_failed_molecules': True, **change}, tmp_path / 'run')
+
+
 @pytest.mark.parametrize("periodic", [None, False, True])
 def test_cfg_loader_keeps_the_file_s_periodicity_unless_told_otherwise(tmp_path, periodic):
     from parsl.app.errors import RemoteExceptionWrapper
