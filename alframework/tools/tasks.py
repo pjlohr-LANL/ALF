@@ -126,9 +126,9 @@ def configured_executor(name):
 
 def role_app(function, executors):
     """A Parsl app running ``function`` on ``executors``: for an app the coordinator makes at startup around a
-    configured task, which runs where that task does."""
+    configured task, which runs where that task does. A plain ``@python_app`` has ``executors`` ``'all'``."""
     import parsl
-    return parsl.python_app(executors=list(executors))(function)
+    return parsl.python_app(executors=executors if executors == 'all' else list(executors))(function)
 
 
 def _annotate(function, declares, validate_config, label_settings=None, wrapped_settings=None):

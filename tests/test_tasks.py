@@ -11,7 +11,7 @@ from alframework.tools import tasks
 from alframework.tools.capabilities import declared
 from alframework.tools.preflight import bind_task
 from alframework.tools.tasks import (ROLES, Role, alf_join_task, alf_task, executor_label, executor_stages,
-                                     relabel_executors, role)
+                                     relabel_executors, role, role_app)
 from tests.helpers.driver import loaded_parsl
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +90,17 @@ def test_a_configured_standby_executor_joins_the_tasks_executor():
     assert bind_task('tests.test_tasks.labeler_task', {'alf_QM_executor': object()}).executors == ['alf_QM_executor']
     with pytest.raises(ValueError, match="unconfigured Parsl executors \\['alf_QM_executor'\\]"):
         bind_task('tests.test_tasks.labeler_task', {'alf_QM_standby_executor': object()})
+
+
+def test_role_app_runs_a_helper_where_its_task_runs_even_on_every_executor():
+    import parsl
+
+    def helper():
+        return None
+
+    assert role_app(helper, labeler_task.executors).executors == ['alf_QM_executor']
+    anywhere = parsl.python_app(helper)
+    assert role_app(helper, anywhere.executors).executors == anywhere.executors == 'all'
 
 
 def test_a_failed_alf_task_frees_its_frames_before_the_error_leaves_it(monkeypatch):
