@@ -382,6 +382,11 @@ choose a ``training_selection.method``.
 
 For a custom selector, set ``method`` to the function's dotted import path.
 
+Radial descriptors use a spatial search over periodic images. Euclidean
+``"fps"`` screens candidates in each round and gathers feature vectors in
+blocks. ``"environments"`` checks close matches directly to distinguish
+environments whose features share a large offset.
+
 For gap-stratified minibatch sampling in excited-state HIPPYNN, set
 ``minibatch_sampling.method`` to ``"gap_stratified"`` and supply ``pair``,
 ``gap_edges_eV`` and ``gap_weights`` in the same block. The weights set target

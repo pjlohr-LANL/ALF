@@ -5,6 +5,7 @@ import pytest
 from ase import Atoms
 from ase.neighborlist import neighbor_list
 
+from alframework.tools.farthest_point import farthest_point_order
 from alframework.tools.structure_features import atom_vectors, feature_matrix, validate_features
 
 
@@ -53,6 +54,20 @@ def test_radial_features_are_invariant_under_periodic_wrapping_and_atom_permutat
     result = feature_matrix([frame, moved], features, species=(1, 8))
     assert result.shape == (2, 48) and result[0].max() > 0
     np.testing.assert_allclose(result[1], result[0], atol=1e-12)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('cell', [[[4, 0, 0], [3, 3.5, 0], [-2, 3, 5]], [[4, 0, 0], [4, 0, 0], [0, 0, 0]]],
+                         ids=['skewed', 'singular'])
+def test_nonperiodic_radial_features_and_fps_ties_ignore_the_cell(cell):
+    free = Atoms('HO', positions=[[1, 2, 3], [1.2, 3.4, 4.2]])
+    boxed = free.copy()
+    boxed.set_cell(cell)
+    reference = Atoms('HO', positions=[[0, 0, 0], [2.5, 1.5, 0.7]])
+    vectors = feature_matrix([free, boxed, reference], validate_features({'method': 'radial'}), species=(1, 8))
+    assert not np.array_equal(vectors[0], vectors[2])
+    np.testing.assert_array_equal(vectors[0], vectors[1])
+    np.testing.assert_array_equal(farthest_point_order(vectors, 3, initial=[2]), [2, 0, 1])
 
 
 @pytest.mark.science

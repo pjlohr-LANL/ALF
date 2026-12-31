@@ -314,7 +314,8 @@ alone and need no extra packages.
 
 * ``{"method": "radial"}`` works across compositions. For each atom, ALF sums
   contributions from neighbors by element and distance, including periodic
-  images within ``cutoff`` (positive, default 5 Å). It uses ``radial_bins``
+  images within ``cutoff`` (positive, default 5 Å). For nonperiodic structures
+  it uses Cartesian coordinates and ignores the cell. It uses ``radial_bins``
   Gaussian functions (default 12, minimum 2) evenly spaced from zero through
   the cutoff, with a smooth cosine taper. ``pooling`` is fixed at
   ``"element_mean"``. ALF averages the vectors separately for centers of each
@@ -350,9 +351,10 @@ receives the selected frames in their original order.
 
 For each new selection, ALF computes the *N* × *D* feature matrix in memory
 for all *N* training frames with *D* features each. If all frames fit, ALF
-skips the search. Otherwise it updates the nearest distances in batches,
-without storing all pairwise frame distances. For the built-in metrics, the
-search cost scales as *N* × *K* × *D* for *K* selected frames.
+skips the search. Otherwise it updates the nearest distances in batches.
+Euclidean FPS skips rows that cannot be closer to the new frame and reads the
+remaining vectors in blocks to limit temporary memory. For the built-in
+metrics, the search cost scales as *N* × *K* × *D* for *K* selected frames.
 
 .. _training-environments:
 
@@ -440,8 +442,10 @@ frame budget and prioritizes new environments within each set.
 
 Each member computes descriptors in one CPU process. The cost of comparing
 vectors grows with the number of atoms times the number of environments.
-ALF processes atoms in blocks and retains one vector per environment. If it
-finds more than 50,000 environments, it stops with an error. Increase
+ALF processes atoms in blocks and retains one vector per environment. It
+checks close matches by subtracting the vectors directly, so a large shared
+offset in custom features does not hide small differences. If it finds more
+than 50,000 environments, it stops with an error. Increase
 ``tolerance`` to reduce the number of groups. If all frames fit the limit,
 ALF checks the descriptor on the first frame only.
 

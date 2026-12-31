@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from alframework.tools import farthest_point
 from alframework.tools.farthest_point import farthest_point_order
 
 
@@ -26,12 +27,25 @@ def test_cosine_distinguishes_directions_and_handles_a_zero_centroid():
 
 
 @pytest.mark.science
-def test_fps_order_does_not_change_when_every_feature_shares_a_large_offset():
+@pytest.mark.parametrize('initial, budget', [((), 256), ((9, 4), 35)])
+def test_fps_matches_direct_distances_including_ties_and_large_offsets(initial, budget):
     # Squares near 1e16 carry rounding errors as large as these distances, and the integer grid has many ties.
     features = np.random.default_rng(2).integers(0, 10, (64, 3)).astype(float)
-    order = farthest_point_order(features, 64)
-    assert sorted(order) == list(range(64))
-    np.testing.assert_array_equal(farthest_point_order(features + 1e8, 64), order)
+    costs = 1 + np.arange(len(features)) % 4
+    # Independently recompute every eligible row's nearest distance from scratch at each draw.
+    distances = np.linalg.norm(features[:, None] - features[None, :], axis=2)
+    expected = list(initial) or [np.linalg.norm(features - features.mean(axis=0), axis=1).argmin()]
+    remaining = budget - costs[expected].sum()
+    while (eligible := [i for i in range(len(costs)) if i not in expected and costs[i] <= remaining]):
+        row = max(eligible, key=lambda i: distances[i, expected].min())
+        expected.append(row)
+        remaining -= costs[row]
+    assert len(expected) > len(initial)
+    if not initial:
+        assert sorted(expected) == list(range(len(features)))
+    for offset in (0, 1e8):
+        order = farthest_point_order(features + offset, len(features), costs=costs, budget=budget, initial=initial)
+        np.testing.assert_array_equal(order, expected)
 
 
 def vertical(features, reference):
@@ -65,6 +79,24 @@ def test_distance_queries_work_in_blocks(monkeypatch):
     selected = farthest_point_order(np.arange(size)[:, None], 2, metric=f'{__name__}.vertical')
     assert list(selected) == [10000, 0]
     assert max(rows for rows, cols in shapes) < size and all(cols == 1 for rows, cols in shapes)
+
+
+def test_euclidean_fps_limits_feature_copies_even_when_all_rows_pass_the_screen(monkeypatch):
+    # Identical rows pass the screen at every step. Check the backing allocation as well as the slice size.
+    features = np.ones((20_001, 3))
+    euclidean = farthest_point._euclidean
+    copies = []
+
+    def measure(block, reference):
+        allocation = block
+        while isinstance(allocation.base, np.ndarray):
+            allocation = allocation.base
+        copies.append(0 if np.shares_memory(block, features) else allocation.nbytes)
+        return euclidean(block, reference)
+
+    monkeypatch.setattr(farthest_point, '_euclidean', measure)
+    np.testing.assert_array_equal(farthest_point_order(features, 3, initial=[0]), [0, 1, 2])
+    assert copies and max(copies) < features.nbytes // 2
 
 
 def test_over_budget_rows_never_become_distance_references():

@@ -2,7 +2,7 @@
 
 Training consumes one ASE structure at a time. All rows use the same element channels, including
 zero-filled channels for species missing from a structure. The radial basis runs on NumPy arrays
-or the sampler's device tensors without importing a model backend here.
+or the sampler's device tensors without importing a model backend here. The neighbor search imports SciPy locally.
 """
 
 import math
@@ -40,10 +40,16 @@ def radial_weights(distances, centers, cutoff, *, backend=np):
 def _neighbors(atoms, cutoff):
     """Return both orders of every pair closer than ``cutoff``, including periodic images, and their distances.
 
-    A KD-tree over the atoms and the images within reach of the cell takes a fraction of the time of ASE's
-    neighbor list, which dominated the cost of the descriptors.
+    A KD-tree searches the atoms and periodic images within reach of the cell. For isolated structures, use
+    the original Cartesian coordinates so an unused cell cannot break ties between identical geometries.
     """
     from scipy.spatial import cKDTree
+
+    if not atoms.pbc.any():
+        first, second = cKDTree(atoms.positions).query_pairs(cutoff, output_type='ndarray').T
+        distances = np.linalg.norm(atoms.positions[first] - atoms.positions[second], axis=1)
+        keep = distances < cutoff
+        return np.r_[first[keep], second[keep]], np.r_[second[keep], first[keep]], np.tile(distances[keep], 2)
 
     cell = atoms.cell.complete().array
     to_fractions = np.linalg.inv(cell)
@@ -72,6 +78,10 @@ def _radial(atoms, channels, n_species, centers, cutoff):
     for start in range(0, len(rows), block_size):
         block = slice(start, start + block_size)
         weights = radial_weights(distances[block], centers, cutoff)
+        if not atoms.pbc.any():
+            # Preserve the order of additions for molecular descriptors across block boundaries.
+            np.add.at(values, rows[block], weights)
+            continue
         for k in range(len(centers)):
             values[:, k] += np.bincount(rows[block], weights[:, k], len(values))
     return values.reshape(len(atoms), -1)
@@ -89,7 +99,7 @@ def _channels(atoms, elements, source):
         validate_geometry(atoms)
     except ValueError as exc:
         raise ValueError(f'{source} needs a valid structure. {exc}') from exc
-    if not atoms.pbc.all():
+    if atoms.pbc.any() and not atoms.pbc.all():
         # ASE completes unset cell vectors, so a missing periodic vector would create spurious neighbors.
         present = atoms.cell.any(axis=1)
         if (atoms.pbc & ~present).any() or (present.any() and np.linalg.matrix_rank(atoms.cell) != present.sum()):
