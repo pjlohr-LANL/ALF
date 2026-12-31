@@ -178,7 +178,13 @@ def _reference_context(settings):
 
 
 def widened_bounds_matrix(molecule, centers, settings, level):
-    """Reference-centred 1–2/1–3 intervals and widened heavy 1–4 intervals."""
+    """Reference-centred 1–2/1–3 intervals and widened heavy 1–4 intervals.
+
+    RDKit's 1–4 and longer intervals assume its ideal bond angles, so at small distortions they can contradict the
+    reference's own angles and leave no solution. Only then, every interval is widened to include the reference's
+    distance, which the reference itself always solves. Levels RDKit can already solve keep their intervals, so
+    their seeds stay reproducible.
+    """
     Chem, _ = import_rdkit(RDKIT_FEATURE)
     from rdkit import DistanceGeometry
     from rdkit.Chem import rdDistGeom
@@ -206,6 +212,12 @@ def widened_bounds_matrix(molecule, centers, settings, level):
         center = centers[first, second]
         half_width = max(.5 * (upper - lower), settings[key][level] * center)
         bounds[second, first], bounds[first, second] = center - half_width, center + half_width
+    smoothed = bounds.copy()  # Smoothing works in place, even when it fails.
+    if DistanceGeometry.DoTriangleSmoothing(smoothed):
+        return smoothed
+    first, second = np.triu_indices(len(bounds), 1)
+    bounds[second, first] = np.minimum(bounds[second, first], centers[first, second])
+    bounds[first, second] = np.maximum(bounds[first, second], centers[first, second])
     if not DistanceGeometry.DoTriangleSmoothing(bounds):
         raise RuntimeError(f'Triangle smoothing failed for ladder level {level}.')
     return bounds

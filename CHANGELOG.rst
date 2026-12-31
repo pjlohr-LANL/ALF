@@ -627,6 +627,11 @@ Builders And Reaction Paths
   ``[*]/C=C/[*]``, ended the builder process without a message. Labels of
   such chains are right for the structures that were built. Units without
   this stereochemistry build the same boxes.
+- RDKit seed preparation handles molecules whose relaxed reference bends away
+  from RDKit's ideal angles. Dimethyl carbonate, some conformers of other
+  carbonates and some fused ring systems stopped with ``Triangle smoothing
+  failed for ladder level 0``, and one such molecule stopped a whole SMILES
+  collection. Molecules that could be prepared keep the same seeds.
 - The reactive builder displaces every structure differently. It applied one
   fixed set of displacements, so each reaction gave the same few structures
   however often it was built. ``rattle_stdev_A`` sets their size, 0.001 Å by

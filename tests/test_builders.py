@@ -721,6 +721,34 @@ def test_rdkit_polar_hydrogen_bounds_are_wider(tmp_path):
     assert polar[1, 0] < ordinary[1, 0]
 
 
+def test_rdkit_distance_bounds_include_a_reference_that_rdkit_s_ideal_angles_rule_out(tmp_path):
+    """Relaxing dimethyl carbonate bends its angles enough that RDKit's longer intervals contradict them."""
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+
+    molecule = Chem.AddHs(Chem.MolFromSmiles("COC(=O)OC"))
+    conformers, _ = seed._reference_conformers(molecule, 1, 1, 1)
+    reference = tmp_path / "reference.mol"
+    Chem.MolToMolFile(molecule, str(reference), confId=conformers[0])
+    config = seed.resolve_config(
+        {"smiles": "COC(=O)OC", "reference_geometry": str(reference), "pool_size": 12, "seed_size": 6}
+    )
+    context = seed._reference_context(config)
+    centers = context["centers"]
+    first, second = np.triu_indices(len(centers), 1)
+
+    def reference_is_allowed(level):
+        bounds = seed.widened_bounds_matrix(context["molecule"], centers, config, level)
+        distances = centers[first, second]
+        return np.all((bounds[second, first] <= distances + 1e-6) & (distances <= bounds[first, second] + 1e-6))
+
+    assert reference_is_allowed(0)
+    assert not reference_is_allowed(5)  # RDKit can solve this level as it is, so its intervals are kept.
+    frames, strata, _ = seed.generate_pool(config, context)
+    assert strata[:, 0].tolist() == np.repeat(np.arange(6), 2).tolist()
+    assert np.isfinite(frames).all()
+
+
 def test_rdkit_rejects_same_elements_with_different_topology():
     pytest.importorskip("rdkit")
     config = {**example_config("keto"), "reference_geometry": "enol.xyz"}
