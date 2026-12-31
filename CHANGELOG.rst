@@ -485,6 +485,13 @@ Building And Labeling Structures
   multiplicity to the labeler. Preview both examples in
   ``examples/structure_builders``. Set ``architector_python`` to run
   Architector and its xTB bindings in a separate environment.
+- Keep nonbonded atoms apart in molecules prepared with RDKit and during
+  their dynamics. ``geometry_screen.vdw_clearance`` and
+  ``topology_check.vdw_clearance`` reject frames in which atoms three or more
+  bonds apart come closer than a fraction of their summed van der Waals
+  radii. The other limits scale covalent radii and let two nonbonded
+  hydrogens approach to about 0.8 Å. At ``0.5`` they stay 1.2 Å apart. Both
+  are off by default.
 - Use ``adaptive_builder_task`` to favor recipes that send more frames to
   QM per trial. Recipes can change a builder's settings or select different
   builders. Use factors to adjust choices independently. ALF records

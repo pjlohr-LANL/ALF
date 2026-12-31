@@ -1,6 +1,11 @@
-"""Chemical symbols and atomic numbers, converted for whole arrays at once."""
+"""Chemical symbols, atomic numbers and van der Waals radii, looked up for whole arrays at once."""
 
 import numpy as np
+from ase.data import chemical_symbols
+from ase.data.vdw_alvarez import vdw_radii as _ALVAREZ_RADII
+
+#: The largest tabulated van der Waals radius, in Å: how far a ``vdw_clearance`` check can reach.
+MAX_VDW_RADIUS = float(np.nanmax(_ALVAREZ_RADII))
 
 
 def symbol_text(value):
@@ -31,3 +36,24 @@ def atomic_numbers_of(values):
     distinct, inverse = np.unique(array.ravel(), return_inverse=True)
     numbers = np.array([atomic_numbers[symbol_text(symbol)] for symbol in distinct], dtype=np.int64)
     return numbers[inverse].reshape(array.shape)
+
+
+def vdw_radii(numbers):
+    """Alvarez's van der Waals radii (Dalton Trans. 2013, as ASE tabulates them) of ``numbers``, in Å."""
+    radii = _ALVAREZ_RADII[numbers]
+    if not np.isfinite(radii).all():
+        missing = sorted({chemical_symbols[number] for number in np.asarray(numbers)[~np.isfinite(radii)]})
+        raise ValueError(f'vdw_clearance needs van der Waals radii, which ASE does not tabulate for {missing}; '
+                         'set vdw_clearance to 0 for structures with these elements')
+    return radii
+
+
+def vdw_clearance(value, name='vdw_clearance', default=None):
+    """The validated fraction of summed van der Waals radii that nonbonded atom pairs clear: ``default`` when unset,
+    or None for 0, which keeps the covalent clearances alone."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(f'{name} must be a number from 0 to 1, where 0 keeps only the covalent clearances, '
+                         f'not {value!r}')
+    return float(value) or None

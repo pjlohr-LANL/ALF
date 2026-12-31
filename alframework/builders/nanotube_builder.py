@@ -33,14 +33,15 @@ from scipy.spatial import Delaunay, QhullError, cKDTree
 from alframework.tools.files import resolve_path
 from alframework.tools.config import finite_float, integer, value_range
 from alframework.builders.ligand_placement import (
-    DEFAULT_ARRANGEMENT_ATTEMPTS, DEFAULT_PLACEMENT_ATTEMPTS, LIGAND_DEFAULTS, AdsorbateSampling,
+    DEFAULT_ARRANGEMENT_ATTEMPTS, DEFAULT_PLACEMENT_ATTEMPTS, DEFAULT_VDW_CLEARANCE, LIGAND_DEFAULTS, AdsorbateSampling,
     SiteFractionSampling, draw_composition, draw_site_composition, eligible_surface_atoms,
-    failing_anchor, place_ligands, prepare_adsorbates, vdw_clearance,
+    failing_anchor, place_ligands, prepare_adsorbates,
 )
 from alframework.builders.point_defects import (
     check_multiplicity, defect_requests, draw_substitutions, draw_vacancies, electronic_state,
 )
 from alframework.builders.rng import builder_rng, builder_seed, seeded_rng
+from alframework.tools.elements import vdw_clearance
 from alframework.tools.geometry import minimum_distance, periodic_gaps
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.tasks import alf_task
@@ -448,7 +449,7 @@ def _prepare_tube(config, sheet, master_directory):
         depth=finite_float(config.get('surface_depth_A', 1), 'surface_depth_A', minimum=0),
         decorate=decorate, placements=placements, counts=counts, sampling=sampling,
         gap=finite_float(config.get('inter_adsorbate_gap_A', 0.1), 'inter_adsorbate_gap_A', minimum=0),
-        vdw=vdw_clearance(config.get('vdw_clearance')),
+        vdw=vdw_clearance(config.get('vdw_clearance'), default=DEFAULT_VDW_CLEARANCE),
         tries=integer(config.get('max_placement_attempts', DEFAULT_PLACEMENT_ATTEMPTS), 'max_placement_attempts',
                       minimum=1),
         arrangements=integer(config.get('max_arrangement_attempts', DEFAULT_ARRANGEMENT_ATTEMPTS),

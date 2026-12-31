@@ -139,6 +139,7 @@ def test_changed_topology_reference_is_noticed(tmp_path):
         ({"bond_max_scale": 0.99}, "bond scales"),
         ({"connectivity_scale": 0.0}, "connectivity_scale"),
         ({"connectivity_scale": np.inf}, "finite"),
+        ({"vdw_clearance": 1.5}, r"topology_check\.vdw_clearance must be a number from 0 to 1"),
         ({"reference_charge": 0.5}, "integer"),
         ({"unexpected": 1}, "Unknown"),
     ],
@@ -148,6 +149,7 @@ def test_changed_topology_reference_is_noticed(tmp_path):
         "bond_max_below_one",
         "zero_connectivity",
         "infinite_connectivity",
+        "vdw_clearance_above_one",
         "fractional_charge",
         "unknown_key",
     ],
@@ -243,6 +245,55 @@ def test_topology_rejects_a_new_bond():
 
     assert not result.valid
     assert result.reason == "topology_extra_bond"
+
+
+def _facing_hydrogens(contact):
+    """H-C-C-C-H bent into a U whose two hydrogens are ``contact`` Å apart; the rest stays clear of any limit."""
+    half = contact / 2
+    positions = [[-half, 1.0, 0], [-1.25, 0.6, 0], [0, -0.3, 0], [1.25, 0.6, 0], [half, 1.0, 0]]
+    atoms = Atoms("HCCCH", positions=positions)
+    atoms.set_array("topology_atom_ids", np.arange(5))
+    bonds = ((0, 1), (1, 2), (2, 3), (3, 4))
+    lengths = tuple(float(np.linalg.norm(atoms.positions[i] - atoms.positions[j])) for i, j in bonds)
+    return atoms, dict(atomic_numbers=(1, 6, 6, 6, 1), bonds=bonds, bond_lengths=lengths, connectivity_scale=1.0)
+
+
+def test_vdw_clearance_rejects_nonbonded_hydrogens_that_covalent_radii_allow():
+    """Hydrogen's van der Waals radius is 1.20 Å, so a clearance of 0.5 keeps nonbonded hydrogens 1.20 Å apart."""
+    for contact, valid in ((1.21, True), (1.19, False)):
+        atoms, values = _facing_hydrogens(contact)
+        without = topology.validate_fixed_topology(atoms, _reference_topology(**values))
+        assert without.valid and not any("vdw" in key for key in without.metrics)
+        result = topology.validate_fixed_topology(atoms, _reference_topology(**values, vdw_clearance=0.5))
+        assert result.valid is valid
+        assert result.metrics["topology_min_vdw_ratio"] == pytest.approx(contact / 2.4)
+    assert result.reason == "topology_vdw_clearance"
+    assert result.violations == (
+        {
+            "kind": "topology_vdw_clearance",
+            "atom_indices": [0, 4],
+            "distance_A": pytest.approx(1.19),
+            "minimum_distance_A": pytest.approx(1.20),
+        },
+    )
+
+
+def test_vdw_clearance_skips_atoms_that_bonds_and_angles_hold_together():
+    """Carbon's radius is 1.77 Å. The U's C1-C3 distance of 2.5 Å would fail a clearance of 0.8 (2.83 Å)."""
+    first, second, limits = topology.clearance_limits((1, 6, 6, 6, 1), ((0, 1), (1, 2), (2, 3), (3, 4)), 0.8)
+    assert list(zip(first.tolist(), second.tolist())) == [(0, 3), (0, 4), (1, 4)]
+    np.testing.assert_allclose(limits, [0.8 * 2.97, 0.8 * 2.40, 0.8 * 2.97])
+    apart = topology.clearance_limits((1, 1, 8), ((0, 1),), 0.5)  # Atoms of separate molecules are included.
+    assert [array.tolist() for array in apart[:2]] == [[0, 1], [2, 2]]
+
+
+def test_a_reference_that_breaks_its_own_vdw_clearance_is_refused_by_name(tmp_path):
+    pytest.importorskip("rdkit")
+    path = tmp_path / "peroxide.xyz"  # Planar hydrogen peroxide, its two hydrogens 1.72 Å apart.
+    path.write_text("4\n\nO 0 0 0\nO 1.45 0 0\nH -0.135 0.96 0\nH 1.585 0.96 0\n")
+    assert topology.load_reference_topology(_topology_config(path, vdw_clearance=0.7)).vdw_clearance == 0.7
+    with pytest.raises(ValueError, match=r"vdw_clearance 0\.75: atoms 2 and 3 \(H and H\) are 1\.72 Å .* 1\.80 Å"):
+        topology.load_reference_topology(_topology_config(path, vdw_clearance=0.75))
 
 
 def test_topology_rejects_wrong_element_or_nan_coordinates():

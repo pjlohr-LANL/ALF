@@ -30,13 +30,13 @@ from pathlib import Path
 import numpy as np
 from ase import Atoms
 from ase.data import atomic_numbers, chemical_symbols, covalent_radii
-from ase.data.vdw_alvarez import vdw_radii as _ALVAREZ_RADII
 from ase.geometry import find_mic
 from ase.io import read
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 from alframework.tools.config import finite_float, integer
+from alframework.tools.elements import MAX_VDW_RADIUS, vdw_radii
 from alframework.tools.files import file_key, resolve_path
 from alframework.tools.molecular_topology import import_rdkit
 
@@ -266,35 +266,13 @@ LIGAND_DEFAULTS = {'mode': 'binding_sites', 'site_types': ['ontop']}
 #: on different molecules keep apart.
 DEFAULT_VDW_CLEARANCE = 0.5
 
-def vdw_clearance(value, name='vdw_clearance'):
-    """The validated fraction of summed van der Waals radii that nonbonded atom pairs clear: the default when unset,
-    or None for 0, which keeps the covalent clearances alone."""
-    if value is None:
-        return DEFAULT_VDW_CLEARANCE
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or not 0 <= value <= 1:
-        raise ValueError(f'{name} must be a number from 0 to 1, where 0 keeps only the covalent clearances, '
-                         f'not {value!r}')
-    return float(value) or None
-
-#: The largest tabulated van der Waals radius, in Å: how far a ``vdw_clearance`` check can reach.
-MAX_VDW_RADIUS = float(np.nanmax(_ALVAREZ_RADII))
-
-def _vdw_radii(numbers):
-    """Alvarez's van der Waals radii (Dalton Trans. 2013, as ASE tabulates them) of ``numbers``, in Å."""
-    radii = _ALVAREZ_RADII[numbers]
-    if not np.isfinite(radii).all():
-        missing = sorted({chemical_symbols[number] for number in np.asarray(numbers)[~np.isfinite(radii)]})
-        raise ValueError(f'vdw_clearance needs van der Waals radii, which ASE does not tabulate for {missing}; '
-                         'set vdw_clearance to 0 for structures with these elements')
-    return radii
-
 def pair_clearance(first, second, gap, vdw=None):
     """How far apart, in Å, atoms of atomic numbers ``first`` and ``second`` (broadcast together) on different
     molecules keep: their summed covalent radii plus ``gap``, and at least ``vdw`` times their summed van der Waals
     radii when ``vdw`` is set."""
     clearance = covalent_radii[first] + covalent_radii[second] + gap
     if vdw is not None:
-        clearance = np.maximum(clearance, vdw * (_vdw_radii(first) + _vdw_radii(second)))
+        clearance = np.maximum(clearance, vdw * (vdw_radii(first) + vdw_radii(second)))
     return clearance
 
 @dataclass(frozen=True)

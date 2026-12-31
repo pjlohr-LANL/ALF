@@ -767,6 +767,11 @@ refuse them at startup.
    * - ``topology_check.connectivity_scale``
      - Required. Two atoms that aren't bonded in the reference count as a new bond
        when they come within this multiple of the sum of their covalent radii.
+   * - ``topology_check.vdw_clearance``
+     - Optional. Also ends a trajectory when two atoms three or more bonds apart, or in
+       separate molecules, come closer than this fraction, from 0 to 1, of the sum of
+       their van der Waals radii. Off by default and at ``0``. See
+       :ref:`samplers-vdw-clearance`.
    * - ``max_force_cutoff``
      - Largest allowed force on any atom, in eV/Angstrom, using the ensemble-mean
        forces from unbiased predictions. In excited-state mode, it applies to every
@@ -782,6 +787,44 @@ same trajectory stay eligible if ``"trajectory_policy": "continue"`` kept them i
 cohort; see :doc:`acquisition`. A run whose screens reject many trajectories can retrain
 after each round of trajectories rather than a number of labels, so the rejections
 don't hold it back; see :ref:`batching-retraining`.
+
+.. _samplers-vdw-clearance:
+
+Keeping Nonbonded Atoms Apart
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Hydrogen's covalent radius is small, so with a ``connectivity_scale`` of 1.25 two
+nonbonded hydrogens count as a new bond only below 0.78 Å, close to the length of an
+H–H bond. A model that hasn't learned their repulsion can push them nearly that close.
+Raising ``connectivity_scale`` isn't a remedy, because it applies to every pair and soon
+rejects the ends of ordinary C–C–C angles.
+
+``vdw_clearance`` uses the `Alvarez radii <https://doi.org/10.1039/C3DT50599E>`_ that ASE
+tabulates and skips atoms one or two bonds apart. At ``0.5`` it keeps these distances:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * - H···H
+     - H···O
+     - H···C
+     - C···C
+   * - 1.20 Å
+     - 1.35 Å
+     - 1.49 Å
+     - 1.77 Å
+
+Start at ``0.5``. Larger values reject real structures, beginning with those that have a
+strong internal hydrogen bond. In zwitterions, where one can be as short as 1.35 Å, use a
+smaller value or leave the setting off. Leave it off to train on close contacts too.
+
+The reference geometry must keep the clearance itself, or sampling stops with an error
+that names the two atoms. A frame that breaks the clearance has the
+``screen_reject_reason`` ``topology_vdw_clearance``.
+
+Bond Check Requirements
+~~~~~~~~~~~~~~~~~~~~~~~
 
 The bond check has these requirements:
 

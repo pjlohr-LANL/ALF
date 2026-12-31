@@ -669,8 +669,10 @@ def test_rdkit_fps_selection_is_deterministic():
         ({"bond_scales": [0.0, float("nan")]}, "bond_scales"),
         ({"angle_scales": [0.0]}, "same length"),
         ({"geometry_screen": {"typo": 1.0}}, "geometry_screen"),
+        ({"geometry_screen": {"vdw_clearance": 2}}, r"geometry_screen\.vdw_clearance must be a number from 0 to 1"),
     ],
-    ids=["seed_larger_than_pool", "boolean_threads", "nan_scale", "mismatched_ladders", "unknown_screen_setting"],
+    ids=["seed_larger_than_pool", "boolean_threads", "nan_scale", "mismatched_ladders", "unknown_screen_setting",
+         "vdw_clearance_above_one"],
 )
 def test_rdkit_rejects_invalid_seed_settings(override, reason):
     with pytest.raises(ValueError, match=reason):
@@ -704,6 +706,44 @@ def test_rdkit_geometry_screen_reports_the_right_failure():
         seed.geometry_failure([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.82, 0.0]], context, screen)
         == "nonbonded_close"
     )
+
+
+def test_rdkit_vdw_clearance_screens_the_pool_and_reaches_the_sampler(tmp_path):
+    """The clearance rejects frames the covalent limits accept, and dynamics from the seeds keeps the same one."""
+    pytest.importorskip("rdkit")
+    from alframework.tools.molecular_topology import load_reference_topology, validate_fixed_topology
+
+    config = {**example_config("keto"), "pool_size": 24, "seed_size": 12, "max_embedding_rounds": 20}
+    screen = config["geometry_screen"]
+    without = seed.prepare_rdkit_seed(config, tmp_path / "without", config_directory=EXAMPLES)
+    assert "vdw_clearance" not in without["settings"]["geometry_screen"]
+    assert "vdw_clearance" not in without["alf_configuration"]["sampler"]["topology_check"]
+
+    report = seed.prepare_rdkit_seed({**config, "geometry_screen": {**screen, "vdw_clearance": 0.72}},
+                                     tmp_path / "with", config_directory=EXAMPLES)
+    assert sum(level["rejection_counts"].get("vdw_clearance", 0) for level in report["embedding"]) > 0
+    sampler = report["alf_configuration"]["sampler"]
+    assert sampler["topology_check"]["vdw_clearance"] == 0.72
+    reference = load_reference_topology(sampler)
+
+    def frames_kept(directory):
+        with h5py.File(directory / "pool.h5") as handle:
+            pool = handle["molecule"]
+            for coordinates in pool["coordinates"][:]:
+                atoms = Atoms([symbol.decode() for symbol in pool["species"][:]], positions=coordinates)
+                atoms.set_array("topology_atom_ids", pool["topology_atom_ids"][:])
+                yield validate_fixed_topology(atoms, reference).valid
+
+    assert all(frames_kept(tmp_path / "with"))
+    assert not all(frames_kept(tmp_path / "without"))
+
+
+def test_rdkit_collection_passes_the_vdw_clearance_to_the_sampler():
+    row = {"split": "train", "molecule_id": "C=O", "reference_path": "reference.mol", "seed_path": "seed.h5"}
+    for screen, expected in ((None, None), ({"vdw_clearance": 0.5}, 0.5)):
+        workflow = seed.collection_workflow_settings([row], seed=0, seed_size=2, bootstrap_per_molecule=1,
+                                                     geometry_screen=screen)
+        assert workflow["sampler"]["topology_check"].get("vdw_clearance") == expected
 
 
 def test_rdkit_polar_hydrogen_bounds_are_wider(tmp_path):
