@@ -279,8 +279,25 @@ def test_one_model_biases_batched_dynamics_with_its_own_uncertainty(engine_name,
 
 
 @pytest.mark.science
-def test_biased_dynamics_conserve_the_biased_energy(engine_name):
+def test_udd_bias_max_limits_each_structure_of_a_batch_by_its_own_uncertainty(engine_name):
+    lengths = np.array([1.5, 1.05, 3.0])
+    options = {"udd_bias_weight": -0.45, "udd_bias_signal": "stretch", "udd_bias_max": 0.1}
+    engine = engine_class(engine_name)(hydrogen(*lengths), StretchUncertainty(), 0.5, [0.0] * 3,
+                                       [np.random.RandomState(i) for i in range(3)], calculator_options=options)
+    unlimited = -0.45 * (lengths - 1) ** 2
+    np.testing.assert_allclose(engine.state.energy.cpu(), 0.5 * (lengths - 0.8) ** 2 + 0.1 * np.tanh(unlimited / 0.1),
+                               atol=1e-12)
+    bias_slope = -0.45 * 2 * (lengths - 1) / np.cosh(unlimited / 0.1) ** 2
+    slope = engine.state.forces.cpu().numpy()[1::2] @ [0, 0.6, 0.8]
+    np.testing.assert_allclose(slope, -(lengths - 0.8) - bias_slope, atol=1e-12)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("limit", [None, 0.03], ids=["unlimited", "limited"])
+def test_biased_dynamics_conserve_the_biased_energy(engine_name, limit):
     options = {"udd_bias_weight": -0.3, "udd_bias_signal": "stretch"}
+    if limit is not None:
+        options["udd_bias_max"] = limit
     engine = engine_class(engine_name)(hydrogen(1.4, 0.9), StretchUncertainty(), 0.1, [0.0] * 2,
                                        [np.random.RandomState(i) for i in range(2)], calculator_options=options,
                                        friction=0.0)
@@ -494,6 +511,25 @@ def test_packed_ase_preserves_a_calculator_score_just_above_the_bias_threshold()
     engine = PackedMLMDEngine([atoms], evaluator, 0.5, [0.0], [np.random.RandomState(0)], calculator_options=options)
     forces = engine.state.forces - physical[0]
     np.testing.assert_allclose(forces, [[0., -0.3, -0.4], [0., 0.3, 0.4]], atol=1e-12)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("engine", ["ase", "MLMD_calculator"])
+def test_udd_bias_max_keeps_the_ase_force_the_gradient_of_a_calculators_limited_score(engine):
+    from alframework.samplers.ASE_ensemble_constructor import MLMD_calculator
+
+    atoms, spring = WATER.copy(), PairSpringCalculator(3.0)
+    options = {"udd_bias_weight": -0.5, "udd_bias_signal": "extent", "udd_bias_max": 0.8}
+    if engine == "ase":
+        ASEEngine([atoms], [ScoredSpring(3.0, 2.0)], 0.5, [0.0], [np.random.RandomState(0)], calculator_options=options)
+    else:
+        atoms.calc = MLMD_calculator([ScoredSpring(3.0, 2.0)], **options)
+    score = atoms.get_all_distances()[np.triu_indices(3, 1)].sum() / 2.0
+    assert atoms.get_potential_energy() == pytest.approx(
+        spring.get_potential_energy(atoms) - 0.8 * np.tanh(0.5 * score / 0.8))
+    forces = atoms.get_forces(apply_constraint=False)
+    assert np.abs(forces - spring.get_forces(atoms)).max() > 0.01
+    np.testing.assert_allclose(forces, atoms.calc.calculate_numerical_forces(atoms, d=1e-4), atol=1e-6)
 
 
 @pytest.mark.parametrize("engine", ["ase", "torchsim"])

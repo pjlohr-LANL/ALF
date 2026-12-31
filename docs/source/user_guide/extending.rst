@@ -256,8 +256,8 @@ uncertainty.
   An evaluator can let its own uncertainty bias the dynamics (:ref:`samplers-udd-model-signal`). List the names in
   ``bias_signals`` and define ``evaluate_signal(name, numbers, positions, cells, pbc, counts)``. Return two PyTorch
   tensors, the uncertainty of each structure, ``[structures]``, and its gradient in the positions, ``[atoms, 3]``,
-  in the uncertainty's unit and that unit per Å. The engine applies ``udd_bias_weight`` and the minus sign of the
-  force. It calls the method after ``evaluate`` at every step and leaves out structures whose energy or
+  in the uncertainty's unit and that unit per Å. The engine applies ``udd_bias_weight``, ``udd_bias_max`` and the
+  minus sign of the force. It calls the method after ``evaluate`` at every step and leaves out structures whose energy or
   forces aren't finite. If a derivative
   raises ``FloatingPointError``, the packed engines retry the remaining structures individually and retire the
   trajectories that fail. The selected-state ASE and packed engines check both shapes.

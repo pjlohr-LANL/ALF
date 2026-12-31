@@ -18,15 +18,16 @@ from alframework.ml_interfaces.ensemble_inference import (calculator_signal, cal
                                                           member_deviations)
 from alframework.samplers.engines.bias_signals import (ENSEMBLE_ENERGY, ensemble_spread, finite_difference_response,
                                                        force_spread_slopes, spread_names)
-from alframework.samplers.engines.biases import udd_coefficients, udd_settings, well_atom_energies_forces
+from alframework.samplers.engines.biases import (limited_bias, udd_coefficients, udd_settings,
+                                                 well_atom_energies_forces)
 
 _FORCE_SPREADS = ('forces_stdev_mean', 'forces_stdev_max', 'forces_stdev_rms')
 
 
-def ase_signal_bias(name, weight, eps, value, gradient):
+def ase_signal_bias(name, weight, eps, value, gradient, limit=None):
     """Return one ASE structure's added energy and force. At agreement the gradient can be undefined."""
-    energy = weight * value
-    forces = np.zeros_like(gradient) if value <= eps else -weight * gradient
+    energy, slope = limited_bias(weight * value, limit)
+    forces = np.zeros_like(gradient) if value <= eps else -weight * slope * gradient
     if not np.isfinite(energy) or not np.isfinite(forces).all():
         raise FloatingPointError(f"Non-finite bias for udd_bias_signal={name!r}. Check the signal and its gradient.")
     return energy, forces
@@ -92,7 +93,7 @@ class Well_Potential(Calculator):
 class MLMD_calculator(Calculator):
     """This is a calculator that enables MLMD sampling with an ensemble of ML potentials"""
     def __init__(self, models, well_params=None, debug_print=False, udd_bias_weight=None, udd_bias_eps=1e-12,
-                 udd_bias_signal=None):
+                 udd_bias_signal=None, udd_bias_max=None):
         """
         Args:
             models (list): A list of ASE calculators that are joined to perform MD.
@@ -103,6 +104,7 @@ class MLMD_calculator(Calculator):
             udd_bias_signal (str): The uncertainty: ``"Es"`` (the default), the spread of the energies; ``"Fs"``,
                 ``"Fsmax"`` or ``"Fsrms"``, the mean, largest or RMS spread of the force components; or a name in
                 the calculators' ``bias_signals`` (see :mod:`alframework.ml_interfaces.ensemble_inference`).
+            udd_bias_max (float): The largest bias energy (eV), which the bias approaches smoothly. None sets no limit.
 
         """
         Calculator.__init__(self)
@@ -112,8 +114,8 @@ class MLMD_calculator(Calculator):
         self.models = list(models)
         self.weights = [1/self.N_models for _ in range(self.N_models)]
         self._own_signals = calculator_signals(self.models)
-        self.udd_bias_weight, self.udd_bias_eps, self.udd_bias_signal = udd_settings(
-            udd_bias_weight, udd_bias_eps, udd_bias_signal, n_models=self.N_models,
+        self.udd_bias_weight, self.udd_bias_eps, self.udd_bias_signal, self.udd_bias_max = udd_settings(
+            udd_bias_weight, udd_bias_eps, udd_bias_signal, udd_bias_max, n_models=self.N_models,
             spreads=spread_names(), signals=self._own_signals, source='The ASE ensemble')
         self.calculator_properties = list(set.intersection(*(set(calc.implemented_properties) for calc in self.models)))
         if debug_print:
@@ -212,13 +214,14 @@ class MLMD_calculator(Calculator):
         unbiased_forces = results['forces'].copy()
 
         if self.udd_bias_signal == ENSEMBLE_ENERGY or not self.udd_bias_weight:
-            coefficients, energy_bias = udd_coefficients(energy_contributions, self.udd_bias_weight, self.udd_bias_eps)
+            coefficients, energy_bias = udd_coefficients(energy_contributions, self.udd_bias_weight, self.udd_bias_eps,
+                                                         self.udd_bias_max)
             force_bias = np.sum(coefficients[:, np.newaxis, np.newaxis]
                                 * member_deviations(force_contributions), axis=0)
         else:
             value, gradient = self._signal_gradient(atoms, force_contributions)
             energy_bias, force_bias = ase_signal_bias(self.udd_bias_signal, self.udd_bias_weight, self.udd_bias_eps,
-                                                      value, gradient)
+                                                      value, gradient, self.udd_bias_max)
         results['unbiased_energy'] = unbiased_energy
         results['unbiased_forces'] = unbiased_forces
         results['E_en_bias'] = energy_bias

@@ -331,8 +331,8 @@ Dynamics engines
    environment; see :doc:`../getting_started/installation`. They support ASE's
    ``FixAtoms`` with at least one mobile atom, a fixed cell (``end_dens: null``),
    and ``translate_to_center: false``. Their ``MLMD_calculator_options``, like the ``lammps`` engine's, are limited
-   to ``well_params``, ``udd_bias_weight``, ``udd_bias_eps``, ``udd_bias_signal``, and ``debug_print``, with the same
-   formulas as the ``ase`` engine. The ``lammps`` engine can bias only with the ensemble energy spread; see
+   to ``well_params``, ``udd_bias_weight``, ``udd_bias_eps``, ``udd_bias_signal``, ``udd_bias_max``, and ``debug_print``, with the
+   same formulas as the ``ase`` engine. The ``lammps`` engine can bias only with the ensemble energy spread; see
    :ref:`samplers-udd-model-signal`.
 
    The ``ase`` engine and ``simple_mlmd_sampling_task`` integrate with ASE's ``Langevin``; ``torchsim`` and
@@ -427,6 +427,31 @@ ASE computes spreads and the bias in double precision even when members
 return single-precision predictions. This avoids rounding the ensemble
 mean back to single precision before subtracting it from large energies.
 
+**Limiting the bias.** With a negative weight, the bias moves atoms toward
+larger uncertainty, which strengthens the bias. A smaller weight slows this
+growth but doesn't stop it. Set ``udd_bias_max`` to the largest bias energy
+to allow, in eV per structure:
+
+.. code-block:: json
+
+   {
+     "MLMD_calculator_options": {
+       "udd_bias_weight": -0.45,
+       "udd_bias_max": 0.1
+     }
+   }
+
+ALF then adds ``udd_bias_max * tanh(udd_bias_weight * uncertainty / udd_bias_max)``
+and the matching force. The bias is nearly unchanged while it is much smaller
+than the limit. As it approaches the limit, its force falls to zero. The limit
+applies to every ``udd_bias_signal`` and engine, and to weights of either sign.
+It must be positive. Omit it for an unlimited bias.
+
+The limit bounds the energy that the bias can add, not its force. A signal that
+changes steeply with the positions can still exert a large force below the
+limit, so check the trajectories and lower the limit if they heat up. Compare it
+with the thermal energy, which is about 0.026 eV per degree of freedom at 300 K.
+
 Acquisition still uses the unbiased predictions at the sampled geometry.
 You can keep existing ``Escut``, ``Fscut`` and ``well_params`` settings.
 Changing which signals select frames for QM leaves the bias unchanged.
@@ -443,9 +468,9 @@ and the signal, or set the weight to zero.
 Only ``simple_udd_sampling_task`` accepts a top-level ``udd_bias_weight``.
 If your sampler JSON already has ``"udd_bias_weight": -0.45`` at the top
 level for this task, you can keep it. The task requires a weight and
-accepts both locations if their values agree. Put ``udd_bias_signal`` and
-``udd_bias_eps`` inside ``MLMD_calculator_options`` in either case. ALF
-rejects either key at the top level and all three bias settings in
+accepts both locations if their values agree. Put ``udd_bias_signal``,
+``udd_bias_eps`` and ``udd_bias_max`` inside ``MLMD_calculator_options`` in
+either case. ALF rejects these keys at the top level and all four bias settings in
 ``batched_calculator_options``. That block configures the model loader.
 
 The NeuroChem sampler path and gap-seeking require the bias to be off.
@@ -558,6 +583,9 @@ NTK scores are uncalibrated and their size depends on the basis, so
 choose their weight again after refitting with other scales. Start with short runs
 at a small weight, and check that the trajectories stay physical. A strong bias can
 push atoms together, because models are often least certain at short distances.
+Set ``udd_bias_max`` with the Hessian scores (``ensemble_hessian``, ``ensemble_hvp_rms``,
+``ntk_hessian`` and ``ntk_hvp_rms``). Third derivatives of the model drive their bias, which
+can grow within a few steps. ALF warns at startup when a negative weight for one has no limit.
 
 **Rotation.** For an isolated molecule with rotationally invariant member
 energies, ``Fsrms`` preserves that symmetry by summing squared force spreads

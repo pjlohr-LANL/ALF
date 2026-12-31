@@ -446,6 +446,13 @@ Batched Sampling
   samplers accept ensemble energy and force spreads and ASE calculator
   scores. LAMMPS accepts only ``Es``. Signals other than energy and gap
   spreads add work at every MD step.
+- **Limit the uncertainty bias.** Set ``udd_bias_max`` in
+  ``MLMD_calculator_options`` to the largest bias energy to allow, in eV per
+  structure. The bias approaches it smoothly with a matching force, for every
+  signal and engine. Without a limit, a negative weight moves atoms toward larger
+  uncertainty, which strengthens the bias and can heat the structure. Runs
+  that omit it are unchanged. ALF warns at startup if a negative weight for a
+  Hessian score has no limit.
 - TorchSim and ALCHEMI compute the ensemble's force spread once per batch.
   For periodic HIPPYNN models, ensemble members with the same cutoff share
   the selected pairs. Distance checks reuse the neighbor list when it

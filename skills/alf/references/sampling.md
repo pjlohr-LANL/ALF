@@ -37,7 +37,8 @@ The docs call the first the single-structure sampler and `mlmd_trajectories_task
   structures. The default signal is the ensemble energy spread. `udd_bias_signal` names another by its acquisition
   name, such as `Fsrms`, `dE01_stdev` or `ensemble_hessian` for an ensemble, or `ntk_energy` or `ntk_force_rms` for a
   single model with an NTK `batched_calculator`. Signals other than energy and gap spreads add work to every MD step.
-  Each signal needs its own weight. The `lammps` engine accepts only the energy spread.
+  Each signal needs its own weight. A negative weight can run away, so set `udd_bias_max` (eV per structure),
+  above all for Hessian scores. The `lammps` engine accepts only the energy spread.
 - **Acquisition.** `Escut` (eV, total-energy spread) and `Fscut` (eV/Å) are the default cutoffs.
   Only the multi-trajectory sampler accepts `acquisition.selection`. See the acquisition guide for eligibility,
   score terms and selection modes.

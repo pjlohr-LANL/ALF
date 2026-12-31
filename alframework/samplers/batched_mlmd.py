@@ -62,7 +62,8 @@ from alframework.samplers.batched_loaders import (EXCITED_NTK, GROUND_STATE_NTK_
 from alframework.samplers.engines.ase import (ASEEngine, OBSERVED_PROPERTIES, _PredictedMember,
                                              _StateMeanCalculator, has_fixed_atoms)
 from alframework.samplers.engines.bias_signals import ENSEMBLE_ENERGY, spread_names
-from alframework.samplers.engines.biases import check_udd_placement, energy_bias_states, sampler_udd
+from alframework.samplers.engines.biases import (check_udd_placement, energy_bias_states, sampler_udd,
+                                                 warn_of_unlimited_bias)
 from alframework.samplers.engines.factory import BUILT_IN_ENGINES, engine_class as named_engine_class, make_engine
 from alframework.samplers.mlmd_sampling import (NONPERIODIC_DENSITY, ase_ensemble_signals, langevin_friction,
                                                 validate_ase_curvature)
@@ -1059,7 +1060,7 @@ def _check_bias_signal(config):
             source = f'batched_calculator {loader!r}'
             signals = _loader_signals(loader, config.get('batched_calculator_options') or {},
                                       state_settings(settings), udd.signal)
-        sampler_udd(settings, signals=signals, source=source)
+        warn_of_unlimited_bias(sampler_udd(settings, signals=signals, source=source))
 
 
 def _validate_batched_calculator(config, master_config):

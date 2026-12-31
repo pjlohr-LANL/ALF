@@ -170,6 +170,20 @@ def test_a_bias_the_model_supplies_passes_the_startup_check(config):
     validate_task_config(mlmd_trajectories_task, config, {})
 
 
+@pytest.mark.parametrize("signal, options, warned", [
+    ("ntk_hvp_rms", {}, True), ("ntk_hvp_rms", {"udd_bias_max": 0.05}, False),
+    ("ntk_hvp_rms", {"udd_bias_weight": 0.5}, False), ("ntk_force_rms", {}, False)])
+def test_a_hessian_bias_without_a_limit_warns_at_startup(signal, options, warned):
+    import warnings
+
+    config = _biased(signal, batched_calculator=NTK_LOADER, batched_calculator_options=CURVATURE, weight=-0.5)
+    config["MLMD_calculator_options"].update(options)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        validate_task_config(mlmd_trajectories_task, config, {})
+    assert any("has no udd_bias_max" in str(warning.message) for warning in caught) is warned
+
+
 @pytest.mark.parametrize("config, message", [
     (_biased("ntk_force_max", batched_calculator=NTK_LOADER),
      r"load_hippynn_ground_state_ntk.*\['ntk_energy', 'ntk_force_rms'\]"),
@@ -284,7 +298,7 @@ def test_mlmd_tasks_refuse_a_misplaced_weight_at_startup_and_on_workers(task, we
 @pytest.mark.parametrize("task", [simple_mlmd_sampling_task, mlmd_trajectories_task, simple_udd_sampling_task],
                          ids=["single", "multi", "legacy-weight"])
 @pytest.mark.parametrize("section, key, value", [
-    (None, "udd_bias_signal", "Fsrms"), (None, "udd_bias_eps", 1.0),
+    (None, "udd_bias_signal", "Fsrms"), (None, "udd_bias_eps", 1.0), (None, "udd_bias_max", 0.1),
     ("batched_calculator_options", "udd_bias_signal", "Fsrms"),
     ("batched_calculator_options", "udd_bias_weight", -0.5),
     ("batched_calculator_options", "udd_bias_eps", 1.0),

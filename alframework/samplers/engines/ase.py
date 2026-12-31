@@ -77,7 +77,8 @@ class _StateMeanCalculator(Calculator):
         if self.signal is not None:
             value, gradient = self._signal_gradient(atoms)
             bias = self.signal
-            added_energy, added_force = ase_signal_bias(bias.signal, bias.weight, bias.eps, value, gradient)
+            added_energy, added_force = ase_signal_bias(bias.signal, bias.weight, bias.eps, value, gradient,
+                                                        bias.limit)
             energy, forces = energy + added_energy, forces + added_force
         if self.gap_seeking is not None:
             lower, upper = self.gap_seeking['pair']
