@@ -328,8 +328,13 @@ def load_mace_teacher(settings, device):
     import torch
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 
+    from alframework.tools.geometry import torchsim_model_search
+
+    options, search = _model_options(settings), torchsim_model_search()
+    if search is not None:
+        options["neighbor_list_fn"] = search
     model = MaceTorchSimModel(settings["checkpoint"], device=torch.device(device), dtype=_torch_dtype(settings),
-                              compute_forces=True, **_model_options(settings))
+                              compute_forces=True, **options)
     _require_mace_head(settings, getattr(model.model, "heads", None))
     return TorchSimTeacher(model, "mace-torch", supported_numbers=model.z_table.zs, stress=settings["compute_stress"])
 

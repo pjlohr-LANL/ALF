@@ -374,14 +374,13 @@ def mace_neighbor_list(backend='auto'):
 
     ``"auto"`` is ALF's :func:`~alframework.tools.geometry.neighbor_search`: ALCHEMI's cell list on NVIDIA GPUs,
     else TorchSim's linked cell. TorchSim's own choice is ALCHEMI's all-pairs search on NVIDIA GPUs, else Vesin
-    one system at a time on the CPU when it is installed, else the linked cell.
+    one system at a time on the CPU when it is installed, else the linked cell. ALCHEMI can't run with a
+    PyTorch build for AMD GPUs, so where TorchSim would choose it there, ``"torchsim"`` is ``"auto"``.
     """
     if backend not in MACE_NEIGHBOR_BACKENDS:
         raise ValueError(f'MACE neighbor_backend must be one of {list(MACE_NEIGHBOR_BACKENDS)}; received {backend!r}.')
-    if backend == 'torchsim':
-        return None
-    from alframework.tools.geometry import neighbor_search
-    return neighbor_search(backend)
+    from alframework.tools.geometry import neighbor_search, torchsim_model_search
+    return torchsim_model_search() if backend == 'torchsim' else neighbor_search(backend)
 
 
 class MaceBatchedEnsemble(TorchSimBatchedEnsemble):

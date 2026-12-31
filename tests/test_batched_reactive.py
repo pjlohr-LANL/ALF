@@ -37,6 +37,7 @@ def load_trimer_ensemble(model_directory, device="cpu", charge=None, report="eva
     from torch_sim.models.lennard_jones import LennardJonesModel
 
     from alframework.ml_interfaces.torchsim_ensemble import TorchSimBatchedEnsemble
+    from alframework.tools.geometry import neighbor_search
 
     def heights(energies):
         return [{"height": float(energy) + 3 * np.mean(EPSILONS)} for energy in energies.mean(0)]
@@ -59,7 +60,8 @@ def load_trimer_ensemble(model_directory, device="cpu", charge=None, report="eva
         setattr(Ensemble, report, locals()[report])
 
     models = [LennardJonesModel(sigma=SIGMA, epsilon=epsilon, cutoff=30.0, compute_forces=True, dtype=torch.float64,
-                                device=torch.device(device)) for epsilon in EPSILONS]
+                                device=torch.device(device), neighbor_list_fn=neighbor_search())
+              for epsilon in EPSILONS]
     ensemble = Ensemble(models, device=device, dtype="float64")
     ensemble.charge = charge
     return ensemble
@@ -163,6 +165,7 @@ def test_a_batch_mixes_sizes_and_constraints_and_survives_bad_reactions():
     assert good["trajectory_outcome"] == held["trajectory_outcome"] == "eligible"
     assert same["trajectory_outcome"] == broken["trajectory_outcome"] == "failed"
     assert "same structure" in same["sampling_error"] and "not finite" in broken["sampling_error"]
+    assert "product" in broken["sampling_error"], "the error names the end to correct"
     # Without the constraint, both outer atoms would move apart to let the third one through.
     atoms = fixed.get_atoms()
     assert len(atoms) == 5 and not atoms.constraints

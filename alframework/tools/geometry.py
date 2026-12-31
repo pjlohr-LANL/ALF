@@ -97,8 +97,9 @@ def neighbor_search(backend='auto'):
     ``(mapping, system_mapping, shifts)``: the pairs [2, pairs], each pair's system, and its periodic shift in
     cell vectors, so a pair's vector is ``positions[second] - positions[first] + shift @ cell``.
 
-    - ``auto``: on the batch's device, ALCHEMI's cell list when installed (NVIDIA), else TorchSim's PyTorch cell
-      list, which runs on CUDA, ROCm and CPU. ``None`` without TorchSim, so a caller can fall back.
+    - ``auto``: on the batch's device, ALCHEMI's cell list when installed, else TorchSim's PyTorch cell list, which
+      runs on CUDA, ROCm and CPU. PyTorch builds for AMD GPUs always use the latter: TorchSim installs ALCHEMI's
+      kernels on every machine, but they can't run there. ``None`` without TorchSim, so a caller can fall back.
     - ``alchemiops``, ``torch_linked_cell``, ``torch_n2`` (all pairs within each system): TorchSim's, on the device.
     - ``vesin``, ``ase``: one system at a time on the CPU, for fully periodic systems, without TorchSim.
     """
@@ -118,11 +119,27 @@ def neighbor_search(backend='auto'):
         if backend == 'auto':
             return None
         raise ValueError(f'neighbor_backend {backend!r} needs TorchSim (torch-sim-atomistic).') from None
-    if backend == 'alchemiops' or (backend == 'auto' and ALCHEMIOPS_AVAILABLE):
+    import torch
+    rocm = torch.version.hip is not None
+    if backend == 'alchemiops' or (backend == 'auto' and ALCHEMIOPS_AVAILABLE and not rocm):
         if not ALCHEMIOPS_AVAILABLE:
             raise ValueError("neighbor_backend 'alchemiops' needs nvalchemi-toolkit-ops, which runs on NVIDIA GPUs.")
+        if rocm:
+            raise ValueError("neighbor_backend 'alchemiops' runs on NVIDIA GPUs, and this PyTorch is a build for AMD "
+                             "GPUs. Use 'auto' or 'torch_linked_cell'.")
         return alchemiops_nl_cell_list
     return torch_nl_n2 if backend == 'torch_n2' else torch_nl_linked_cell
+
+
+def torchsim_model_search():
+    """The ``neighbor_list_fn`` for a TorchSim model that should use TorchSim's own choice, or None to keep it.
+
+    TorchSim chooses ALCHEMI wherever it is installed. PyTorch builds for AMD GPUs can't run it, so there this is
+    ``auto``'s search (:func:`neighbor_search`), which finds the same pairs.
+    """
+    import torch
+    from torch_sim.neighbors.alchemiops import ALCHEMIOPS_AVAILABLE
+    return neighbor_search('auto') if ALCHEMIOPS_AVAILABLE and torch.version.hip is not None else None
 
 
 def shortest_pair_distances(positions, first, second, shifts, systems, n_systems):

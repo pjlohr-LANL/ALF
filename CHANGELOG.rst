@@ -631,6 +631,9 @@ Builders And Reaction Paths
   that is the shorter way. An atom that crossed one was moved back through
   the whole cell. NEB also checks the reactant, not just the product and the
   images between them. Reactions without periodic boundaries keep their paths.
+- ``batched_reactive_task`` names the end of a reaction whose atom positions
+  are not finite. With some neighbor searches, the path failed with an
+  unrelated indexing error.
 - The defect-crystal builder searches the whole cell for interstitial sites.
   Its old grid used only the diagonal entries of the cell matrix, so it
   could miss sites in skewed or rotated cells. In a primitive fcc cell it
@@ -711,6 +714,12 @@ VASP And Quantum ESPRESSO
 Sampling And Uncertainty
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Periodic sampling with TorchSim runs on AMD GPUs when ALCHEMI's kernels are
+  installed, as recent TorchSim releases do on every machine. With
+  ``neighbor_backend`` at ``"auto"``, ALF chose ALCHEMI's search, which needs
+  an NVIDIA GPU, and stopped with ``Invalid device identifier``. MACE
+  teachers, and MACE sampling with ``"torchsim"``, avoid it too. PyTorch builds
+  for AMD GPUs refuse ``"alchemiops"`` when the model loads.
 - Packed ``local_novelty_max`` could apply a bias force to a structure
   identical to a reference. ALF sums the radial descriptors in double
   precision. Tied nearest references share the gradient equally, independent

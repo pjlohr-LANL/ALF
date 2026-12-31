@@ -31,8 +31,9 @@ The sampler loads the copies for batched MD, with ``mlmd_trajectories_task`` as 
 ``"auto"`` (default) uses ALF's choice, ALCHEMI's cell list on NVIDIA GPUs or else TorchSim's linked cell on the
 device; ``"torch_linked_cell"``, ``"torch_n2"`` or ``"alchemiops"`` name one; ``"torchsim"`` leaves the choice
 to TorchSim, which prefers ALCHEMI's all-pairs search on NVIDIA GPUs and otherwise Vesin, one system at a time on
-the CPU, when it is installed. ``"auto"`` is faster for many small systems; ``"torchsim"`` can be faster for a
-few large ones when Vesin is installed.
+the CPU, when it is installed. ALCHEMI doesn't run on AMD GPUs, so when it is installed there, ``"torchsim"`` is
+the same as ``"auto"``. ``"auto"`` is faster for many small systems; ``"torchsim"`` can be faster for a few large
+ones when Vesin is installed.
 
 .. list-table::
    :header-rows: 1
