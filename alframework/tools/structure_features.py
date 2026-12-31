@@ -38,18 +38,29 @@ def radial_weights(distances, centers, cutoff, *, backend=np):
 
 
 def _neighbors(atoms, cutoff):
-    if atoms.pbc.any():
-        from ase.neighborlist import neighbor_list
+    """Return both orders of every pair closer than ``cutoff``, including periodic images, and their distances.
 
-        return neighbor_list('ijd', atoms, cutoff)
-
-    # ASE can put every atom in one bin when a molecule has no cell. Search the unboxed coordinates directly.
+    A KD-tree over the atoms and the images within reach of the cell takes a fraction of the time of ASE's
+    neighbor list, which dominated the cost of the descriptors.
+    """
     from scipy.spatial import cKDTree
 
-    first, second = cKDTree(atoms.positions).query_pairs(cutoff, output_type='ndarray').T
-    distances = np.linalg.norm(atoms.positions[first] - atoms.positions[second], axis=1)
-    keep = distances < cutoff
-    return np.r_[first[keep], second[keep]], np.r_[second[keep], first[keep]], np.tile(distances[keep], 2)
+    cell = atoms.cell.complete().array
+    to_fractions = np.linalg.inv(cell)
+    fractions = atoms.positions @ to_fractions
+    fractions -= np.where(atoms.pbc, np.floor(fractions), 0)
+    # The cutoff in fractions of the distance between opposite faces, so skewed cells get enough images.
+    reach = np.where(atoms.pbc, cutoff * np.linalg.norm(to_fractions, axis=0), 0)
+    steps = [np.arange(-n, n + 1) for n in np.ceil(reach).astype(int)]
+    shifts = np.stack(np.meshgrid(*steps, indexing='ij'), axis=-1).reshape(-1, 3)
+    images = fractions + shifts[:, None]
+    shift, owner = np.nonzero((((images >= -reach) & (images <= 1 + reach)) | ~atoms.pbc).all(axis=2))
+    pairs = cKDTree(fractions @ cell).sparse_distance_matrix(cKDTree(images[shift, owner] @ cell), cutoff,
+                                                             output_type='ndarray')
+    first, second = pairs['i'], owner[pairs['j']]
+    itself = (first == second) & ~shifts[shift[pairs['j']]].any(axis=1)
+    keep = (pairs['v'] < cutoff) & ~itself
+    return first[keep], second[keep], pairs['v'][keep]
 
 
 def _radial(atoms, channels, n_species, centers, cutoff):
@@ -60,7 +71,9 @@ def _radial(atoms, channels, n_species, centers, cutoff):
     block_size = max(1, 1_000_000 // len(centers))
     for start in range(0, len(rows), block_size):
         block = slice(start, start + block_size)
-        np.add.at(values, rows[block], radial_weights(distances[block], centers, cutoff))
+        weights = radial_weights(distances[block], centers, cutoff)
+        for k in range(len(centers)):
+            values[:, k] += np.bincount(rows[block], weights[:, k], len(values))
     return values.reshape(len(atoms), -1)
 
 

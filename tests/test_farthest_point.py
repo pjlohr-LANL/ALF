@@ -25,6 +25,15 @@ def test_cosine_distinguishes_directions_and_handles_a_zero_centroid():
         farthest_point_order([[1], [0]], 2, metric='cosine')
 
 
+@pytest.mark.science
+def test_fps_order_does_not_change_when_every_feature_shares_a_large_offset():
+    # Squares near 1e16 carry rounding errors as large as these distances, and the integer grid has many ties.
+    features = np.random.default_rng(2).integers(0, 10, (64, 3)).astype(float)
+    order = farthest_point_order(features, 64)
+    assert sorted(order) == list(range(64))
+    np.testing.assert_array_equal(farthest_point_order(features + 1e8, 64), order)
+
+
 def vertical(features, reference):
     assert not features.flags.writeable and not reference.flags.writeable
     return abs(features[:, 1] - reference[1])

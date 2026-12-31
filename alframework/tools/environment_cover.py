@@ -19,16 +19,30 @@ MAX_GROUPS = 50_000
 
 
 def _nearest(vectors, centers):
-    """Distance to the nearest center and its index, for each row."""
+    """Distance to the nearest center and its index, for each row.
+
+    The nearest center has the largest product with the row less half its own square. Single precision halves the
+    time of these products. Where rounding or overflow could hide a nearer center, double precision decides.
+    """
     distance, index = np.empty(len(vectors)), np.empty(len(vectors), dtype=int)
-    squares = (centers ** 2).sum(axis=1)
+    half = (centers ** 2).sum(axis=1) / 2
+    with np.errstate(over='ignore'):
+        single, half_single = centers.T.astype(np.float32), half.astype(np.float32)
+    rounding = 4 * (centers.shape[1] + 8) * np.finfo(np.float32).eps
     size = max(1, BLOCK_DISTANCES // len(centers))
     for start in range(0, len(vectors), size):
         block = vectors[start:start + size]
-        squared = (block ** 2).sum(axis=1)[:, None] + squares - 2 * block @ centers.T
-        best = squared.argmin(axis=1)
+        with np.errstate(over='ignore', invalid='ignore'):
+            scores = block.astype(np.float32) @ single
+            scores -= half_single
+        best = scores.argmax(axis=1)
+        bound = rounding * ((block ** 2).sum(axis=1) / 2 + half.max())
+        close = (scores >= (scores[np.arange(len(block)), best] - bound)[:, None]).sum(axis=1)
+        # Overflow leaves infinity or NaN, which never counts as one clear winner.
+        unsure = np.flatnonzero(close != 1)
+        best[unsure] = (block[unsure] @ centers.T - half).argmax(axis=1)
         index[start:start + size] = best
-        distance[start:start + size] = np.sqrt(np.maximum(squared[np.arange(len(block)), best], 0))
+        distance[start:start + size] = np.linalg.norm(block - centers[best], axis=1)
     return distance, index
 
 

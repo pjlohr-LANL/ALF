@@ -85,6 +85,23 @@ def _first_row(features, available, metric, distance, start, rng):
     return np.argmin(values)
 
 
+def _screen(features):
+    """Return a function that lists the rows a new center could be nearer to than their nearest selected row.
+
+    One matrix-vector product bounds every squared distance, and few rows pass once some are selected. The caller
+    measures those directly, so rounding in the product cannot change a distance or break a tie.
+    """
+    norms = np.einsum('ij,ij->i', features, features)
+    rounding = 2 * (features.shape[1] + 8) * np.finfo(float).eps
+
+    def closer(row, nearest):
+        scale = norms + norms[row]
+        # Written so that rows whose squares overflow pass and reach the check on distances.
+        return np.flatnonzero(~(scale - 2 * (features @ features[row]) - rounding * scale > nearest ** 2))
+
+    return closer
+
+
 def farthest_point_order(features, count, *, metric='euclidean', start='centroid', rng=None,
                          costs=None, budget=None, initial=()):
     """Return row indices in selection order, favoring the first input row on ties.
@@ -118,12 +135,14 @@ def farthest_point_order(features, count, *, metric='euclidean', start='centroid
     available[chosen] = False
     nearest = np.full(size, np.inf)
     updated = 0
+    closer = _screen(features) if metric == 'euclidean' else None
     while len(chosen) < count and available.any():
         if chosen:
             # Include every reserved center on the first pass, then only the most recently selected row.
             for row in chosen[updated:]:
-                values = _distances(features, features[row], distance, metric)
-                np.minimum(nearest, values, out=nearest)
+                rows = slice(None) if closer is None else closer(row, nearest)
+                values = _distances(features[rows], features[row], distance, metric)
+                nearest[rows] = np.minimum(nearest[rows], values)
             updated = len(chosen)
             nearest[~available] = -1
             index = np.argmax(nearest)

@@ -27,6 +27,20 @@ def test_atoms_share_a_group_only_within_twice_the_tolerance_and_never_across_el
         assert environment_groups(iter(pair), 0.5)[1] == environment_groups(reversed(pair), 0.5)[1] == 1 + (x > 0.5)
 
 
+@pytest.mark.science
+@pytest.mark.parametrize('scale, offset', [(1, 0), (1, 1e5), (1e25, 0)])
+def test_groups_do_not_depend_on_what_single_precision_can_resolve(monkeypatch, scale, offset):
+    monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 1)  # The second structure is compared with stored centers.
+    # With the offset, single precision cannot tell the centers apart. At the largest scale it overflows.
+    vectors = (np.arange(12.)[:, None] + offset) * scale
+    first = (np.zeros(12, dtype=int), vectors)
+    second = (np.zeros(12, dtype=int), vectors + 0.2 * scale)
+    groups, count = environment_groups(iter([first, second]), 0.4 * scale)
+    assert count == 12
+    for group in groups:
+        np.testing.assert_array_equal(group, np.arange(12))
+
+
 def test_a_tolerance_that_separates_every_atom_stops_with_the_setting_to_change(monkeypatch):
     monkeypatch.setattr(environment_cover, 'MAX_GROUPS', 5)
     monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 2)
