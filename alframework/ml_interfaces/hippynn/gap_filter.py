@@ -8,9 +8,8 @@ from itertools import combinations
 
 import numpy as np
 
-from alframework.ml_interfaces.hippynn.gap_sampling import reference_energy_scale
+from alframework.ml_interfaces.hippynn.gap_sampling import reference_energy_scale, reference_gaps_eV
 from alframework.tools.config import finite_float, integer
-from alframework.tools.splits import frame_gaps
 
 
 def _pairs(value, n_states, name):
@@ -66,10 +65,8 @@ def filter_settings(rules, states, properties):
 
 def outside_limits(arrays, states, limits, scale):
     """Mark, for each limited pair, the frames whose reference gap is outside its range. Both ends are allowed."""
-    energies = {state: np.asarray(arrays[states[state]['energy_db_name']]).reshape(-1)
-                for state in sorted({state for pair in limits for state in pair})}
     outside = {}
     for pair, (low, high) in limits.items():
-        gaps = frame_gaps(energies, [pair]) / scale
+        gaps = reference_gaps_eV(arrays, states, pair, scale, 'gap_filter pair')
         outside[pair] = ~((gaps >= low) & (gaps <= high))
     return outside

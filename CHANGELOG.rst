@@ -390,8 +390,10 @@ unfilled places among bins with frames left to draw.
 
 To train excited-state HIPPYNN only on frames with energy gaps in chosen
 ranges, set ``gap_filter`` in the ML configuration. Each rule limits the gaps
-of listed state pairs, adjacent states or all pairs with ``min_eV`` and
-``max_eV``. The filter runs before the split and leaves labels on disk.
+of listed state pairs, adjacent states or all pairs with ``min_eV``,
+``max_eV`` or both. ALF calculates gaps from stored energies before
+converting them to model precision. The filter runs before the split
+and leaves labels on disk.
 
 Training Targets And Periodic Stress
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

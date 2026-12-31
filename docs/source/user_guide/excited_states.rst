@@ -399,20 +399,34 @@ an S0–S1 gap of at most 6 eV and with no gap between any two states above 9 eV
      ]
    }
 
-Each rule takes ``pairs`` and at least one of ``min_eV`` and ``max_eV``.
-``pairs`` lists state pairs with the lower index first, or is ``"adjacent"``
-(S0–S1, S1–S2 and so on) or ``"all"`` for every pair. A gap is the absolute
-difference between two reference energies, and a gap equal to a limit is
-kept. **A frame must satisfy every rule for every pair it names.** For
-several molecules with ``mixed_molecules``, the same limits apply to each.
+ALF takes the absolute difference of the two stored reference energies
+before converting them to the model's precision. It uses the shared energy
+scale in ``properties_list`` to express the gap in eV. You can filter on a
+pair without storing a gap label or enabling ``gap_targets``.
 
-ALF removes frames with atoms closer than ``dist_soft_min`` first, then
-applies ``gap_filter``, then the ``remove_high_*`` filters. All run before the
-split, so validation and test errors also describe only the gaps you kept.
-Labels stay on disk, and removed frames still count toward
-``maximum_stored_labels``. ``filtering`` in each member's
-``training_input_manifest.json`` records the limits and how many frames each
-pair removed.
+Each rule takes ``pairs`` and at least one limit.
+
+* ``pairs`` lists state pairs with the lower index first, or is
+  ``"adjacent"`` (S0–S1, S1–S2 and so on) or ``"all"`` for every pair.
+* ``min_eV`` is nonnegative and defaults to zero. ``max_eV`` is positive.
+  Omit it for no upper limit. A gap equal to either limit is kept.
+
+**A frame must satisfy every rule for every pair it names.** When several
+rules limit the same pair, the largest minimum must be strictly below the
+smallest maximum. With ``mixed_molecules``, the same limits apply to each
+molecule.
+
+ALF first removes frames with any interatomic distance at or below
+``dist_soft_min`` (Å), applies ``gap_filter``, then applies the
+``remove_high_*`` filters. All run before the split, so validation and test
+errors also describe only the gaps you kept. Labels stay on disk, and
+removed frames still count toward ``maximum_stored_labels``.
+
+Check ``filtering`` in each member's ``training_input_manifest.json``.
+For frames that passed the distance check, ``gap_filter`` reports the limits
+and failure count for each pair. One frame can fail several pairs.
+``removed_gap_union`` counts that frame once. For mixed molecules, look
+under ``filtering.by_molecule`` for each molecule's counts.
 
 Take care with ``min_eV``. Frames with small gaps are often rare, and they
 teach the model the regions near state crossings that nonadiabatic dynamics
