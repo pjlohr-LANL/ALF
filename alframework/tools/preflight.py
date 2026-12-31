@@ -199,7 +199,7 @@ def check_loop_settings(master, *, starting=False):
 
 
 def _check_training_settings(ml, master, ml_config):
-    for key in ('training_selection', 'minibatch_sampling'):
+    for key in ('training_selection', 'minibatch_sampling', 'gap_filter'):
         if key in master:
             raise ValueError(f"Move {key} {master[key]!r} from the master configuration to the ML configuration.")
         if key in ml_config:

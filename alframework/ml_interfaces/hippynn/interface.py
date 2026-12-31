@@ -2457,6 +2457,9 @@ def validate_excited_state_training_config(
     if 'minibatch_sampling' in config:
         from alframework.ml_interfaces.hippynn.gap_sampling import sampling_settings
         sampling_settings(config['minibatch_sampling'], state_table, properties_list)
+    if 'gap_filter' in config:
+        from alframework.ml_interfaces.hippynn.gap_filter import filter_settings
+        filter_settings(config['gap_filter'], state_table, properties_list)
 
     gap_config = config.get("gap_targets")
     if gap_config is not None and not isinstance(gap_config, dict):
@@ -2712,8 +2715,13 @@ def filter_excited_state_training_arrays(
     remove_high_energy_std: float | None = None,
     remove_high_forces_cut: float | None = None,
     remove_high_forces_std: float | None = None,
+    gap_limits: dict[tuple[int, int], tuple[float, float]] | None = None,
+    energy_scale: float = 1.0,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Filter fixed-composition multi-state arrays before data splitting.
+
+    Frames with atoms too close go first, then those outside ``gap_limits`` from
+    :func:`alframework.ml_interfaces.hippynn.gap_filter.filter_settings`, then outliers.
 
     Multi-state masks are computed from a common survivor pool and unioned,
     making the result independent of state order. The one-state path follows
@@ -2749,6 +2757,17 @@ def filter_excited_state_training_arrays(
         "static_cut_failures": {},
         "standard_deviation_failures": {},
     }
+    if gap_limits:
+        from alframework.ml_interfaces.hippynn.gap_filter import outside_limits
+        outside = outside_limits(arrays, state_table, gap_limits, energy_scale)
+        summary["gap_filter"] = [
+            {"pair": list(pair), "min_eV": low, "max_eV": high if np.isfinite(high) else None,
+             "failures": int(np.count_nonzero(outside[pair] & active))}
+            for pair, (low, high) in gap_limits.items()
+        ]
+        union = np.any(list(outside.values()), axis=0)
+        summary["removed_gap_union"] = int(np.count_nonzero(union & active))
+        active &= ~union
     energy_names = [str(row["energy_db_name"]) for row in state_table]
     force_names = [str(row["force_db_name"]) for row in state_table]
     # Failure counts per property, and structures removed, for the cuts (False) and the std filters (True).
@@ -3171,6 +3190,10 @@ def train_single_excited_state_model(
         remove_high_forces_cut=config.get("remove_high_forces_cut"),
         remove_high_forces_std=config.get("remove_high_forces_std"),
     )
+    if 'gap_filter' in config:
+        from alframework.ml_interfaces.hippynn.gap_filter import filter_settings
+        filtering_options['gap_limits'], filtering_options['energy_scale'] = filter_settings(
+            config['gap_filter'], state_table, properties_list)
     if mixed_molecules:
         arrays, filtering_summary = filter_mixed_excited_state_arrays(
             arrays, state_table, data_summary['frames'], species_key=species_key, **filtering_options)
@@ -3339,6 +3362,8 @@ def train_single_excited_state_model(
             if 'training_selection' in config:
                 manifest['retained_indices'] = selected
                 manifest['unselected_indices'] = sorted(set(retained) - set(selected))
+            if 'gap_filter' in config:
+                manifest['filtering'] = filtering_summary
             if 'minibatch_sampling' in config:
                 manifest['minibatch_sampling'] = database.configure_sampling()
             if mixed_molecules:
@@ -3660,7 +3685,7 @@ def validate_excited_state_task_options(
 
 
 @alf_task('ML', declares=('h5_read_workers', 'h5_read_max_inflight_bytes', 'training_selection', 'minibatch_sampling',
-                          'revisit_frames'),
+                          'gap_filter', 'revisit_frames'),
           validate_config=validate_excited_state_startup_config)
 def train_excited_state_HIPPYNN_ensemble_task(
     ML_config,
@@ -3788,7 +3813,7 @@ def train_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current
 
 @alf_join_task('ML', declares=('shared_training_data', 'stream_final_evaluation', 'h5_read_workers',
                                  'h5_read_max_inflight_bytes', 'training_selection', 'minibatch_sampling',
-                                 'revisit_frames'),
+                                 'gap_filter', 'revisit_frames'),
                member_layout=_member_layout, validate_config=validate_excited_state_startup_config)
 def train_excited_state_HIPPYNN_ensemble_multinode_task(ML_config, h5_dir, model_path, current_training_id,
                                                         gpus_per_node, properties_list, remove_existing=False,

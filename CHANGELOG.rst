@@ -388,6 +388,11 @@ For gap-stratified minibatch sampling in excited-state HIPPYNN, set
 shares for reference gap ranges within the training split. ALF redistributes
 unfilled places among bins with frames left to draw.
 
+To train excited-state HIPPYNN only on frames with energy gaps in chosen
+ranges, set ``gap_filter`` in the ML configuration. Each rule limits the gaps
+of listed state pairs, adjacent states or all pairs with ``min_eV`` and
+``max_eV``. The filter runs before the split and leaves labels on disk.
+
 Training Targets And Periodic Stress
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

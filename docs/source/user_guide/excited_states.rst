@@ -351,6 +351,8 @@ differences:
        training. The default is ``{"method": "random"}``.
        Optional :ref:`training_selection <training-selection>` applies only to the training frames
        after this split. A checkpoint restart reuses the saved split.
+   * - ``gap_filter``
+     - Optional. Train only on frames with energy gaps in the ranges you set. See :ref:`gap-filter`.
    * - ``minibatch_sampling``
      - Optional. Use :ref:`gap-stratified-training` to control how often each
        range of reference gaps appears in optimization batches. Omit this
@@ -378,6 +380,44 @@ differences:
 The trainer never deletes or overwrites model data, so it doesn't support
 ``remove_existing``. It also doesn't support ``h5_test_dir``; use ``valid_size`` and
 ``test_size``, fractions of all the frames left after filtering, to hold out data.
+
+.. _gap-filter:
+
+Filtering Frames By Energy Gap
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Add ``gap_filter`` to the excited-state HIPPYNN ML config to leave out frames
+with energy gaps outside the ranges you need. This example keeps frames with
+an S0–S1 gap of at most 6 eV and with no gap between any two states above 9 eV.
+
+.. code-block:: json
+
+   {
+     "gap_filter": [
+       {"pairs": [[0, 1]], "max_eV": 6.0},
+       {"pairs": "all", "max_eV": 9.0}
+     ]
+   }
+
+Each rule takes ``pairs`` and at least one of ``min_eV`` and ``max_eV``.
+``pairs`` lists state pairs with the lower index first, or is ``"adjacent"``
+(S0–S1, S1–S2 and so on) or ``"all"`` for every pair. A gap is the absolute
+difference between two reference energies, and a gap equal to a limit is
+kept. **A frame must satisfy every rule for every pair it names.** For
+several molecules with ``mixed_molecules``, the same limits apply to each.
+
+ALF removes frames with atoms closer than ``dist_soft_min`` first, then
+applies ``gap_filter``, then the ``remove_high_*`` filters. All run before the
+split, so validation and test errors also describe only the gaps you kept.
+Labels stay on disk, and removed frames still count toward
+``maximum_stored_labels``. ``filtering`` in each member's
+``training_input_manifest.json`` records the limits and how many frames each
+pair removed.
+
+Take care with ``min_eV``. Frames with small gaps are often rare, and they
+teach the model the regions near state crossings that nonadiabatic dynamics
+depends on. To change how often gap ranges are trained on without discarding
+frames, use :ref:`gap-stratified-training`.
 
 .. _gap-stratified-training:
 
