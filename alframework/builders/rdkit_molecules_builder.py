@@ -285,8 +285,8 @@ def generate_pool(settings, context):
             rounds.append({'round': round_index, 'seed': seed, 'requested': missing,
                            'embedded': len(ids), 'rejection_counts': dict(rejected),
                            'embedding_failure_counts': list(parameters.GetFailureCounts())})
-            if not ids:
-                break
+            if not ids and not accepted:
+                break  # Nothing has embedded, so more rounds are unlikely to help.
         detail = {'level': level, 'torsion_mode': 'kdg', 'mode_index': 2,
                   'quota': quota, 'accepted': len(accepted), 'rounds': rounds,
                   'rejection_counts': dict(rejections)}
@@ -501,6 +501,9 @@ def _reference_conformers(mol, seed, limit, threads):
     parameters.numThreads = threads
     count = 8 * limit if limit > 1 and Lipinski.NumRotatableBonds(Chem.RemoveHs(mol)) else 1
     ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
+    if not ids:
+        parameters.useRandomCoords = True  # Slower, but finds flexible and strained molecules the default start misses.
+        ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
     if not ids:
         raise ValueError('RDKit could not embed a reference.')
     force_field = None

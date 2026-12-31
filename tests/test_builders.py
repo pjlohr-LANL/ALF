@@ -850,6 +850,46 @@ def test_failed_rdkit_preparation_writes_nothing(tmp_path, monkeypatch):
     assert marker.read_text() == "unchanged"
 
 
+def test_rdkit_reference_is_embedded_from_random_coordinates_when_the_first_try_fails(monkeypatch):
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    embed, random_starts = AllChem.EmbedMultipleConfs, []
+
+    def only_from_random_coordinates(molecule, numConfs, params):
+        random_starts.append(params.useRandomCoords)
+        return embed(molecule, numConfs=numConfs, params=params) if params.useRandomCoords else []
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", only_from_random_coordinates)
+    molecule = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    conformers, _ = seed._reference_conformers(molecule, 1, 1, 1)
+    assert random_starts == [False, True]
+    positions = molecule.GetConformer(conformers[0]).GetPositions()
+    assert np.linalg.norm(positions[0] - positions[1]) == pytest.approx(1.51, abs=0.03)  # A relaxed C-C bond.
+
+
+def test_rdkit_preparation_keeps_trying_after_a_round_that_embeds_nothing(tmp_path, monkeypatch):
+    """A strained molecule can miss a round by chance, so a level that has frames uses its remaining rounds."""
+    pytest.importorskip("rdkit")
+    from rdkit.Chem import AllChem
+
+    embed, calls = AllChem.EmbedMultipleConfs, []
+
+    def one_frame_every_other_round(molecule, numConfs, params):
+        calls.append(numConfs)
+        return embed(molecule, numConfs=1, params=params) if len(calls) % 2 else []
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", one_frame_every_other_round)
+    one_level = {key: [0.0] for key in seed.DEFAULT_SETTINGS if key.endswith("_scales")}
+    config = seed.resolve_config({**example_config("keto"), **one_level, "pool_size": 2, "seed_size": 1},
+                                 base_directory=EXAMPLES)
+    frames, _, (level,) = seed.generate_pool(config, seed._reference_context(config))
+    assert len(frames) == 2
+    assert [found["embedded"] for found in level["rounds"]] == [1, 0, 1]
+    assert calls == [2, 1, 1]
+
+
 @pytest.mark.slow
 def test_rdkit_command_line_finds_reference_next_to_config(tmp_path):
     pytest.importorskip("rdkit")
