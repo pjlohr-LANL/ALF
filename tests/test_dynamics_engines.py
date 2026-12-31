@@ -363,6 +363,12 @@ def bias_energy_and_forces(engine_name, frames, models, options):
     return [biased - plain for biased, plain in zip(*results)]
 
 
+def limited(energy, forces, frames, limit):
+    """What ``udd_bias_max`` makes of the bias energy of each frame and the bias forces of all their atoms."""
+    slopes = 1 / np.cosh(energy / limit) ** 2
+    return limit * np.tanh(energy / limit), forces * np.repeat(slopes, [len(atoms) for atoms in frames])[:, None]
+
+
 def acquisition_gradient(read, frames, step=1e-4):
     """Finite differences of the signal that ``read(frames)`` returns for each frame, as acquisition reads it."""
     moved = []
@@ -410,6 +416,9 @@ def test_any_ensemble_spread_biases_dynamics(engine, signal):
     muted_energy, muted = bias_energy_and_forces(engine, frames, models, dict(options, udd_bias_eps=max(read(frames))))
     np.testing.assert_allclose(muted_energy, energy)
     np.testing.assert_allclose(muted, 0, atol=1e-12)
+    capped = bias_energy_and_forces(engine, frames, models, dict(options, udd_bias_max=0.1))
+    for actual, expected in zip(capped, limited(energy, forces, frames, 0.1), strict=True):
+        np.testing.assert_allclose(actual, expected, atol=1e-9)
 
 
 @pytest.mark.science
@@ -438,6 +447,10 @@ def test_any_state_or_gap_spread_biases_dynamics(engine, gap_pair):
             gradient = np.concatenate([without_net_force(frames[0], gradient[:3]),
                                        without_net_force(frames[1], gradient[3:])])
         np.testing.assert_allclose(forces, -0.3 * gradient, atol=1e-6, err_msg=signal)
+        capped = bias_energy_and_forces(engine, frames, models,
+                                        {"udd_bias_weight": 0.3, "udd_bias_signal": signal, "udd_bias_max": 0.2})
+        for actual, expected in zip(capped, limited(energy, forces, frames, 0.2), strict=True):
+            np.testing.assert_allclose(actual, expected, atol=1e-9, err_msg=signal)
         assert np.abs(forces).max() > 1e-3
 
 
@@ -2732,7 +2745,8 @@ def test_lammps_applies_wells_and_udd_as_the_ase_calculator_does(trained_ensembl
     from alframework.samplers.engines.lammps import LammpsEnsemble
 
     _require_coupling(kokkos)
-    options = {"udd_bias_weight": 0.5, "well_params": {"r_start": 0.5, "force": 0.2, "origin": [0.3, 0.1, 0.0]}}
+    options = {"udd_bias_weight": 0.5, "udd_bias_max": 0.02,
+               "well_params": {"r_start": 0.5, "force": 0.2, "origin": [0.3, 0.1, 0.0]}}
     atoms = _lammps_water(False)
     calculator = MLMD_calculator(HIPNN_ASE_load_ensemble(str(trained_ensemble), device=DEVICE),
                                  **{**options, "well_params": dict(options["well_params"])})

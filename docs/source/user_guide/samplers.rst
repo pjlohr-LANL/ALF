@@ -449,8 +449,9 @@ It must be positive. Omit it for an unlimited bias.
 
 The limit bounds the energy that the bias can add, not its force. A signal that
 changes steeply with the positions can still exert a large force below the
-limit, so check the trajectories and lower the limit if they heat up. Compare it
-with the thermal energy, which is about 0.026 eV per degree of freedom at 300 K.
+limit. A time step that is too long for this force can heat the structure by more
+than the limit. If the trajectories heat up, shorten ``dt`` or lower the limit.
+Compare the limit with the thermal energy ``kT``, which is about 0.026 eV at 300 K.
 
 Acquisition still uses the unbiased predictions at the sampled geometry.
 You can keep existing ``Escut``, ``Fscut`` and ``well_params`` settings.
