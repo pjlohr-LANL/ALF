@@ -1431,7 +1431,7 @@ overwrite an existing directory.
      - Geometries to accept into the pool, and how many to select from it.
    * - ``seed``, ``threads``
      - ``42``, ``1``
-     - Random seed and RDKit embedding threads.
+     - Random seed, and CPU threads for the embedding.
    * - ``box_size_mult``, ``max_embedding_rounds``, ``polar_h``
      - ``4.0``, ``5``, ``true``
      - Embedding box size, embedding attempts at each distortion level, and whether
@@ -1514,6 +1514,12 @@ defaults to 20 embedding rounds and a nonbonded clearance of 1.25 times the
 sum of covalent radii. ``bootstrap_per_molecule`` defaults to 8 or
 ``seed_size``, whichever is smaller. ``max_atoms`` optionally caps the count
 including explicit hydrogens.
+
+Embedding takes most of the time. For a large collection, set ``threads`` to the
+number of CPU cores you want to use. ALF prepares that many molecules at a time,
+each in its own process. The default is 1, and the seeds are the same for any
+value. If you call ``prepare_rdkit_collection`` from a script with ``threads``
+above 1, put the call under ``if __name__ == "__main__":``.
 
 RDKit can't prepare every molecule. Strained cages and some metal compounds, for
 example, may have no reference it can embed or too few geometries that pass the

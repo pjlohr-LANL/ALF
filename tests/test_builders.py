@@ -4,6 +4,7 @@ preparation.
 Tests that call RDKit skip without it.
 """
 
+import concurrent.futures
 import hashlib
 import itertools
 import json
@@ -951,6 +952,27 @@ def test_rdkit_collection_stops_at_a_failed_molecule_unless_skipping_it_leaves_o
     with pytest.raises(ValueError, match=message):
         seed.prepare_rdkit_collection(config, tmp_path / 'run')
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.slow
+def test_rdkit_collection_gives_the_same_seeds_when_processes_prepare_its_molecules(tmp_path):
+    """The screen refuses butanol, whose carbons two bonds apart are closer than 1.8 times their summed radii."""
+    pytest.importorskip('rdkit')
+    config = {'molecules': ['CCCCO', 'CO', 'C=O'], 'pool_size': 6, 'seed_size': 2, 'max_embedding_rounds': 1,
+              'geometry_screen': {'nonbonded_min_scale': 1.8}, 'skip_failed_molecules': True}
+    alone, together = (seed.prepare_rdkit_collection({**config, 'threads': threads}, tmp_path / str(threads))
+                       for threads in (1, 7))
+    assert [row['smiles'] for row in together['molecules']] == ['CO', 'C=O']
+    for key in ('molecules', 'skipped_molecules', 'alf_configuration'):
+        assert together[key] == alone[key]
+    manifests = [json.loads(path.read_text()) for path in (tmp_path / '7').rglob('seed_manifest.json')]
+    assert [manifest['settings']['threads'] for manifest in manifests] == [2, 2], "three molecules share 7 threads"
+
+
+@pytest.mark.slow
+def test_rdkit_collection_does_not_skip_a_molecule_because_a_worker_process_died():
+    with pytest.raises(concurrent.futures.BrokenExecutor):
+        seed._prepare_molecules(os._exit, [1, 1], workers=2, skip=True)
 
 
 @pytest.mark.parametrize('change, message', [

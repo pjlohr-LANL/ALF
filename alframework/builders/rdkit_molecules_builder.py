@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import concurrent.futures
+from functools import partial
 import hashlib
 from itertools import combinations
 import json
+import multiprocessing
 from pathlib import Path
 import platform
 import shutil
@@ -543,7 +546,7 @@ def _prepare_molecule(root, published, entry, settings, max_conformers):
     mol = Chem.AddHs(Chem.MolFromSmiles(identity))
     relative = Path(entry['split']) / digest[:16]
     (root / relative.parent).mkdir(exist_ok=True)
-    path = root / 'reference.mol'
+    path = root / f'{digest[:16]}.mol'  # Other molecules may be in preparation at the same time.
     try:
         conformers, force_field = _reference_conformers(mol, index, min(max_conformers, seed_size), settings['threads'])
         routes = [relative] + [relative / f'conformer-{i}' for i in range(1, len(conformers))]
@@ -567,6 +570,35 @@ def _prepare_molecule(root, published, entry, settings, max_conformers):
                 seed_sha256=cached_sha256(root / seed_path), reference_sha256=cached_sha256(root / reference),
                 reference_force_field=force_field,
                 conformer_manifests=[str(route / 'seed_manifest.json') for route in routes])
+
+
+def _prepare_molecules(prepare, records, workers, skip):
+    """Call ``prepare`` on each record and return its results and the skipped records, both in the listed order.
+
+    More than one worker means separate processes rather than threads. RDKit replaces the process's interrupt handler
+    while it embeds, so threads that embed at the same time lose a Ctrl-C and can report the molecule it cut short as
+    a failure.
+    """
+    prepared, skipped, pool = [], [], None
+    if workers > 1:
+        pool = concurrent.futures.ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'))
+    try:
+        results = [partial(prepare, record) if pool is None else pool.submit(prepare, record).result
+                   for record in records]
+        for record, result in zip(records, results):
+            try:
+                prepared.append(result())
+            except concurrent.futures.BrokenExecutor:
+                raise  # A worker died. That says nothing about this molecule.
+            except (RuntimeError, ValueError) as exc:
+                if not skip:
+                    raise ValueError(f'Seed preparation failed for {record[MOLECULE_ID]}: {exc}\nSet '
+                                     'skip_failed_molecules to true to leave out molecules that fail.') from exc
+                skipped.append(dict(record, reason=str(exc)))
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)  # After an error, wait only for the molecules already started.
+    return prepared, skipped
 
 
 def collection_workflow_settings(panel, *, seed, seed_size, bootstrap_per_molecule, geometry_screen=None):
@@ -605,6 +637,10 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
     With ``skip_failed_molecules``, a molecule whose preparation fails is left
     out and listed with the reason under ``skipped_molecules`` in the manifest.
     Mistakes in the settings or the molecule list still raise.
+
+    ``threads`` molecules are prepared at a time, in separate processes, so
+    a script that sets it above 1 needs an ``if __name__ == '__main__'``
+    guard. The seeds don't depend on it.
     """
     if not isinstance(config, dict):
         raise TypeError('Collection configuration must be a JSON object.')
@@ -646,15 +682,11 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
     with tempfile.TemporaryDirectory(prefix=f'.{output.name}-', dir=output.parent) as temporary:
         root = Path(temporary) / 'collection'
         root.mkdir()
-        panel, skipped = [], []
-        for entry in records:
-            try:
-                panel.append(_prepare_molecule(root, published, entry, settings, conformers))
-            except (RuntimeError, ValueError) as exc:
-                if not skip:
-                    raise ValueError(f'Seed preparation failed for {entry[MOLECULE_ID]}: {exc}\nSet '
-                                     'skip_failed_molecules to true to leave out molecules that fail.') from exc
-                skipped.append(dict(entry, reason=str(exc)))
+        workers = min(settings['threads'], len(records))
+        # With fewer molecules than threads, RDKit uses the rest within each molecule.
+        prepare = partial(_prepare_molecule, root, published, max_conformers=conformers,
+                          settings=dict(settings, threads=settings['threads'] // workers))
+        panel, skipped = _prepare_molecules(prepare, records, workers, skip)
         if not any(row['split'] == 'train' for row in panel):
             first = next(row for row in skipped if row['split'] == 'train')
             raise ValueError('Seed preparation failed for every training molecule, so there is nothing to train on. '
