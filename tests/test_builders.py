@@ -807,14 +807,14 @@ def test_rdkit_runtime_replay_strips_labels(prepared_seed, tmp_path):
 
 @pytest.fixture(params=["reference", "pool"])
 def interrupted_embedding(request, monkeypatch):
-    """Simulate an RDKit call which replaces the interrupt handler and returns no conformers on Ctrl-C."""
+    """Return no conformers before RDKit exhausts its attempts, without sending a signal to pytest."""
     import signal
 
     pytest.importorskip("rdkit")
     from rdkit.Chem import AllChem
 
-    if not hasattr(signal, "pthread_sigmask"):
-        pytest.skip("Deferring signals during an embedding call requires POSIX.")
+    if hasattr(signal, "pthread_sigmask"):
+        original = signal.pthread_sigmask(signal.SIG_BLOCK, [])
     embed = AllChem.EmbedMultipleConfs
     calls = []
 
@@ -822,44 +822,74 @@ def interrupted_embedding(request, monkeypatch):
         stage = "pool" if params.useRandomCoords else "reference"
         calls.append(stage)
         if stage == request.param and calls.count(stage) == 1:
-            handler = signal.signal(signal.SIGINT, lambda number, frame: None)
-            try:
-                signal.raise_signal(signal.SIGINT)
-                return []
-            finally:
-                signal.signal(signal.SIGINT, handler)
+            if hasattr(signal, "pthread_sigmask"):
+                assert signal.SIGINT in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+            params.maxIterations = 3
+            return []
         return embed(mol, numConfs=numConfs, params=params)
 
     monkeypatch.setattr(AllChem, "EmbedMultipleConfs", cancel_once)
-    original = signal.signal(signal.SIGINT, signal.default_int_handler)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGINT, original)
+    yield
+    if hasattr(signal, "pthread_sigmask"):
+        restored = signal.pthread_sigmask(signal.SIG_SETMASK, original)
+        assert restored == original
     assert calls == (["reference"] if request.param == "reference" else ["reference", "pool"])
 
 
-def test_ctrl_c_stops_an_rdkit_embedding_when_another_thread_takes_the_signal():
-    """RDKit cancels the embedding and keeps the interrupt to itself, so only the unused attempts reveal it."""
+@pytest.mark.parametrize("failures", [(2, 3), (3, 3)])
+def test_an_empty_rdkit_embedding_is_interrupted_only_if_attempts_remain(monkeypatch, failures):
+    """Two conformers get three attempts each. RDKit reports failures grouped by cause."""
+    parameters = SimpleNamespace(trackFailures=False, maxIterations=0, GetFailureCounts=lambda: failures)
+
+    def empty(mol, numConfs, params):
+        assert numConfs == 2 and params.trackFailures
+        params.maxIterations = 3
+        return []
+
+    chemistry = SimpleNamespace(EmbedMultipleConfs=empty)
+    monkeypatch.setattr(seed, "import_rdkit", lambda feature: (None, chemistry))
+    if failures == (2, 3):
+        with pytest.raises(KeyboardInterrupt, match="RDKit embedding was interrupted"):
+            seed._embed_conformers(None, 2, parameters)
+    else:
+        try:
+            assert seed._embed_conformers(None, 2, parameters) == []
+        except KeyboardInterrupt:
+            pytest.fail("RDKit exhausted all six attempts")
+
+
+@pytest.mark.slow
+def test_ctrl_c_stops_an_rdkit_embedding_in_a_multithreaded_process():
+    """Bound the native call and keep the process-wide interrupt inside the child."""
     import signal
-    import threading
 
     pytest.importorskip("rdkit")
-    from rdkit import Chem
-    from rdkit.Chem import AllChem
-
     if not hasattr(signal, "pthread_sigmask"):
         pytest.skip("Sending a process its own SIGINT requires POSIX.")
-    molecule = Chem.AddHs(Chem.MolFromSmiles("CCCCCCCCCCO"))
-    original = signal.signal(signal.SIGINT, signal.default_int_handler)
-    sender = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT))
-    sender.start()
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            seed._embed_conformers(molecule, 20_000, AllChem.ETKDGv3())  # Takes many times longer than the timer.
-    finally:
-        sender.join()
-        signal.signal(signal.SIGINT, original)
+    script = """
+import os
+import signal
+import threading
+from rdkit import Chem
+from rdkit.Chem import AllChem
+from alframework.builders import rdkit_molecules_builder as seed
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+molecule = Chem.AddHs(Chem.MolFromSmiles("CCCCCCCCCCO"))
+sender = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT))
+sender.start()
+try:
+    seed._embed_conformers(molecule, 512, AllChem.ETKDGv3())
+except KeyboardInterrupt:
+    print("interrupted")
+finally:
+    sender.join()
+"""
+    result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "interrupted", result.stderr
 
 
 @pytest.mark.parametrize("threads", [1, 2])
