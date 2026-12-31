@@ -332,6 +332,15 @@ independently of vector length. Cosine distance requires nonzero vectors. For
 example, a radial vector is zero if no atom has a neighbor within the cutoff.
 For other representations or distances, see :ref:`extending-training-fps`.
 
+.. warning::
+
+   Radial vectors sum over neighbors, so they grow with density. With the
+   Euclidean metric, FPS can favor dense cells and leave too few open ones.
+   If densities vary, try ``"metric": "cosine"``, which ignores vector length.
+   In any case, compare held-out errors with a ``"random"`` subset of the same
+   size. When the frames are already diverse, random selection can train a
+   better model.
+
 ``start`` defaults to ``"centroid"``. ALF chooses the frame that fits the budget
 and lies closest to the arithmetic mean of all training vectors. With cosine
 distance and a zero mean, ALF starts with the first eligible frame.
@@ -393,6 +402,18 @@ the default 12 bins. At a tolerance of 0.4, both vectors can share a group
 if its center lies near their midpoint. A tolerance of 0.3 guarantees
 separate groups. Smaller tolerances can also separate thermal fluctuations
 and increase the number of frames needed for full coverage.
+
+The examples here use 0.4. Dense cells with many elements can need a
+tolerance above 1, so choose it with your own data. The number of
+environments can grow with every round of labels, so a tolerance that works
+early in a run can exceed the limit of 50,000 environments later.
+
+.. warning::
+
+   Radial vectors grow with density, so dense cells tend to hold more distinct
+   environments and rank first. If densities vary, the subset can hold too few
+   open cells. Compare held-out errors with a ``"random"`` subset of the same
+   size before relying on this method.
 
 Check ``environments`` in the member's ``training_selection.json``. ALF reports
 how many environments it found (``found``) and kept (``selected``). If
