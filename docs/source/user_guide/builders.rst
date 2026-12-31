@@ -1446,11 +1446,13 @@ overwrite an existing directory.
      - See below
      - Rejects bad pool geometries, using ``bond_min_scale`` (``0.85``),
        ``bond_max_scale`` (``1.5``), ``nonbonded_min_scale`` (``1.4``),
-       ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7``). An optional
-       ``vdw_clearance``, off by default, also keeps atoms three or more bonds apart at
-       least that fraction of their summed van der Waals radii from each other. The
-       suggested ``topology_check`` then keeps the same clearance during dynamics; see
-       :ref:`samplers-vdw-clearance`.
+       ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7`` Å).
+       For a single molecule or a collection, set ``vdw_clearance`` to a fraction
+       from 0 to 1 to keep atoms three or more bonds apart at least that fraction of
+       their summed van der Waals radii apart. Omit it or set it to ``0`` to leave
+       this check off. Each reference must pass the check. The suggested
+       ``topology_check`` uses the same fraction during dynamics.
+       See :ref:`samplers-vdw-clearance`.
 
 The output directory holds ``pool.h5``, ``seed.h5``, a copy of the reference,
 ``builder_config.json``, and ``seed_manifest.json``. The last file records every setting

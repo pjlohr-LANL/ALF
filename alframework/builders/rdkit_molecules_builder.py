@@ -180,15 +180,13 @@ def _reference_context(settings):
     nonbonded = np.asarray([pair for pair in pairs if tuple(pair) not in bond_set], dtype=np.int64).reshape(-1, 2)
     centers = np.linalg.norm(positions[:, None] - positions[None, :], axis=-1)
     fraction = vdw_clearance(settings['geometry_screen'].get('vdw_clearance'))
-    clearance = None
     if fraction is not None:
         # In the reference's own atom order, so an error names its atoms.
         check_reference_clearance([atom.GetAtomicNum() for atom in reference.GetAtoms()], sorted(reference_bonds),
                                   reference.GetConformer().GetPositions(), fraction)
-        clearance = clearance_limits(numbers, native_bonds, fraction)
     return {'molecule': molecule, 'numbers': numbers, 'native_to_reference': match,
             'centers': centers, 'bonds': native_bonds, 'pairs': pairs,
-            'nonbonded': nonbonded, 'clearance': clearance, 'reference_charge': charge,
+            'nonbonded': nonbonded, 'reference_charge': charge,
             'bond_centers': centers[native_bonds[:, 0], native_bonds[:, 1]]}
 
 
@@ -251,8 +249,13 @@ def geometry_failure(positions, context, screen):
     pairs = context['pairs']
     if np.min(distances[pairs[:, 0], pairs[:, 1]]) < screen['min_distance_A']:
         return 'min_distance'
-    if context.get('clearance') is not None:
-        first, second, limits = context['clearance']
+    fraction = vdw_clearance(screen.get('vdw_clearance'), 'geometry_screen.vdw_clearance')
+    if fraction is not None:
+        # A reference can be screened repeatedly with different thresholds. Cache only the current limits.
+        cached = context.get('clearance')
+        if cached is None or cached[0] != fraction:
+            cached = context['clearance'] = (fraction, clearance_limits(numbers, bonds, fraction))
+        first, second, limits = cached[1]
         if np.any(distances[first, second] < limits):
             return 'vdw_clearance'
     return None

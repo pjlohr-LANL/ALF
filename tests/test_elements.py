@@ -1,8 +1,8 @@
-"""Symbols and atomic numbers for whole arrays (alframework.tools.elements)."""
+"""Symbols, atomic numbers and van der Waals radii for whole arrays (alframework.tools.elements)."""
 import numpy as np
 import pytest
 
-from alframework.tools.elements import atomic_numbers_of, symbol_text
+from alframework.tools.elements import atomic_numbers_of, symbol_text, vdw_radii
 
 SYMBOLS = [['H', 'C', 'O', 'Cl'], ['Zn', 'F', 'H', 'H']]
 NUMBERS = [[1, 6, 8, 17], [30, 9, 1, 1]]
@@ -29,3 +29,13 @@ def test_atomic_numbers_pass_through_and_unknown_symbols_raise():
 
 def test_symbol_text_decodes_stored_bytes():
     assert [symbol_text(value) for value in (b'Cl', np.bytes_(b'H'), 'O')] == ['Cl', 'H', 'O']
+
+
+@pytest.mark.science
+def test_vdw_radii_accept_atomic_numbers_in_reference_order():
+    np.testing.assert_allclose(vdw_radii((1, 8, 6)), [1.20, 1.50, 1.77])
+
+
+def test_vdw_radii_name_elements_missing_within_and_beyond_the_table():
+    with pytest.raises(ValueError, match=r'vdw_clearance.*Pm.*Rf.*set vdw_clearance to 0'):
+        vdw_radii([61, 104])

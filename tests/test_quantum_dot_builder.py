@@ -133,6 +133,16 @@ def test_ligands_clear_the_dot_and_each_other(paired):
         assert np.all(distances[np.ix_(group, other)] + 1e-8 >= radii[group, None] + radii[other] + 0.1)
 
 
+def test_ligand_placement_keeps_its_default_vdw_clearance():
+    from alframework.builders.ligand_placement import vdw_clearance
+
+    assert vdw_clearance(None) == 0.5
+    assert vdw_clearance(0) is None
+    assert vdw_clearance(0.6) == 0.6
+    with pytest.raises(ValueError, match=r'ligand.vdw_clearance must be a number'):
+        vdw_clearance(True, 'ligand.vdw_clearance')
+
+
 def test_vdw_clearance_keeps_crowded_ligands_apart_from_each_other_and_the_dot_by_default():
     pytest.importorskip('rdkit')
     # Near upright, as one 15-degree tilt bin keeps them, these ligands crowd enough to show the contrast.

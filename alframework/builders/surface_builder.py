@@ -20,12 +20,12 @@ from scipy.spatial import Delaunay, QhullError, cKDTree
 
 from alframework.tools.config import finite_float, integer
 from alframework.builders.ligand_placement import (
-    DEFAULT_ARRANGEMENT_ATTEMPTS, DEFAULT_PLACEMENT_ATTEMPTS, DEFAULT_VDW_CLEARANCE, LENGTH_TOLERANCE,
-    AdsorbateSampling, SiteFractionSampling, adsorbates_clash, charge_metadata, check_neutral, draw_composition,
+    DEFAULT_ARRANGEMENT_ATTEMPTS, DEFAULT_PLACEMENT_ATTEMPTS, LENGTH_TOLERANCE, AdsorbateSampling,
+    SiteFractionSampling, adsorbates_clash, charge_metadata, check_neutral, draw_composition,
     draw_site_composition, eligible_surface_atoms, failing_anchor, prepare_adsorbates, read_geometry,
-    pair_clearance, reserved_adsorbate_atoms, sample_adsorbate, source_key,
+    pair_clearance, reserved_adsorbate_atoms, sample_adsorbate, source_key, vdw_clearance,
 )
-from alframework.tools.elements import MAX_VDW_RADIUS, vdw_clearance
+from alframework.tools.elements import MAX_VDW_RADIUS
 from alframework.tools.geometry import bulk_operations, periodic_gaps, slab_has_equivalent_faces
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.tasks import alf_task
@@ -618,7 +618,7 @@ def _prepare_material(config, master_directory, seed, name=None, weight=1.0):
     return _Material(name, weight, source[0], charge, slabs, automatic, face, depth, vacuum,
                      cell_height, fixed_bottom_layers, fixed_bottom_depth, adsorbates, counts, sampling,
                      max_atoms, inter_adsorbate_gap, max_placement_attempts, max_arrangement_attempts,
-                     vdw=vdw_clearance(config.get('vdw_clearance'), default=DEFAULT_VDW_CLEARANCE))
+                     vdw=vdw_clearance(config.get('vdw_clearance')))
 
 
 def _material_pools(config, master_directory, seed):

@@ -21,14 +21,13 @@ from scipy.spatial import ConvexHull, QhullError, cKDTree
 
 from alframework.tools.config import finite_float, integer
 from alframework.builders.ligand_placement import (
-    DEFAULT_ARRANGEMENT_ATTEMPTS, DEFAULT_PLACEMENT_ATTEMPTS, DEFAULT_VDW_CLEARANCE, LIGAND_DEFAULTS, AdsorbateSampling,
+    DEFAULT_ARRANGEMENT_ATTEMPTS, DEFAULT_PLACEMENT_ATTEMPTS, LIGAND_DEFAULTS, AdsorbateSampling,
     SiteFractionSampling, check_neutral, draw_composition, draw_site_composition,
     eligible_surface_atoms, failing_anchor, place_ligands, prepare_adsorbates, read_geometry,
-    reserved_adsorbate_atoms, source_key,
+    reserved_adsorbate_atoms, source_key, vdw_clearance,
 )
 from alframework.builders.point_defects import check_multiplicity, defect_requests, draw_vacancies, electronic_state
 from alframework.builders.rng import builder_seed, seeded_rng
-from alframework.tools.elements import vdw_clearance
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.tasks import alf_task
 
@@ -309,7 +308,7 @@ def _prepare_dot(config, master_directory, name=None, weight=1.0):
         vacancies=defect_requests(config.get('vacancies', []), 'vacancy', regions=_REGIONS),
         placements=placements, counts=counts, sampling=sampling,
         gap=finite_float(config.get('inter_adsorbate_gap_A', 0.1), 'inter_adsorbate_gap_A', minimum=0),
-        vdw=vdw_clearance(config.get('vdw_clearance'), default=DEFAULT_VDW_CLEARANCE),
+        vdw=vdw_clearance(config.get('vdw_clearance')),
         tries=integer(config.get('max_placement_attempts', DEFAULT_PLACEMENT_ATTEMPTS), 'max_placement_attempts',
                       minimum=1),
         arrangements=integer(config.get('max_arrangement_attempts', DEFAULT_ARRANGEMENT_ATTEMPTS),

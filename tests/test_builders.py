@@ -708,34 +708,74 @@ def test_rdkit_geometry_screen_reports_the_right_failure():
     )
 
 
-def test_rdkit_vdw_clearance_screens_the_pool_and_reaches_the_sampler(tmp_path):
-    """The clearance rejects frames the covalent limits accept, and dynamics from the seeds keeps the same one."""
+@pytest.fixture
+def peroxide_config(tmp_path):
     pytest.importorskip("rdkit")
+    reference = tmp_path / "peroxide.xyz"
+    reference.write_text("4\n\nO -0.725 0 0\nO 0.725 0 0\nH -0.86 0.96 0\nH 0.86 0.96 0\n")
+    return {"smiles": "OO", "reference_geometry": str(reference), "pool_size": 12, "seed_size": 6}
+
+
+def _peroxide_positions(contact):
+    """Place the two hydrogens at the requested separation in Å, within the covalent and bond limits."""
+    return [[-0.725, 0, 0], [0.725, 0, 0], [-contact / 2, 0.96, 0], [contact / 2, 0.96, 0]]
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("initial", [{}, {"vdw_clearance": 0.5}], ids=["off", "on"])
+def test_rdkit_vdw_clearance_follows_the_screen_when_reusing_a_reference(peroxide_config, initial):
+    config = seed.resolve_config({**peroxide_config, "geometry_screen": initial})
+    context = seed._reference_context(config)
+    screen = seed.DEFAULT_SETTINGS["geometry_screen"]
+    close = _peroxide_positions(1.19)
+    assert seed.geometry_failure(close, context, {**screen, "vdw_clearance": 0.5}) == "vdw_clearance"
+    assert seed.geometry_failure(close, context, {**screen, "vdw_clearance": 0.4}) is None
+    assert seed.geometry_failure(close, context, {**screen, "vdw_clearance": 0}) is None
+    assert seed.geometry_failure(close, context, screen) is None
+
+
+@pytest.mark.science
+def test_rdkit_vdw_clearance_screens_the_pool_and_reaches_the_sampler(tmp_path, peroxide_config, monkeypatch):
+    """Both screens must accept the exact 1.20 Å threshold and reject a closer H···H contact."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
     from alframework.tools.molecular_topology import load_reference_topology, validate_fixed_topology
 
-    config = {**example_config("keto"), "pool_size": 24, "seed_size": 12, "max_embedding_rounds": 20}
-    screen = config["geometry_screen"]
-    without = seed.prepare_rdkit_seed(config, tmp_path / "without", config_directory=EXAMPLES)
+    def embed_contacts(mol, numConfs, params):
+        # Each level starts with two frames and requests one replacement if it rejects the shorter contact.
+        assert numConfs in (1, 2)
+        ids = []
+        for contact in ((1.19, 1.20) if numConfs == 2 else (1.21,)):
+            conformer = Chem.Conformer(4)
+            for atom, position in enumerate(_peroxide_positions(contact)):
+                conformer.SetAtomPosition(atom, position)
+            ids.append(mol.AddConformer(conformer, assignId=True))
+        return ids
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", embed_contacts)
+    without = seed.prepare_rdkit_seed(peroxide_config, tmp_path / "without")
     assert "vdw_clearance" not in without["settings"]["geometry_screen"]
     assert "vdw_clearance" not in without["alf_configuration"]["sampler"]["topology_check"]
 
-    report = seed.prepare_rdkit_seed({**config, "geometry_screen": {**screen, "vdw_clearance": 0.72}},
-                                     tmp_path / "with", config_directory=EXAMPLES)
-    assert sum(level["rejection_counts"].get("vdw_clearance", 0) for level in report["embedding"]) > 0
+    config = {**peroxide_config, "geometry_screen": {"vdw_clearance": 0.5}}
+    report = seed.prepare_rdkit_seed(config, tmp_path / "with")
+    assert [level["rejection_counts"] for level in report["embedding"]] == [{"vdw_clearance": 1}] * 6
     sampler = report["alf_configuration"]["sampler"]
-    assert sampler["topology_check"]["vdw_clearance"] == 0.72
+    assert sampler["topology_check"]["vdw_clearance"] == 0.5
     reference = load_reference_topology(sampler)
 
     def frames_kept(directory):
         with h5py.File(directory / "pool.h5") as handle:
             pool = handle["molecule"]
+            assert pool["coordinates"].shape == (12, 4, 3)
             for coordinates in pool["coordinates"][:]:
                 atoms = Atoms([symbol.decode() for symbol in pool["species"][:]], positions=coordinates)
                 atoms.set_array("topology_atom_ids", pool["topology_atom_ids"][:])
                 yield validate_fixed_topology(atoms, reference).valid
 
-    assert all(frames_kept(tmp_path / "with"))
-    assert not all(frames_kept(tmp_path / "without"))
+    assert list(frames_kept(tmp_path / "with")) == [True] * 12
+    assert list(frames_kept(tmp_path / "without")) == [False, True] * 6
 
 
 def test_rdkit_collection_passes_the_vdw_clearance_to_the_sampler():

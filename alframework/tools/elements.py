@@ -40,20 +40,23 @@ def atomic_numbers_of(values):
 
 def vdw_radii(numbers):
     """Alvarez's van der Waals radii (Dalton Trans. 2013, as ASE tabulates them) of ``numbers``, in Å."""
-    radii = _ALVAREZ_RADII[numbers]
+    numbers = np.asarray(numbers)
+    # ASE's table ends before the last known element. Index 0 is the missing-radius entry.
+    in_table = (numbers > 0) & (numbers < len(_ALVAREZ_RADII))
+    radii = _ALVAREZ_RADII[np.where(in_table, numbers, 0)]
     if not np.isfinite(radii).all():
-        missing = sorted({chemical_symbols[number] for number in np.asarray(numbers)[~np.isfinite(radii)]})
-        raise ValueError(f'vdw_clearance needs van der Waals radii, which ASE does not tabulate for {missing}; '
-                         'set vdw_clearance to 0 for structures with these elements')
+        missing = sorted({chemical_symbols[z] if 0 < z < len(chemical_symbols) else str(z)
+                          for z in numbers[~np.isfinite(radii)]})
+        raise ValueError(f'vdw_clearance needs van der Waals radii, which ASE does not tabulate for {missing}. '
+                         'For structures with these elements, set vdw_clearance to 0.')
     return radii
 
 
-def vdw_clearance(value, name='vdw_clearance', default=None):
-    """The validated fraction of summed van der Waals radii that nonbonded atom pairs clear: ``default`` when unset,
-    or None for 0, which keeps the covalent clearances alone."""
+def vdw_clearance(value, name='vdw_clearance'):
+    """The validated fraction of summed van der Waals radii, or None for zero or an omitted setting."""
     if value is None:
-        return default
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or not 0 <= value <= 1:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
         raise ValueError(f'{name} must be a number from 0 to 1, where 0 keeps only the covalent clearances, '
-                         f'not {value!r}')
+                         f'not {value!r}.')
     return float(value) or None

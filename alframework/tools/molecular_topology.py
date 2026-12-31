@@ -589,7 +589,7 @@ def validate_fixed_topology(
             else None
         ),
     }
-    if topology.vdw_clearance is not None:
+    if topology.vdw_clearance:
         first, second, limits = _clearance_arrays(topology)
         contacts = distances[first, second]
         for pair in np.flatnonzero(contacts < limits):

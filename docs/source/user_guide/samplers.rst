@@ -800,7 +800,9 @@ Raising ``connectivity_scale`` isn't a remedy, because it applies to every pair 
 rejects the ends of ordinary C–C–C angles.
 
 ``vdw_clearance`` uses the `Alvarez radii <https://doi.org/10.1039/C3DT50599E>`_ that ASE
-tabulates and skips atoms one or two bonds apart. At ``0.5`` it keeps these distances:
+tabulates and skips atoms one or two bonds apart. If an element has no tabulated
+radius, leave the check off. A pair exactly at the limit passes this check.
+The table gives the minimum separations at ``0.5``, rounded to two decimal places.
 
 .. list-table::
    :header-rows: 1
@@ -815,13 +817,15 @@ tabulates and skips atoms one or two bonds apart. At ``0.5`` it keeps these dist
      - 1.49 Å
      - 1.77 Å
 
-Start at ``0.5``. Larger values reject real structures, beginning with those that have a
-strong internal hydrogen bond. In zwitterions, where one can be as short as 1.35 Å, use a
-smaller value or leave the setting off. Leave it off to train on close contacts too.
+Start at ``0.5``. A larger value can reject physically reasonable structures with
+strong internal hydrogen bonds. Lower the fraction or leave it off if the training
+set should include close contacts.
 
 The reference geometry must keep the clearance itself, or sampling stops with an error
-that names the two atoms. A frame that breaks the clearance has the
-``screen_reject_reason`` ``topology_vdw_clearance``.
+that names the two atoms. For a sampled frame, ``topology_violations`` lists every
+offending pair with its distance and required clearance in Å. The
+``screen_reject_reason`` is ``topology_vdw_clearance`` unless a bond length or
+connectivity check failed first.
 
 Bond Check Requirements
 ~~~~~~~~~~~~~~~~~~~~~~~

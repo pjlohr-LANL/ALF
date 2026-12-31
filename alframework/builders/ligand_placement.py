@@ -36,7 +36,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 from alframework.tools.config import finite_float, integer
-from alframework.tools.elements import MAX_VDW_RADIUS, vdw_radii
+from alframework.tools.elements import MAX_VDW_RADIUS, vdw_clearance as _vdw_clearance, vdw_radii
 from alframework.tools.files import file_key, resolve_path
 from alframework.tools.molecular_topology import import_rdkit
 
@@ -265,6 +265,10 @@ LIGAND_DEFAULTS = {'mode': 'binding_sites', 'site_types': ['ontop']}
 #: The ``vdw_clearance`` of a config that doesn't set it: the fraction of their summed van der Waals radii that atoms
 #: on different molecules keep apart.
 DEFAULT_VDW_CLEARANCE = 0.5
+
+def vdw_clearance(value, name='vdw_clearance'):
+    """Ligand placement defaults to half the summed radii. An explicit zero keeps just the covalent limits."""
+    return DEFAULT_VDW_CLEARANCE if value is None else _vdw_clearance(value, name)
 
 def pair_clearance(first, second, gap, vdw=None):
     """How far apart, in Å, atoms of atomic numbers ``first`` and ``second`` (broadcast together) on different

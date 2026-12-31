@@ -258,12 +258,15 @@ def _facing_hydrogens(contact):
     return atoms, dict(atomic_numbers=(1, 6, 6, 6, 1), bonds=bonds, bond_lengths=lengths, connectivity_scale=1.0)
 
 
+@pytest.mark.science
 def test_vdw_clearance_rejects_nonbonded_hydrogens_that_covalent_radii_allow():
     """Hydrogen's van der Waals radius is 1.20 Å, so a clearance of 0.5 keeps nonbonded hydrogens 1.20 Å apart."""
-    for contact, valid in ((1.21, True), (1.19, False)):
+    for contact, valid in ((1.21, True), (1.20, True), (1.19, False)):
         atoms, values = _facing_hydrogens(contact)
         without = topology.validate_fixed_topology(atoms, _reference_topology(**values))
         assert without.valid and not any("vdw" in key for key in without.metrics)
+        disabled = topology.validate_fixed_topology(atoms, _reference_topology(**values, vdw_clearance=0))
+        assert disabled == without
         result = topology.validate_fixed_topology(atoms, _reference_topology(**values, vdw_clearance=0.5))
         assert result.valid is valid
         assert result.metrics["topology_min_vdw_ratio"] == pytest.approx(contact / 2.4)
@@ -278,6 +281,7 @@ def test_vdw_clearance_rejects_nonbonded_hydrogens_that_covalent_radii_allow():
     )
 
 
+@pytest.mark.science
 def test_vdw_clearance_skips_atoms_that_bonds_and_angles_hold_together():
     """Carbon's radius is 1.77 Å. The U's C1-C3 distance of 2.5 Å would fail a clearance of 0.8 (2.83 Å)."""
     first, second, limits = topology.clearance_limits((1, 6, 6, 6, 1), ((0, 1), (1, 2), (2, 3), (3, 4)), 0.8)
@@ -287,11 +291,14 @@ def test_vdw_clearance_skips_atoms_that_bonds_and_angles_hold_together():
     assert [array.tolist() for array in apart[:2]] == [[0, 1], [2, 2]]
 
 
+@pytest.mark.science
 def test_a_reference_that_breaks_its_own_vdw_clearance_is_refused_by_name(tmp_path):
     pytest.importorskip("rdkit")
     path = tmp_path / "peroxide.xyz"  # Planar hydrogen peroxide, its two hydrogens 1.72 Å apart.
     path.write_text("4\n\nO 0 0 0\nO 1.45 0 0\nH -0.135 0.96 0\nH 1.585 0.96 0\n")
     assert topology.load_reference_topology(_topology_config(path, vdw_clearance=0.7)).vdw_clearance == 0.7
+    threshold = 1.72 / 2.4
+    assert topology.load_reference_topology(_topology_config(path, vdw_clearance=threshold)).vdw_clearance == threshold
     with pytest.raises(ValueError, match=r"vdw_clearance 0\.75: atoms 2 and 3 \(H and H\) are 1\.72 Å .* 1\.80 Å"):
         topology.load_reference_topology(_topology_config(path, vdw_clearance=0.75))
 
