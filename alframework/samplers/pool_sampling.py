@@ -34,7 +34,9 @@ from alframework.samplers.engines.factory import engine_class as named_engine_cl
 from alframework.tools.config import finite_float
 from alframework.tools.gpu import sampling_device, use_device
 from alframework.tools.pool_ledger import POOL_LEDGER
-from alframework.tools.sampler_coordinator import apply_driver_threads, driver_settings, enabled_screens
+from alframework.tools.sampler_coordinator import (apply_driver_threads, driver_selection, driver_settings,
+                                                 enabled_screens)
+from alframework.tools.sizing import sizing_block
 from alframework.tools.tasks import alf_task
 from alframework.tools.velocities import seeded_rng
 
@@ -77,7 +79,11 @@ def validate_pool_scoring_config(sampler_config, master_config=None):
     options = sampler_config.get('batched_calculator_options')
     if options is not None and packed is None:
         raise ValueError(f"batched_calculator_options {options!r} requires batched_calculator. Remove the options.")
-    engine = driver_settings(sampler_config)['engine']
+    if 'trajectories_per_sampler_task' in (sizing_block(master_config or {}) or {}):
+        # The coordinator checks the batch width after master sizing supplies it.
+        _, engine = driver_selection(sampler_config)
+    else:
+        engine = driver_settings(sampler_config)['engine']
     if hasattr(named_engine_class(engine), 'load_models'):
         raise ValueError(f"driver.engine {engine!r} loads its own models. Choose 'ase', 'torchsim' or 'alchemi' "
                          "to score a pool with an ensemble loader.")

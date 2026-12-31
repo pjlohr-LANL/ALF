@@ -26,9 +26,10 @@ from tests.helpers.driver import MODEL_PATTERN, fixed_label, run_alf_driver, sto
 from tests.helpers.fakes import spring_ensemble
 from tests.helpers.molecules import WATER
 
+#: Pool scoring settings for the spring ensemble.
 CONFIG = {"ase_calculator": "tests.helpers.fakes.load_spring_ensemble", "Escut": 0.05, "Fscut": 100.0,
           "distcut": 0.7, "device": "cpu"}
-# Bond lengths: at the springs' rest length, slightly and strongly stretched, and a close contact.
+#: Bond lengths at equilibrium, two stretches and a close contact, in Å.
 BONDS = [1.2, 1.25, 2.0, 0.5]
 
 
@@ -361,6 +362,7 @@ def test_pool_run_stops_at_startup_when_its_ledger_does_not_match(tmp_path, monk
     assert len(labeled) == count
 
 
+@pytest.mark.integration
 def test_pool_run_refuses_its_own_shards_as_sources_at_startup_and_on_reload(tmp_path, monkeypatch):
     from alframework.tools.config import WorkflowConfigs
     from alframework.tools.preflight import check_reloaded_stages
@@ -390,6 +392,7 @@ def test_pool_run_refuses_its_own_shards_as_sources_at_startup_and_on_reload(tmp
     (dict(distcut=np.nan), "distcut"),
     (dict(Escut=np.inf), "Escut"),
     (dict(driver={"engine": "lammps"}), "lammps"),
+    (dict(batching={"partial_policy": "timeout"}), "batching.batch_size is required"),
     (dict(batched_calculator_options={"device": "cuda"}), "batched_calculator_options"),
     (dict(driver={"engine": "torchsim"}, ase_calculator=None,
           batched_calculator="an_adapter.loader", batched_calculator_options={"device": "cpu"}), "device"),
@@ -399,6 +402,22 @@ def test_pool_preflight_rejects_incompatible_dynamics_and_loader_options(setting
 
     with pytest.raises(ValueError, match=reason):
         validate_task_config(pool_scoring_task, dict(CONFIG, **settings), {})
+
+
+def test_pool_scoring_accepts_a_batch_size_supplied_by_master_sizing():
+    from alframework.tools.capabilities import validate_task_config
+    from alframework.tools.preflight import resolve_sizing
+    from alframework.tools.sampler_coordinator import driver_settings
+
+    master = {"sizing": {"trajectories_per_sampler_task": 5, "sampler_tasks_at_once": 2}}
+    config = dict(CONFIG, driver={"strategy": "batched"}, batching={"partial_policy": "timeout"})
+    validate_task_config(pool_scoring_task, config, master)
+    with pytest.raises(ValueError, match="batching.batch_size is required"):
+        driver_settings(config)
+    resolve_sizing(master, config, {}, {}, sampler=pool_scoring_task)
+    batching = driver_settings(config)["batching"]
+    assert batching["batch_size"] == 5 and batching["partial_policy"] == "timeout"
+    assert master["parallel_samplers"] == 10
 
 
 def test_pool_rejects_a_structure_whose_state_differs_from_the_models():

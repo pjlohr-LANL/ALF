@@ -496,18 +496,20 @@ Building And Labeling Structures
   new model has eligible frames. Set ``min_time`` explicitly in the sampler
   configuration. Single-structure and multi-trajectory samplers record
   ``ranking_score`` for selected frames.
+- Use ``pool_scoring_task`` to select stored structures for QM without
+  dynamics. The external geometry builder accepts file patterns in
+  ``sources``. Active selection skips frames whose QM tasks have finished,
+  including bootstrap frames. If a stop or worker loss interrupts a QM
+  task, ALF can select the frame again. The run ends when the newest
+  model finds no other frame to label. Set the number of structures per
+  task with ``batching.batch_size`` in the sampler or
+  ``sizing.trajectories_per_sampler_task`` in the master configuration.
 - Set ``selection_mode: "shuffled"`` in the external geometry builder to use
   every frame once before repeating any, across the bootstrap and all later
   models in an uninterrupted run. A restart can skip frames as ALF advances
   past molecule IDs it may have used. ``--test_builder`` reports how many
   structures repeat a source frame. The default, ``"deterministic_hash"``,
   can repeat frames.
-- Use ``pool_scoring_task`` to choose stored structures for QM without
-  dynamics. The external geometry builder accepts file patterns in
-  ``sources``. Active selection skips source frames already labeled,
-  including those from the bootstrap and before a restart, and returns to
-  frames whose QM task a stop or a lost worker interrupted. The run ends
-  when the newest model finds no other frame to label.
 - Use ``ase_calculator_task`` with the ``ams`` extra to label molecules with
   ADF or fully periodic cells with BAND, including stress. The PLAMS adapter
   passes each structure's charge and multiplicity and checks electronic

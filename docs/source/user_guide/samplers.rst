@@ -1205,6 +1205,11 @@ up to 10 eligible frames to QM.
      "acquisition": {"selection": {"mode": "cohort_top_k", "cohort_size": 500, "k": 10}}
    }
 
+You can also set ``sizing.trajectories_per_sampler_task`` in the master
+configuration and omit ``batching.batch_size`` in the sampler. For pool
+scoring, this counts structures per task. Keep ``partial_policy`` and
+``max_wait_seconds`` in the sampler's ``batching`` block.
+
 * ``first_trigger`` (the default) sends every eligible, previously unsent
   frame to QM as results arrive.
 * ``cohort_top_k`` selects up to ``k`` distinct, previously unsent frames
