@@ -860,7 +860,7 @@ def interrupted_embedding(request, monkeypatch):
     calls = []
 
     def cancel_once(mol, numConfs, params):
-        stage = "pool" if params.trackFailures else "reference"
+        stage = "pool" if params.useRandomCoords else "reference"
         calls.append(stage)
         if stage == request.param and calls.count(stage) == 1:
             handler = signal.signal(signal.SIGINT, lambda number, frame: None)
@@ -878,6 +878,40 @@ def interrupted_embedding(request, monkeypatch):
     finally:
         signal.signal(signal.SIGINT, original)
     assert calls == (["reference"] if request.param == "reference" else ["reference", "pool"])
+
+
+def test_ctrl_c_stops_an_rdkit_embedding_when_another_thread_takes_the_signal():
+    """RDKit cancels the embedding and keeps the interrupt to itself, so only the unused attempts reveal it."""
+    import signal
+    import threading
+
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    if not hasattr(signal, "pthread_sigmask"):
+        pytest.skip("Sending a process its own SIGINT requires POSIX.")
+    molecule = Chem.AddHs(Chem.MolFromSmiles("CCCCCCCCCCO"))
+    original = signal.signal(signal.SIGINT, signal.default_int_handler)
+    sender = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT))
+    sender.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            seed._embed_conformers(molecule, 20_000, AllChem.ETKDGv3())  # Takes many times longer than the timer.
+    finally:
+        sender.join()
+        signal.signal(signal.SIGINT, original)
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_a_molecule_rdkit_cannot_embed_is_not_mistaken_for_an_interruption(threads):
+    """Cyclobutyne is too strained to embed, so RDKit uses up every attempt."""
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+
+    # An uncaught KeyboardInterrupt would end the whole test run, so match its message too.
+    with pytest.raises((ValueError, KeyboardInterrupt), match="could not embed a reference"):
+        seed._reference_conformers(Chem.AddHs(Chem.MolFromSmiles("C1#CCC1")), 1, 1, threads)
 
 
 def test_failed_rdkit_preparation_writes_nothing(tmp_path, monkeypatch):

@@ -633,8 +633,8 @@ Builders And Reaction Paths
   an empty reference embedding once with random starting coordinates.
   A distortion level with accepted frames can use its remaining
   ``max_embedding_rounds`` after an empty round. On POSIX, ALF defers
-  Ctrl-C during embedding so an interruption can stop preparation before
-  a retry.
+  Ctrl-C during embedding. It also recognizes an embedding that RDKit cut
+  short, so an interruption stops preparation before a retry.
 - The reactive builder displaces every structure differently. It applied one
   fixed set of displacements, so each reaction gave the same few structures
   however often it was built. ``rattle_stdev_A`` sets their size, 0.001 Å by

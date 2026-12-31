@@ -127,20 +127,28 @@ def stratum_seed(seed, level, round_index):
 
 
 def _embed_conformers(mol, count, parameters):
-    """Let Python handle a pending Ctrl-C before an empty result can be retried or skipped.
+    """Raise KeyboardInterrupt on Ctrl-C before an empty result can be retried or skipped.
 
     Some RDKit versions install a temporary SIGINT handler and return zero conformers on interruption.
     On POSIX, defer delivery on the calling thread and the embedding threads it starts until RDKit restores
-    the original handler. Keep the caller's signal mask even on failures.
+    the original handler. Keep the caller's signal mask even on failures. Threads that already exist, such as
+    those of a linear algebra library, can still take the signal. RDKit counts one failure per attempt and
+    gives up on a molecule only after its last attempt, so an empty result with attempts left was interrupted.
     """
     _, AllChem = import_rdkit(RDKIT_FEATURE)
-    if not hasattr(signal, 'pthread_sigmask'):
-        return list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    parameters.trackFailures = True
+    maskable = hasattr(signal, 'pthread_sigmask')
+    if maskable:
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
     try:
-        return list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
+        ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        if maskable:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    # RDKit replaces a maxIterations of zero by the number of attempts it allows for each conformer.
+    if not ids and sum(parameters.GetFailureCounts()) < count * parameters.maxIterations:
+        raise KeyboardInterrupt('An RDKit embedding was interrupted.')
+    return ids
 
 
 def _connectivity_graph(molecule):
