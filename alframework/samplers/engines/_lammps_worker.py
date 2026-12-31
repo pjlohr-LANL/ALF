@@ -37,7 +37,8 @@ def property_key(output, reduce):
     return output if reduce == 'mean' else f'{output}_std'
 
 
-def load_members(members, device, loader, outputs=(), udd_bias_weight=None, udd_bias_eps=1e-12, comm=None):
+def load_members(members, device, loader, outputs=(), udd_bias_weight=None, udd_bias_eps=1e-12, comm=None,
+                 udd_bias_max=None):
     """The members' :class:`~alframework.ml_interfaces.mliap.MLIAPEnsemble`, built with the ``lammps.mliap_member``
     loader (an import path), with the UDD bias of ``MLMD_calculator_options`` when ``udd_bias_weight`` is set."""
     from alframework.ml_interfaces.mliap import MLIAPEnsemble
@@ -45,7 +46,8 @@ def load_members(members, device, loader, outputs=(), udd_bias_weight=None, udd_
 
     build = load_module_from_string(loader)
     return MLIAPEnsemble([build(str(member), device, tuple(outputs)) for member in members],
-                         udd_bias_weight=udd_bias_weight, udd_bias_eps=udd_bias_eps, comm=comm)
+                         udd_bias_weight=udd_bias_weight, udd_bias_eps=udd_bias_eps, comm=comm,
+                         udd_bias_max=udd_bias_max)
 
 
 class BatchedObserver:
@@ -124,7 +126,7 @@ def check_consistency(lammps_energy, lammps_forces, prediction, comm=None, bias=
             from alframework.samplers.engines.biases import udd_coefficients
 
             coefficients, energy_bias = udd_coefficients(member_energies, bias['udd_bias_weight'],
-                                                         bias['udd_bias_eps'])
+                                                         bias['udd_bias_eps'], bias.get('udd_bias_max'))
             energy += float(energy_bias)
             forces = forces + np.tensordot(coefficients, member_forces - forces, axes=1)
         gap = float(np.abs(lammps_forces - forces).max())
@@ -269,7 +271,7 @@ class Worker:
         outputs = list(dict.fromkeys(output for _, output, _, _ in requested if output != 'atom_energies'))
         bias = settings.get('bias') or {}
         unified = load_members(members, device, settings['mliap_member'], outputs, bias.get('udd_bias_weight'),
-                               bias.get('udd_bias_eps', 1e-12), self.comm)
+                               bias.get('udd_bias_eps', 1e-12), self.comm, bias.get('udd_bias_max'))
         # Every rank runs the members inside LAMMPS; rank 0 alone observes.
         self.evaluator = self._on_root(lambda: load_observer(settings['observer'], members[0].parent, device))
         missing = sorted(set(atoms.get_chemical_symbols()) - set(unified.element_types))

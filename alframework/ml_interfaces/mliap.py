@@ -141,7 +141,7 @@ class MLIAPEnsemble(MLIAPUnified):
     ``atom_property_callback(values, data)`` work as in HIPPYNN's ``MLIAPInterface``.
     """
 
-    def __init__(self, members, udd_bias_weight=None, udd_bias_eps=1e-12, comm=None):
+    def __init__(self, members, udd_bias_weight=None, udd_bias_eps=1e-12, comm=None, udd_bias_max=None):
         super().__init__()
         members = list(members)
         if not members:
@@ -159,7 +159,8 @@ class MLIAPEnsemble(MLIAPUnified):
         self.nparams = sum(int(getattr(member, 'nparams', 0)) for member in members)
         self.atom_property_values = {}
         self.atom_property_callback = None
-        self.udd_bias_weight, self.udd_bias_eps, _ = udd_settings(udd_bias_weight, udd_bias_eps, n_models=len(members))
+        self.udd_bias_weight, self.udd_bias_eps, _, self.udd_bias_max = udd_settings(
+            udd_bias_weight, udd_bias_eps, limit=udd_bias_max, n_models=len(members))
         self.comm = comm  # MPI.COMM_WORLD when LAMMPS runs on several ranks.
 
     @property
@@ -235,12 +236,14 @@ class MLIAPEnsemble(MLIAPUnified):
         energies = energies.numpy()
         if self.comm is not None:
             energies = self.comm.allreduce(energies)
-        coefficients, energy_bias = udd_coefficients(energies, self.udd_bias_weight, self.udd_bias_eps)
-        if energy_bias and not coefficients.any():
-            # The threshold suppresses only the force. Use the unthresholded coefficients to distribute
-            # weight * sigma across the ranks and their atoms exactly as at larger spreads.
-            energy_weights, _ = udd_coefficients(energies, self.udd_bias_weight, 0.0)
-            return energy_weights, None
+        coefficients, energy_bias = udd_coefficients(energies, self.udd_bias_weight, self.udd_bias_eps,
+                                                     self.udd_bias_max)
+        forced = coefficients.any()
+        if energy_bias and (self.udd_bias_max is not None or not forced):
+            # The threshold suppresses only the force, and the limit scales the force by another factor than the
+            # energy. Distribute the energy across the ranks and their atoms in proportion to weight * sigma.
+            energy_weights, unlimited = udd_coefficients(energies, self.udd_bias_weight, 0.0)
+            return energy_weights * (energy_bias / unlimited), coefficients if forced else None
         return coefficients, coefficients
 
     def _keep_atom_properties(self, atom_energies, data):

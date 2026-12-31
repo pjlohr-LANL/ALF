@@ -200,10 +200,11 @@ def test_mliap_ensemble_refuses_members_that_disagree(change, message):
         MLIAPEnsemble([first, second])
 
 
-@pytest.mark.parametrize("weight, eps, count", [(np.nan, 0.0, 2), (0.5, -1.0, 2), (-0.5, 0.0, 1)])
-def test_mliap_ensemble_refuses_invalid_udd_settings(weight, eps, count):
+@pytest.mark.parametrize("weight, eps, limit, count", [
+    (np.nan, 0.0, None, 2), (0.5, -1.0, None, 2), (0.5, 0.0, -1.0, 2), (-0.5, 0.0, None, 1)])
+def test_mliap_ensemble_refuses_invalid_udd_settings(weight, eps, limit, count):
     with pytest.raises(ValueError, match="udd_bias|UDD"):
-        MLIAPEnsemble(members()[:count], udd_bias_weight=weight, udd_bias_eps=eps)
+        MLIAPEnsemble(members()[:count], udd_bias_weight=weight, udd_bias_eps=eps, udd_bias_max=limit)
 
 
 class OtherRank:
@@ -281,6 +282,34 @@ def test_mliap_preserves_the_udd_energy_across_ranks_when_the_force_bias_is_zero
     member_forces = np.zeros((2, 4, 3))
     member_forces[:, :2] = [[[1.0, -1.0, 0], [-1.0, 1.0, 0]], [[3.0, -3.0, 0], [-3.0, 3.0, 0]]]
     np.testing.assert_allclose(forces, member_forces.mean(0))
+    check_consistency(total, np.asarray(forces), {"energies": [11.0, 9.0], "forces": [member_forces]}, bias=bias)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("data", [CPUData, KokkosData], ids=["cpu", "kokkos"])
+@pytest.mark.parametrize("eps", [0.0, 5.0], ids=["force", "no-force"])
+def test_mliap_ranks_share_the_energy_that_udd_bias_max_limits(data, eps):
+    from alframework.samplers.engines._lammps_worker import check_consistency
+
+    # Totals of 11 and 9 eV give sigma = 1 eV, so the bias is 0.4 tanh(-0.5 / 0.4) eV and its force follows the slope.
+    bias = dict(udd_bias_weight=-0.5, udd_bias_eps=eps, udd_bias_max=0.4)
+    other = [Member([6.0, 2.0], np.zeros((2, 3))), Member([0.0, 0.0], np.zeros((2, 3)))]
+    total, forces = 0.0, []
+    for local, remote in [(members(), [8.0, 0.0]), (other, [3.0, 9.0])]:
+        rank = data()
+        MLIAPEnsemble(local, comm=OtherRank(remote), **bias).compute_forces(rank)
+        atoms = rank.eatoms if isinstance(rank, KokkosData) else rank.written["eatoms"]
+        energy = rank.energy if isinstance(rank, KokkosData) else rank.written["energy"]
+        assert energy == pytest.approx(float(np.asarray(atoms).sum()))
+        total += energy
+        pairs = np.asarray(rank.written["pair_forces"])
+        forces.extend(pairs - pairs[::-1])
+    assert total == pytest.approx(10.0 + 0.4 * np.tanh(-0.5 / 0.4))
+    member_forces = np.zeros((2, 4, 3))
+    member_forces[:, :2] = [[[1.0, -1.0, 0], [-1.0, 1.0, 0]], [[3.0, -3.0, 0], [-3.0, 3.0, 0]]]
+    deviation = member_forces[0] - member_forces.mean(0)  # d(sigma)/dE is 1/2 and -1/2 for the two members.
+    expected = member_forces.mean(0) - 0.5 / np.cosh(0.5 / 0.4) ** 2 * deviation * (eps == 0)
+    np.testing.assert_allclose(forces, expected, atol=1e-12)
     check_consistency(total, np.asarray(forces), {"energies": [11.0, 9.0], "forces": [member_forces]}, bias=bias)
 
 

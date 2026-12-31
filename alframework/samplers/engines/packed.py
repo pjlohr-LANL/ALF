@@ -272,7 +272,8 @@ class PackedMLMDEngine:
             energy_bias, force_bias = self._signal_bias(self._finite(energy, force))
             energy, force = energy + energy_bias, force + force_bias
         elif weight is not None:
-            coefficients, energy_bias = biases.udd_coefficients(energies, weight, self._options["udd_bias_eps"])
+            coefficients, energy_bias = biases.udd_coefficients(energies, weight, self._options["udd_bias_eps"],
+                                                                self._options["udd_bias_max"])
             energy = energy + energy_bias
             force = force + (coefficients[:, state.system_idx, None] * member_deviations(forces)).sum(0)
         state.energy, state.forces = energy, self._project_motion(force)
@@ -292,14 +293,14 @@ class PackedMLMDEngine:
         could raise an error for the whole batch.
         """
         torch, state = self._torch, self.state
-        signal, weight, eps = (self._options[f"udd_bias_{key}"] for key in ("signal", "weight", "eps"))
+        signal, weight, eps, limit = (self._options[f"udd_bias_{key}"] for key in ("signal", "weight", "eps", "max"))
         energy_bias, force_bias = torch.zeros_like(state.energy), torch.zeros_like(state.forces)
         keep = systems.tolist()
         counts = [count for count, valid in zip(self._counts, keep) if valid]
         if not counts:
             return energy_bias, force_bias
         energies, forces = self._members
-        small = torch.zeros_like(systems)
+        small, slopes = torch.zeros_like(systems), torch.ones_like(state.energy)
 
         def apply(rows, atoms, sizes):
             states = self._state_members
@@ -310,8 +311,9 @@ class PackedMLMDEngine:
                 self.evaluator, signal, state.atomic_numbers[atoms], state.positions[atoms],
                 state.cell.transpose(-1, -2)[rows], self._pbc, sizes, energies[:, rows], forces[:, atoms], states)
             values = values.detach().to(self.device, self.dtype)
-            energy_bias[rows] = weight * values
-            force_bias[atoms] = -weight * gradients.detach().to(self.device, self.dtype)
+            energy_bias[rows], slopes[rows] = biases.limited_bias(weight * values, limit)
+            force_bias[atoms] = (-weight * slopes[state.system_idx[atoms], None]
+                                 * gradients.detach().to(self.device, self.dtype))
             small[rows] = values <= eps
 
         try:

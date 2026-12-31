@@ -276,6 +276,8 @@ def test_mlmd_calculator_single_model_has_zero_uncertainty(fixed_calculator_fact
     (1, {"udd_bias_weight": -0.5}),
     (2, {"udd_bias_weight": np.inf}),
     (2, {"udd_bias_weight": -0.5, "udd_bias_eps": -1.0}),
+    (2, {"udd_bias_weight": -0.5, "udd_bias_max": 0.0}),
+    (2, {"udd_bias_max": 0.1}),
 ])
 def test_the_ase_calculator_rejects_invalid_udd_before_dynamics(count, options):
     models = [FixedCalculator(1.0, [[0.0, 0.0, 0.0]]) for _ in range(count)]
@@ -308,6 +310,21 @@ def test_mlmd_calculator_applies_udd_bias(fixed_calculator_factory):
     np.testing.assert_allclose(calc.results["F_en_bias"], [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0]])
     assert calc.results["energy"] == 2.5
     np.testing.assert_allclose(calc.results["forces"], [[2.5, 0.0, 0.0], [0.0, 2.5, 0.0]])
+
+
+@pytest.mark.science
+def test_udd_bias_max_levels_off_the_energy_and_scales_the_force_to_match(fixed_calculator_factory):
+    atoms = Atoms("H", positions=[[0.0, 0.0, 0.0]])
+    models = [fixed_calculator_factory(energy=1.0, forces=[[1.0, 0.0, 0.0]]),
+              fixed_calculator_factory(energy=3.0, forces=[[3.0, 0.0, 0.0]])]  # a spread of 1 eV
+    for weight, limit, energy, slope in (
+            (-0.5, 0.5, -0.5 * 0.7615941559557649, 0.4199743416140261),  # tanh(1), and its slope 1 - tanh(1)^2
+            (-0.5, 1e6, -0.5, 1.0), (-500.0, 0.5, -0.5, 0.0), (500.0, 0.5, 0.5, 0.0)):
+        calc = MLMD_calculator(models, udd_bias_weight=weight, udd_bias_max=limit)
+        calc.calculate(atoms, ["energy", "forces"])
+        assert calc.results["E_en_bias"] == pytest.approx(energy, rel=1e-9)
+        assert calc.results["F_en_bias"][0, 0] == pytest.approx(weight * slope, rel=1e-9, abs=1e-12)
+        assert calc.results["unbiased_energy"] == 2.0 and calc.results["energy_stdev"] == 1.0
 
 
 @pytest.mark.science
@@ -762,6 +779,10 @@ def test_dynamics_biases_agree_on_numpy_and_torch():
             np.testing.assert_allclose(actual.numpy(), expected)
     np.testing.assert_allclose(numpy_result[1], 0.5 * energies.std(0))
     assert not numpy_result[0].any()
+    limited = udd_coefficients(energies, 0.5, 1e-12, 0.2)
+    for expected, actual in zip(limited, udd_coefficients(torch.as_tensor(energies), 0.5, 1e-12, 0.2), strict=True):
+        np.testing.assert_allclose(actual.numpy(), expected)
+    np.testing.assert_allclose(limited[1], 0.2 * np.tanh(0.5 * energies.std(0) / 0.2))
     positions, masses = rng.normal(scale=3.0, size=(6, 3)), rng.uniform(1.0, 16.0, size=6)
     origin = [0.5, 0.0, -0.5]
     positions[0] = origin
