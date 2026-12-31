@@ -104,6 +104,8 @@ def formulas(structures):
     return [structure.get_atoms().get_chemical_formula() for structure in structures]
 
 
+@pytest.mark.integration
+@pytest.mark.science
 def test_a_species_is_confirmed_when_qm_forces_are_small_at_the_geometry_the_model_relaxed(tmp_path, executor, capsys):
     # QM reports hartree and hartree/angstrom here, which properties_list converts.
     properties = {'energy': ['energy', 'system', 27.0], 'forces': ['forces', 'atomic', 27.0]}
@@ -133,6 +135,7 @@ def test_a_species_is_confirmed_when_qm_forces_are_small_at_the_geometry_the_mod
     assert saved.get_distance(0, 1) == pytest.approx(SPRING, abs=0.02)
 
 
+@pytest.mark.integration
 def test_a_species_is_checked_once_per_model_until_it_is_confirmed_or_out_of_checks(tmp_path, executor):
     run = Run(tmp_path, executor, [box(N2, WATER)], max_checks_per_species=2)
     run.label(run.relaxed(0), force=1.0)
@@ -145,6 +148,7 @@ def test_a_species_is_checked_once_per_model_until_it_is_confirmed_or_out_of_che
     assert run.outcomes(WATER) == [(0, 'large_force'), (1, 'large_force')]
 
 
+@pytest.mark.integration
 def test_the_most_common_species_take_the_checks_of_each_model_first(tmp_path, executor):
     run = Run(tmp_path, executor, [box(WATER, ETHANOL, N2), box(ETHANOL, N2), box(N2)], max_checks_per_model=1)
     first = run.relaxed(0)
@@ -156,6 +160,7 @@ def test_the_most_common_species_take_the_checks_of_each_model_first(tmp_path, e
     assert run.outcomes(ETHANOL) == [(0, 'changed')]
 
 
+@pytest.mark.integration
 def test_a_restart_keeps_finished_checks_and_repeats_the_unfinished_ones(tmp_path, executor):
     run = Run(tmp_path, executor, [box(N2, WATER)])
     nitrogen, water = sorted(run.relaxed(0), key=len)
@@ -280,6 +285,7 @@ def test_species_without_cell_flags_wait_for_a_new_observation(tmp_path, executo
     assert read(tmp_path / 'common_species.xyz').info['frames'] == 2
 
 
+@pytest.mark.integration
 def test_a_failed_qm_calculation_or_relaxation_ends_only_its_own_check(tmp_path, executor, monkeypatch, capsys):
     calculate = PairSpringCalculator.calculate
 
@@ -308,6 +314,7 @@ def test_a_failed_qm_calculation_or_relaxation_ends_only_its_own_check(tmp_path,
     assert sorted(formulas(run.relaxed(2))) == ['H2O', 'N2'] and len(run.checks[name_of(N2)]) == 1
 
 
+@pytest.mark.integration
 def test_a_relaxation_that_runs_out_of_steps_gets_no_qm_calculation(tmp_path, executor, monkeypatch):
     monkeypatch.setattr('alframework.samplers.species_relaxation.MAX_STEPS', 1)
     run = Run(tmp_path, executor, [box(N2)])
@@ -315,6 +322,8 @@ def test_a_relaxation_that_runs_out_of_steps_gets_no_qm_calculation(tmp_path, ex
     assert run.outcomes(N2) == [(0, 'not_relaxed')]
 
 
+@pytest.mark.integration
+@pytest.mark.science
 @pytest.mark.parametrize('pbc', [True, False], ids=['periodic', 'nonperiodic'])
 def test_a_species_from_a_frame_with_a_cell_gets_its_own_box(tmp_path, executor, pbc):
     run = Run(tmp_path / 'neutral', executor, [box(N2, WATER, length=20.0, pbc=pbc)], vacuum_A=9.0)
@@ -337,6 +346,7 @@ def test_a_species_from_a_frame_with_a_cell_gets_its_own_box(tmp_path, executor,
     assert nitrogen.get_atoms().cell.lengths() == pytest.approx([9.0 + N2.get_distance(0, 1)] * 3, abs=1e-5)
 
 
+@pytest.mark.integration
 def test_listed_states_set_charge_and_multiplicity_by_formula_or_by_name(tmp_path, executor):
     # OH- takes the hydroxyl that is left out as a radical. Formulas can be spelled in any order.
     states = {'O2': {'mult': 3}, 'OH': {'charge': -1}, 'N2': {'mult': 3}, name_of(N2): {'charge': 2, 'mult': 1}}
@@ -382,6 +392,7 @@ def test_confirm_refuses_a_workflow_it_cannot_check_species_in(tmp_path, changes
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.science
 def test_relaxation_uses_the_mean_of_the_members_without_the_samplers_bias(tmp_path):
     # Springs of different lengths and strengths balance at the average length weighted by strength.
     def load(directory, device):
@@ -396,6 +407,7 @@ def test_relaxation_uses_the_mean_of_the_members_without_the_samplers_bias(tmp_p
     assert relaxed.get_atoms().get_distance(0, 1) == pytest.approx((1.0 * 1.1 + 3.0 * 1.3) / 4.0, abs=1e-4)
 
 
+@pytest.mark.science
 def test_relaxation_goes_downhill_from_a_stretched_bond(monkeypatch):
     # Beyond 1.27 angstroms this bond's energy curves downward. An optimizer that ignores that takes the atoms apart.
     from ase.calculators.morse import MorsePotential
@@ -424,6 +436,7 @@ def test_relaxation_gives_the_same_geometry_with_either_hippynn_loader(trained_e
     assert np.abs(relaxed[0] - WATER.get_all_distances()).max() > 0.01  # This crude model moves the atoms.
 
 
+@pytest.mark.science
 def test_relaxation_takes_a_batched_ensemble_and_refuses_a_state_it_does_not_model():
     pytest.importorskip('torch')
     from alframework.samplers.engines.packed import ASECalculatorBatch
@@ -452,6 +465,7 @@ def test_without_confirm_the_coordinator_checks_nothing(tmp_path):
     assert not (tmp_path / 'species_checks.json').exists()
 
 
+@pytest.mark.science
 @pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.parametrize('wrong_state', [False, True], ids=['large-force', 'wrong-spin'])
