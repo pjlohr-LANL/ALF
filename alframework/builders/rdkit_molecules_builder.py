@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import platform
 import shutil
+import signal
 import tempfile
 
 import h5py
@@ -123,6 +124,23 @@ def stratum_seed(seed, level, round_index):
     """
     entropy = [int(seed), 4, int(level), 2, int(round_index)]
     return int(np.random.SeedSequence(entropy).generate_state(1, dtype=np.uint32)[0] % np.iinfo(np.int32).max)
+
+
+def _embed_conformers(mol, count, parameters):
+    """Let Python handle a pending Ctrl-C before an empty result can be retried or skipped.
+
+    Some RDKit versions install a temporary SIGINT handler and return zero conformers on interruption.
+    On POSIX, defer delivery on the calling thread and the embedding threads it starts until RDKit restores
+    the original handler. Keep the caller's signal mask even on failures.
+    """
+    _, AllChem = import_rdkit(RDKIT_FEATURE)
+    if not hasattr(signal, 'pthread_sigmask'):
+        return list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        return list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def _connectivity_graph(molecule):
@@ -272,7 +290,7 @@ def generate_pool(settings, context):
             parameters.boxSizeMult = settings['box_size_mult']
             parameters.SetBoundsMat(bounds)
             work = Chem.Mol(context['molecule'])
-            ids = list(AllChem.EmbedMultipleConfs(work, numConfs=missing, params=parameters))
+            ids = _embed_conformers(work, missing, parameters)
             rejected = Counter()
             for conformer_id in ids:
                 positions = np.asarray(work.GetConformer(conformer_id).GetPositions(), dtype=float)
@@ -286,7 +304,7 @@ def generate_pool(settings, context):
                            'embedded': len(ids), 'rejection_counts': dict(rejected),
                            'embedding_failure_counts': list(parameters.GetFailureCounts())})
             if not ids and not accepted:
-                break  # Nothing has embedded, so more rounds are unlikely to help.
+                break  # Stop after an empty round if this level has no accepted frames.
         detail = {'level': level, 'torsion_mode': 'kdg', 'mode_index': 2,
                   'quota': quota, 'accepted': len(accepted), 'rounds': rounds,
                   'rejection_counts': dict(rejections)}
@@ -500,12 +518,12 @@ def _reference_conformers(mol, seed, limit, threads):
     parameters.randomSeed = seed
     parameters.numThreads = threads
     count = 8 * limit if limit > 1 and Lipinski.NumRotatableBonds(Chem.RemoveHs(mol)) else 1
-    ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
+    ids = _embed_conformers(mol, count, parameters)
     if not ids:
         parameters.useRandomCoords = True  # Slower, but finds flexible and strained molecules the default start misses.
-        ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=count, params=parameters))
-    if not ids:
-        raise ValueError('RDKit could not embed a reference.')
+        ids = _embed_conformers(mol, count, parameters)
+        if not ids:
+            raise ValueError('RDKit could not embed a reference.')
     force_field = None
     if AllChem.MMFFHasAllMoleculeParams(mol):
         energies = AllChem.MMFFOptimizeMoleculeConfs(mol, maxIters=500)

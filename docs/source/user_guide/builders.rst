@@ -1448,6 +1448,12 @@ overwrite an existing directory.
        ``bond_max_scale`` (``1.5``), ``nonbonded_min_scale`` (``1.4``),
        ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7``).
 
+If RDKit can't smooth a level's distance bounds, ALF widens them just enough
+to include the reference distances and tries smoothing again. A round with
+no embeddings ends the level if it has no accepted frames. Otherwise ALF
+keeps trying until it fills the quota or reaches ``max_embedding_rounds``.
+On POSIX, Ctrl-C can take effect after the current embedding call finishes.
+
 The output directory holds ``pool.h5``, ``seed.h5``, a copy of the reference,
 ``builder_config.json``, and ``seed_manifest.json``. The last file records every setting
 and file fingerprint, and suggests the matching settings under ``alf_configuration``.
@@ -1505,6 +1511,8 @@ equivalent SMILES are rejected even if they occur in different splits.
 
 RDKit embeds up to ``max_conformers`` distinct reference conformers per
 molecule (default 1) and relaxes them with MMFF94 or UFF where supported.
+If the first attempt yields no reference, ALF tries once more with random
+starting coordinates.
 ALF uses the same screened distortion and FPS procedure as for a single
 molecule. It generates ``pool_size`` candidates per reference and selects
 ``seed_size`` total seeds per molecule from the conformer pools. A molecule
