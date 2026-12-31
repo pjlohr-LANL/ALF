@@ -1733,6 +1733,25 @@ def test_alchemiops_without_its_toolkit_names_what_it_needs(monkeypatch):
         neighbor_search("alchemiops")
 
 
+def test_an_amd_build_of_pytorch_never_searches_with_alchemi(monkeypatch):
+    """TorchSim installs ALCHEMI's kernels on every machine, and they fail on AMD GPUs."""
+    pytest.importorskip("torch_sim")
+    import torch
+    from torch_sim.neighbors import alchemiops, alchemiops_nl_cell_list, torch_nl_linked_cell
+    from alframework.tools.geometry import neighbor_search, torchsim_model_search
+    monkeypatch.setattr(alchemiops, "ALCHEMIOPS_AVAILABLE", True)
+    monkeypatch.setattr(torch.version, "hip", "7.0")
+    assert neighbor_search("auto") is torchsim_model_search() is torch_nl_linked_cell
+    with pytest.raises(ValueError, match="'alchemiops' runs on NVIDIA GPUs.*'torch_linked_cell'"):
+        neighbor_search("alchemiops")
+    monkeypatch.setattr(torch.version, "hip", None)
+    assert neighbor_search("auto") is neighbor_search("alchemiops") is alchemiops_nl_cell_list
+    assert torchsim_model_search() is None, "None keeps TorchSim's own choice"
+    monkeypatch.setattr(torch.version, "hip", "7.0")
+    monkeypatch.setattr(alchemiops, "ALCHEMIOPS_AVAILABLE", False)
+    assert torchsim_model_search() is None, "TorchSim's other choices run on AMD GPUs"
+
+
 def test_a_missing_vesin_names_the_extra(monkeypatch):
     import sys
     from alframework.tools.geometry import neighbor_search

@@ -928,6 +928,8 @@ def test_mace_neighbor_search_defaults_to_alfs_choice(monkeypatch, tmp_path):
     import types
     from alframework.ml_interfaces.fine_tuning import mace
     from alframework.tools.geometry import neighbor_search
+    import torch
+    monkeypatch.setattr(torch.version, "hip", None)  # AMD builds replace TorchSim's own choice.
     assert inspect.signature(mace.load_mace_batched_ensemble).parameters["neighbor_backend"].default == "auto"
     assert mace.mace_neighbor_list("auto") is neighbor_search("auto")
     assert mace.mace_neighbor_list("torch_n2") is neighbor_search("torch_n2")
@@ -950,6 +952,33 @@ def test_mace_neighbor_search_defaults_to_alfs_choice(monkeypatch, tmp_path):
     assert built == [neighbor_search("auto"), None]
     with pytest.raises(ValueError, match="MACE neighbor_backend must be one of"):
         mace.load_mace_batched_ensemble(str(tmp_path), device="cpu", neighbor_backend="ase")
+
+
+def test_mace_models_avoid_torchsims_alchemi_default_on_an_amd_build_of_pytorch(monkeypatch, tmp_path):
+    """MACE's evaluator and teacher both leave the search to TorchSim, which chooses ALCHEMI wherever it is installed."""
+    pytest.importorskip("torch_sim")
+    import sys
+    import types
+    import torch
+    from torch_sim.neighbors import alchemiops, torch_nl_linked_cell
+    from alframework.ml_interfaces.fine_tuning import mace
+    from alframework.qm_interfaces.teacher_interface import load_mace_teacher
+    built = []
+
+    class FakeMace:
+        def __init__(self, path, **options):
+            built.append(options.get("neighbor_list_fn"))
+            self.model, self.z_table = types.SimpleNamespace(heads=None), types.SimpleNamespace(zs=[1, 8])
+            self.device, self.dtype = options["device"], options["dtype"]
+
+    monkeypatch.setitem(sys.modules, "mace.calculators.mace_torchsim", types.SimpleNamespace(MaceTorchSimModel=FakeMace))
+    monkeypatch.setattr(alchemiops, "ALCHEMIOPS_AVAILABLE", True)
+    settings = dict(checkpoint="mace.model", dtype="float64", options={}, compute_stress=False)
+    for hip in ("7.0", None):
+        monkeypatch.setattr(torch.version, "hip", hip)
+        built.append(mace.mace_neighbor_list("torchsim"))
+        load_mace_teacher(settings, "cpu")
+    assert built == [torch_nl_linked_cell, torch_nl_linked_cell, None, None]
 
 
 def test_mace_example_configuration_is_valid():

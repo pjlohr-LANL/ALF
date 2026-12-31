@@ -193,7 +193,12 @@ def sample_paths(molecules, evaluator, sampler_config, settings, device):
         rows = _score(evaluator, _joined([bands[index] for index in indices], n_images))
         return {index: rows[row * n_images:(row + 1) * n_images] for row, index in enumerate(indices)}
 
-    bands = run(interpolate, list(range(len(molecules))))
+    for index, molecule in enumerate(molecules):
+        # Some neighbor searches crash on such an end, and others ignore its atoms until the path is scored.
+        broken = sorted(key for key in needed if not np.isfinite(molecule.get_metadata()[key].positions).all())
+        if broken:
+            fail(index, ValueError(f"The atom positions of the reaction's {' and '.join(broken)} are not finite."))
+    bands = run(interpolate, [index for index, record in enumerate(records) if record['outcome'] is None])
     for _ in range(settings['max_iter']):
         optimized = run(optimize, list(bands))
         bands = {index: band for index, (band, _) in optimized.items()}

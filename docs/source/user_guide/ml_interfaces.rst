@@ -683,9 +683,10 @@ The sampler accepts the following ``batched_calculator_options``.
        minimum distance remains unknown. On the CPU, the screen uses ASE for each system by default.
 
        - ``"auto"`` (default): ``"alchemiops"`` when installed, else ``"torch_linked_cell"``; without TorchSim, ASE.
+         PyTorch builds for AMD GPUs use ``"torch_linked_cell"`` even when ALCHEMI is installed.
        - ``"torch_linked_cell"`` or ``"torch_n2"`` (all pairs within each system): TorchSim's, on the GPU,
          on NVIDIA and AMD alike.
-       - ``"alchemiops"``: ALCHEMI's cell list, on NVIDIA GPUs.
+       - ``"alchemiops"``: ALCHEMI's cell list, on NVIDIA GPUs. PyTorch builds for AMD GPUs refuse it.
        - ``"ase"`` or ``"vesin"``: one system at a time on the CPU. Vesin is usually faster; install it
          with the ``vesin`` extra (:doc:`../getting_started/installation`).
 
