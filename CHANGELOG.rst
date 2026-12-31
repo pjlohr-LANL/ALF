@@ -599,6 +599,9 @@ Startup, Storage And Restarts
   stalls when periodic and nonperiodic structures wait in separate batches
   that can't fill. ALF submits them partly filled, as it does in active
   learning.
+- Sequential QM batches and sampled frames passed by reference work with a
+  custom labeler that uses a plain ``@python_app``. ALF looked for executors
+  named after the letters of ``all``, and every such task failed.
 - With ``label_storage_batch_size``, publishing a shard succeeds even when
   only some labels carry a ``molecule_id``. Missing IDs read as empty text.
   This also applies after a restart and when passing labels by reference,
