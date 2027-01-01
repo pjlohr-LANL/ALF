@@ -106,9 +106,9 @@ See :ref:`samplers-initial-velocities` for optional thermal starts.
 New Species
 ~~~~~~~~~~~
 
-Use ``species_tracking`` to find possible products and intermediates. Tracking alone doesn't
-change which structures ALF samples or labels. To also check the species with QM, see
-:ref:`monitoring-species-checks`. Add this setting to the master configuration.
+To find possible products and intermediates, add ``species_tracking`` to the master
+configuration. Tracking alone leaves sampling and labeling unchanged. For optional
+QM calculations on the molecules you find, see :ref:`monitoring-species-checks`.
 
 .. code-block:: json
 
@@ -213,57 +213,44 @@ Check the :ref:`coordinator loop <monitoring-coordinator-loop>` on large runs.
 Checking New Species With QM
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A model can form molecules that QM wouldn't. Add ``confirm`` to have ALF check the species in
-``common_species.xyz`` during the run and train on the results. An empty block uses the defaults.
+Use QM to check the forces on a new molecule after the model relaxes it. Add
+``confirm`` to ``species_tracking`` in the master configuration.
+An empty object enables the checks with the default settings.
 
 .. code-block:: json
 
    {"species_tracking": {"directory": "species", "confirm": {}}}
 
-Each new model checks the most common unconfirmed species first, subject to the limits
-below. ALF skips single atoms. Molecules with an odd number of electrons need an
-explicit electronic state.
+**Before you start.** Use a ground-state sampler with ``ase_calculator`` or
+``batched_calculator``. Omit the entire ``data_by_reference`` block. The coordinator
+needs both sampled frames and QM results, and ALF rejects a block with both
+handoffs disabled. In :ref:`properties_list <configuration-property-names>`,
+include energy (``energy`` or ``E0``) and forces (``forces`` or ``F0``). Set nonzero
+multipliers to store them in eV and eV/Å. Use ``1.0`` for values already in those units.
+If you declare ``label_units``, use the same units. Run ``--check_config`` before
+starting or restarting. See :ref:`configuration-check`.
 
-1. The sampler relaxes the isolated molecule with the current model.
-2. ALF checks that relaxation converged and the molecule kept its bonds.
-3. If both checks pass, ALF runs one QM calculation at that geometry with the campaign's
-   QM settings.
+**Which molecules get checked?** When a model becomes current, ALF selects unconfirmed
+species that meet ``common_fraction``, most frequent first. It skips single atoms and
+species with a check in progress, even across model changes. Species that qualify
+after selection wait for the next model. Each model can check a species once. Later
+models can retry it while it still qualifies and has checks left.
 
-ALF confirms the molecule once it has saved a valid QM label whose largest force
-on any atom is at most ``max_force_eV_A``. Even when the forces are larger, usable labels enter the training data
-and count toward retraining and label limits. ALF waits for a pending calculation even
-if several new models arrive. A later model can retry unconfirmed species that still qualify.
+1. The sampler relaxes one example of each selected molecule in isolation with
+   BFGS. It uses the ensemble's mean forces without the sampler's bias.
+2. ALF applies the tracking rules to the relaxed geometry. Only a converged
+   relaxation with the original connectivity proceeds to QM.
+3. The campaign's QM labeler performs a single-point calculation at the relaxed
+   geometry. ALF confirms the species if :ref:`label storage <configuration-storable-labels>`
+   accepts the result and the largest force magnitude on any atom is at most
+   ``max_force_eV_A``.
 
-**What "confirmed" means.** Small QM forces are consistent with a stationary point.
-Distinguishing a minimum from a transition state takes second derivatives. The check covers
-the isolated molecule, without its solvent, surface or neighbors. It does not compare its
-stability with other species.
-
-**Results.** Look in ``species_checks.json`` for each check, its model, requested
-charge and multiplicity, force limit and outcome. When a species passes, ALF saves its
-relaxed geometry, charge, multiplicity, QM energy (``qm_energy_eV``) and largest QM force
-(``qm_max_force_eV_A``) in ``confirmed_species.xyz``. Both files go beside ``species.json``.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 24 76
-
-   * - Outcome
-     - Meaning
-   * - ``pending``
-     - ALF has measured the QM forces and is waiting for label storage to finish.
-   * - ``confirmed``
-     - The bonds held and the QM forces are small.
-   * - ``large_force``
-     - The bonds held, but the QM forces are above ``max_force_eV_A``. The model is off for this
-       molecule, or QM doesn't support the structure. Later checks help tell which.
-   * - ``changed``
-     - The molecule split or rearranged when relaxed. ``became`` lists what it turned into.
-   * - ``not_relaxed``
-     - The model's forces stayed above half of ``max_force_eV_A`` for 500 optimizer steps.
-   * - ``failed``
-     - The model couldn't evaluate the molecule, or the QM task returned no usable label.
-       See ``error`` for the reason.
+**Label budget.** Even when the forces exceed the limit, accepted labels join the
+training data and count toward :ref:`retraining <batching-retraining>` and
+``maximum_stored_labels``. Each model adds at most one sampler task, which relaxes
+the molecules in sequence. Lower ``max_checks_per_model`` or raise ``common_fraction``
+to reduce the work. BFGS gets expensive for large molecules because its matrix
+diagonalization cost grows with the cube of the atom count.
 
 .. list-table::
    :header-rows: 1
@@ -272,82 +259,103 @@ relaxed geometry, charge, multiplicity, QM energy (``qm_energy_eV``) and largest
    * - Setting in ``confirm``
      - Meaning
    * - ``max_force_eV_A``
-     - Largest QM force on an atom, in eV/Å, that confirms a species. The default is ``0.1``. The
-       model relaxes each molecule to half of this.
+     - Positive QM force limit in eV/Å. The default is ``0.1``. The relaxation
+       targets half this value (``0.05`` eV/Å by default).
    * - ``max_checks_per_model``
-     - Most species to check with one model. The default is ``50``.
+     - Maximum number of species to try with one model. Positive integer, default ``50``.
    * - ``max_checks_per_species``
-     - Checks to spend on a species before giving up. Every outcome counts. The default is ``3``.
+     - Maximum number of checks per species across all models. Positive integer,
+       default ``3``. Recorded failures and relaxations that never reach QM count too.
    * - ``states``
-     - Charge and multiplicity of species that aren't neutral singlets, by formula or by the full
-       name in ``species.json``, which takes precedence.
+     - Charge and multiplicity by formula or full species name. By default, ALF
+       assumes neutral singlets and skips molecules with an odd electron count.
    * - ``vacuum_A``
-     - For species from frames with a cell, the empty space in angstroms added to the molecule's
-       extent along each axis. The default is ``15``.
+     - Positive length in Å added to the molecular extent along each axis when
+       building a box. The default is ``15`` Å total per axis.
 
-**Charge and spin.** Species names don't include the electronic state, so ALF assumes a neutral
-singlet. It leaves out species with an odd number of electrons and prints their names. List any
-exceptions under ``states``. For example, molecular oxygen is a triplet:
+**Charge and spin.** Set ``states`` inside ``confirm`` for ions and open-shell
+molecules. This example requests triplet oxygen and the hydroxide ion.
 
 .. code-block:: json
 
-   {"states": {"O2": {"mult": 3}, "OH": {"charge": -1}}}
+   {
+     "species_tracking": {
+       "directory": "species",
+       "confirm": {"states": {"O2": {"mult": 3}, "OH": {"charge": -1}}}
+     }
+   }
 
-Use a formula or copy a full name from ``species.json``. Write the charge in the value,
-as in the ``OH`` entry above. List each formula once. ALF treats ``OH`` and ``HO`` as the
-same formula. The defaults are ``charge`` 0 and ``mult`` 1.
+A full name from ``species.json`` overrides a formula for that connectivity.
+Give ``charge`` (default ``0``) and ``mult`` (default ``1``) in the value. Leave
+the charge out of the formula. List each formula once, since ``OH`` and ``HO``
+refer to the same atoms.
 
-Choose a state that both the model and the QM method can treat. A model that ignores
-charge and spin relaxes the state its training labels had. The QM labeler must return
-the requested ``charge`` and ``mult`` in the structure's metadata. If either is missing
-or disagrees with the request, ALF records a failed check and excludes that label from
-training. The same rule applies if the labeler changes an element, the atom order, positions,
-cell or periodicity. Return a single-point calculation at the submitted geometry. Other labels
-in the batch are processed independently.
+Choose a state the model and QM method both support. Specifying a state cannot
+make a model distinguish charges or spins it ignores. The labeler must return the
+requested ``charge`` and ``mult`` in the molecule metadata and preserve elements,
+atom order, positions, cell and periodicity. A mismatch or missing state makes
+that check fail and excludes its label from training. Other labels in the batch
+are processed independently.
 
-**Runs with a cell.** A species from a frame with a cell gets a box of its own, which is periodic if
-the frame was. The box is a cube if the molecule is charged. Check that the QM settings suit an
-isolated molecule in a box. With ``kpoint_spacing_A_inv`` it gets one k-point along each axis. Fixed
-k-point counts and the smearing apply as they are, and VASP's ``slab_dipole_correction`` leaves these
-molecules uncorrected. Some models need every side of a periodic box to exceed twice their cutoff.
-Raise ``vacuum_A`` if checks fail for this reason.
+**Runs with a cell.** ALF centers the molecule in its own box. If the original
+frame was periodic along any axis, the box is periodic along all three. For a
+charged molecule ALF uses the longest side for all three axes. Increase ``vacuum_A``
+if your model requires each side to exceed twice its cutoff. Check that the
+campaign's QM settings suit an isolated molecule. With ``kpoint_spacing_A_inv``
+the box gets one k-point per axis. Fixed meshes and smearing still apply.
+VASP's ``slab_dipole_correction`` skips these molecules.
 
-Older examples may lack the ``boxed`` and ``periodic`` flags. ALF keeps the counts and
-waits until it observes the species again before checking it. The new observation
-supplies the cell information for ``common_species.xyz``.
+**Interpreting results.** Small QM forces are consistent with a stationary point.
+They cannot distinguish a minimum from a saddle point or establish stability in
+the original solvent, on a surface or relative to other species. A large force
+shows that the model's relaxed geometry missed the QM force target. It does
+not rule out a nearby QM minimum.
 
-**Requirements.** ``confirm`` relaxes with the ensemble that ``ase_calculator`` or
-``batched_calculator`` loads in the sampler configuration, using the mean of the members' forces. It
-needs ground-state energy and forces in ``properties_list``, with nonzero multipliers that
-convert to eV and eV/Å. Use 1.0 for values already in those units. Excited-state sampling
-and ``data_by_reference.labels`` are incompatible with confirmation. ALF checks these settings
-at startup and with ``--check_config``.
+Look beside ``species.json`` for two files. In ``species_checks.json``, look up a
+species by name to see its checks, oldest first. Each entry records the model,
+charge, multiplicity, force limit and ``outcome``. For confirmed species,
+``confirmed_species.xyz`` contains the relaxed geometry, charge, multiplicity,
+QM energy (``qm_energy_eV``) and largest QM force magnitude (``qm_max_force_eV_A``).
 
-**Cost.** Each new model adds at most one sampler task, which relaxes the molecules one after
-another, and up to ``max_checks_per_model`` QM calculations. Most small molecules relax within a few
-dozen force evaluations. The optimizer's own work grows with the cube of the number of atoms, so
-species with many hundreds of atoms are slow. Lower ``max_checks_per_model`` or raise
-``common_fraction`` to check fewer species.
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
 
-**Restarting.** ALF keeps finished checks. If a stop interrupts label storage,
-ALF compares pending checks with the labels on disk. It finishes checks for accepted
-labels and marks rejected labels as failed. A check without a saved result can run
-again if the species still qualifies. You can change check budgets and add states
-for species that have never been checked. If the check record cannot be saved, ALF
-tries again before publishing the next label shard. If the retry fails, restore write access
-and restart with the held labels in place.
+   * - Outcome
+     - Meaning
+   * - ``confirmed``
+     - Storage accepted the label and every QM force magnitude met the limit.
+   * - ``large_force``
+     - Storage accepted the label but at least one QM force magnitude exceeded the limit.
+   * - ``changed``
+     - The relaxed molecule split, rearranged or had unclear bonds. See ``became``
+       for the resulting species (``null`` for an unnamed group).
+   * - ``not_relaxed``
+     - The model relaxation kept the connectivity but missed its force target
+       after 500 optimizer steps.
+   * - ``failed``
+     - A model evaluation failed or QM returned no usable label. See ``error``.
+   * - ``pending``
+     - QM returned forces. ALF is waiting for label storage to accept or reject the result.
 
-Keep ``species_checks.json`` with the run. It includes the relaxed geometry of each
-confirmed species so a restart can rebuild ``confirmed_species.xyz`` after an interrupted
-export. For older records without coordinates, keep the original XYZ file as well.
+**Restarting.** Changes to ``species_tracking`` take effect on restart. Keep
+``species_checks.json`` with the run. ALF reconciles pending results with
+:ref:`held labels <configuration-restarts>` and can retry checks without a saved
+label. If ALF cannot save a QM result to the check record, it retries before
+publishing the label shard. If that fails, restore write access and restart
+with the held labels in place.
 
-Run ``--check_config`` before restarting. ALF checks the charge and multiplicity of
-both the saved results and the confirmed geometries. It stops if a state or
-``max_force_eV_A`` differs from the current settings or an older record lacks the force limit.
-Restore compatible settings to keep using the record. To start the checks over, move
-``species_checks.json`` and, if present, ``confirmed_species.xyz`` outside the tracking
-directory. Keep ``species.json`` and the example files. Repeating checks can use
-additional QM labels.
+ALF can rebuild ``confirmed_species.xyz`` from saved geometries after an interrupted
+export. Keep the original XYZ file for older checks without coordinates. If an
+older example lacks the ``boxed`` or ``periodic`` flag, ALF keeps its counts and
+waits for another observation before checking it.
+
+You can adjust check budgets and add states for species that have never been
+checked. For saved checks, keep the original charge, multiplicity and
+``max_force_eV_A``. ALF stops if they differ or an older check lacks the force
+limit. To repeat checks, move ``species_checks.json`` and any ``confirmed_species.xyz``
+outside the tracking directory. Keep ``species.json`` and the example files.
+Repeating checks can spend more of the label budget.
 
 .. _samplers-progress-plots:
 

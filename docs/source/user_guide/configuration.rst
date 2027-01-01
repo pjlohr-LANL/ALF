@@ -241,9 +241,10 @@ What the run writes about itself; see :doc:`monitoring`.
      - Optional file where ALF appends one row per trajectory, for progress plots.
        See :ref:`samplers-progress-plots`.
    * - ``species_tracking``
-     - Optional. Set ``directory`` to save a count of frames containing each species
-       and examples of new molecules. See :ref:`monitoring-new-species`. Add ``confirm`` to
-       check recurring new species with QM. See :ref:`monitoring-species-checks`.
+     - Optional. Set ``directory`` to save frame counts and examples of
+       :ref:`new species <monitoring-new-species>`. Add ``confirm`` to
+       :ref:`check common new species with QM <monitoring-species-checks>`.
+       These checks use the run's label budget.
    * - ``coordinator_memory_sample``, ``coordinator_memory_path``
      - Optional. Seconds between samples of the coordinator's memory and that of its child
        processes, such as Parsl's interchanges; off when unset or ``0``. A separate process
