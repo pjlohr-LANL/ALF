@@ -382,10 +382,12 @@ choose a ``training_selection.method``.
 
 For a custom selector, set ``method`` to the function's dotted import path.
 
-Radial descriptors search periodic images in Cartesian coordinates to
-preserve distance ties. Euclidean ``"fps"`` screens candidates in each round
-and gathers feature vectors in blocks. ``"environments"`` checks distances
-directly for close matches and when any score overflows in single precision.
+Both ``"fps"`` and ``"environments"`` use a faster neighbor search for periodic
+radial features. Euclidean ``"fps"`` skips unnecessary distance calculations
+and limits temporary memory for wide feature vectors. Exact ties still
+favor the first eligible frame. When rounding or overflow could change
+the nearest center, ``"environments"`` checks distances in double precision.
+These improvements require no configuration changes.
 
 For gap-stratified minibatch sampling in excited-state HIPPYNN, set
 ``minibatch_sampling.method`` to ``"gap_stratified"`` and supply ``pair``,

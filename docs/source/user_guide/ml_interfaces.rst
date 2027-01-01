@@ -223,11 +223,18 @@ Choosing A Method And Limit
 
 * ``"method": "random"`` draws frames without replacement.
 * ``"method": "stratified"`` balances draws across groups of frames.
-* ``"method": "fps"`` uses :ref:`training-fps` to cover a range of geometries.
+* ``"method": "fps"`` uses :ref:`farthest-point sampling <training-fps>` (FPS)
+  to cover a range of geometries.
 * ``"method": "environments"`` prioritizes frames that add distinct
   :ref:`local environments <training-environments>`.
 * For a rule of your own, set ``method`` to a Python function's import path.
   See :ref:`extending-training-selectors`.
+
+Radial features sum contributions from neighbors. Dense cells can have
+larger differences between these sums, so Euclidean FPS and
+``"environments"`` can favor them over low-density cells. If densities vary,
+compare errors at each density with a model trained on a ``"random"`` subset.
+Use the same budget and validation frames for both models.
 
 Set one positive integer limit for a built-in method. ``max_structures`` caps the
 number of frames per member. ``max_atoms`` caps the total number of atoms across
@@ -313,13 +320,14 @@ Choose a representation in ``features`` (required). Both built-ins use geometry
 alone and need no extra packages.
 
 * ``{"method": "radial"}`` works across compositions. For each atom, ALF sums
-  contributions from neighbors by element and distance, including periodic
-  images within ``cutoff`` (positive, default 5 Å). ALF measures distances in
-  Cartesian coordinates, shifting atoms by whole cell vectors for periodic
-  images. It ignores the cell for nonperiodic structures. It uses ``radial_bins``
-  Gaussian functions (default 12, minimum 2) evenly spaced from zero through
-  the cutoff, with a smooth cosine taper. ``pooling`` is fixed at
-  ``"element_mean"``. ALF averages the vectors separately for centers of each
+  contributions by element and distance from all neighbors closer than
+  ``cutoff`` (positive, default 5 Å). This includes every periodic image
+  within range, even images of the atom itself. ALF shifts Cartesian
+  positions by whole cell vectors along periodic axes only. For nonperiodic
+  structures it ignores the cell. The descriptor uses ``radial_bins`` Gaussian
+  functions (default 12, minimum 2) evenly spaced from zero through the
+  cutoff, with a smooth cosine taper. With ``pooling`` fixed at
+  ``"element_mean"``, ALF averages the vectors separately for centers of each
   element, using zeros for missing elements. For *S* elements in the training
   split, each vector has *S* × *S* × ``radial_bins`` entries. Averaging can
   hide a rare local environment. To compare individual atoms instead, see
@@ -329,33 +337,27 @@ alone and need no extra packages.
   element pair, so reordering atoms leaves the vector unchanged. Its length
   grows quadratically with the number of atoms.
 
-``metric`` defaults to ``"euclidean"``. Choose ``"cosine"`` to compare directions
-independently of vector length. Cosine distance requires nonzero vectors. For
-example, a radial vector is zero if no atom has a neighbor within the cutoff.
+``metric`` defaults to ``"euclidean"``. If densities vary, try ``"cosine"`` to
+compare directions independently of vector length. Cosine distance requires
+nonzero vectors. For example, a radial vector is zero if no atom has a
+neighbor within the cutoff.
 For other representations or distances, see :ref:`extending-training-fps`.
-
-.. warning::
-
-   Radial vectors sum over neighbors, so they grow with density. With the
-   Euclidean metric, FPS can favor dense cells and leave too few open ones.
-   If densities vary, try ``"metric": "cosine"``, which ignores vector length.
-   In any case, compare held-out errors with a ``"random"`` subset of the same
-   size. When the frames are already diverse, random selection can train a
-   better model.
 
 ``start`` defaults to ``"centroid"``. ALF chooses the frame that fits the budget
 and lies closest to the arithmetic mean of all training vectors. With cosine
 distance and a zero mean, ALF starts with the first eligible frame.
-Set ``"start": "random"`` to draw the first frame using the selection seed and
-split seed. Ties go to the first eligible frame in training order. Training
-receives the selected frames in their original order.
+Only ``"start": "random"`` uses the selection seed, combining it with the split
+seed to draw the first frame. Exact distance ties go to the first eligible
+frame in training order. Training receives the selected frames in their
+original order.
 
 For each new selection, ALF computes the *N* × *D* feature matrix in memory
 for all *N* training frames with *D* features each. If all frames fit, ALF
-skips the search. Otherwise it updates the nearest distances in batches.
-Euclidean FPS skips rows that cannot be closer to the new frame and reads the
-remaining vectors in blocks to limit temporary memory. For the built-in
-metrics, the search cost scales as *N* × *K* × *D* for *K* selected frames.
+skips the search. Otherwise it keeps one nearest distance per frame.
+Euclidean FPS skips distance calculations for frames that cannot be closer
+to the new center. It processes the rest in blocks to limit temporary memory
+without storing all pairwise distances. For the built-in metrics, the search
+cost scales as *N* × *K* × *D* for *K* selected frames.
 
 .. _training-environments:
 
@@ -368,11 +370,11 @@ vector and groups atoms of the same element whose vectors are close. Each group
 represents one local environment.
 
 ALF ranks frames one at a time. At each step, it picks the frame that adds
-the most new environments, or the most per atom with ``max_atoms``. It breaks
-ties at random. Once the list covers all environments, ALF appends the
-remaining frames in random order. It then works down the list, skipping
-frames that exceed the remaining budget. **The selected frames may cover
-only some of the environments.**
+the most new environments, or the most per atom with ``max_atoms``. A seeded
+shuffle breaks ties between frames and orders any frames left after the list
+covers all environments. ALF then works down the list, skipping frames that
+exceed the remaining budget. **The selected frames may cover only some of
+the environments.**
 
 .. code-block:: json
 
@@ -406,24 +408,22 @@ if its center lies near their midpoint. A tolerance of 0.3 guarantees
 separate groups. Smaller tolerances can also separate thermal fluctuations
 and increase the number of frames needed for full coverage.
 
-The examples here use 0.4. Dense cells with many elements can need a
-tolerance above 1, so choose it with your own data. The number of
-environments can grow with every round of labels, so a tolerance that works
-early in a run can exceed the limit of 50,000 environments later.
+Tune ``tolerance`` on your data. Dense mixtures can need values above 1.
+Check ``environments`` in each member's ``training_selection.json`` as labels
+accumulate.
 
-.. warning::
+* Compare the number of environments the subset covers (``selected``) with
+  the total in the training split (``found``). If the subset misses
+  environments, increase the budget to cover more of them or increase
+  ``tolerance`` to group similar atoms together.
+* Check ``element_sets`` for the same counts by set of elements.
+  ``found_only_here`` counts environments unique to that set.
+* If ``found`` approaches 50,000, consider increasing ``tolerance``. ALF
+  stops if it finds more than 50,000 environments across the training
+  split, even when ``group_by`` ranks frames separately.
 
-   Radial vectors grow with density, so dense cells tend to hold more distinct
-   environments and rank first. If densities vary, the subset can hold too few
-   open cells. Compare held-out errors with a ``"random"`` subset of the same
-   size before relying on this method.
-
-Check ``environments`` in the member's ``training_selection.json``. ALF reports
-how many environments it found (``found``) and kept (``selected``). If
-``selected`` is smaller, increase the budget for more coverage or increase
-``tolerance`` to group more atoms together. ``element_sets`` gives the same
-counts for each set of elements. ``found_only_here`` counts environments unique
-to that set. ALF skips this report when all frames fit.
+If all frames fit the budget, ALF checks the descriptor on the first frame
+only and skips grouping and the coverage report.
 
 For mixtures, this block gives each set of elements an equal share of the
 frame budget and prioritizes new environments within each set.
@@ -444,12 +444,10 @@ frame budget and prioritizes new environments within each set.
 Each member computes descriptors in one CPU process. The cost of comparing
 vectors grows with the number of atoms times the number of environments.
 ALF processes atoms in blocks and retains one vector per environment.
-It screens centers in single precision. For close matches or when any score
-overflows, it subtracts the vectors directly in double precision. This keeps
-large values in custom features from hiding a nearer center. If ALF finds
-more than 50,000 environments, it stops with an error. Increase
-``tolerance`` to reduce the number of groups. If all frames fit the limit,
-ALF checks the descriptor on the first frame only.
+When matching atoms to centers from earlier blocks, ALF screens the centers
+in single precision. If rounding or overflow could change which center is
+nearest, it recomputes distances directly in double precision. Exact ties
+between existing centers go to the first center created.
 
 HIPPYNN Interface
 -----------------
