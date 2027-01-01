@@ -127,6 +127,39 @@ class ASEEnsembleEvaluator:
         return prediction
 
 
+class BatchedObserver:
+    """``predict`` for a batched evaluator (``evaluate(numbers, positions, cells, pbc, counts)``), one structure at a
+    time, in the form of :class:`ASEEnsembleEvaluator`."""
+
+    def __init__(self, evaluator):
+        self.evaluator = evaluator
+        self.n_models = evaluator.n_models
+        self.last = None
+
+    def predict(self, atoms_list):
+        import torch
+
+        (atoms,) = atoms_list
+        inputs = (torch.as_tensor(atoms.numbers), torch.as_tensor(atoms.positions, dtype=torch.float64),
+                  torch.as_tensor(atoms.cell.array[None], dtype=torch.float64), torch.as_tensor(atoms.pbc))
+        energies, forces = self.evaluator.evaluate(*inputs, [len(atoms)])
+        # observe_uncertainty_batch reuses the members' predictions for the same structure.
+        self.last = inputs, energies, forces
+        prediction = {'energies': energies.detach().cpu().double().numpy(),
+                      'forces': [forces.detach().cpu().double().numpy()]}
+        for name, key in (('last_uncertainty', 'uncertainty'), ('last_atomic_uncertainty', 'atomic_uncertainty')):
+            if getattr(self.evaluator, name, None) is not None:
+                prediction[key] = getattr(self.evaluator, name)
+        return prediction
+
+
+def structure_evaluator(models):
+    """``models``, as an ``ase_calculator`` or ``batched_calculator`` loader returns them, with ``predict``."""
+    if hasattr(models, 'predict'):
+        return models
+    return BatchedObserver(models) if hasattr(models, 'evaluate') else ASEEnsembleEvaluator(list(models))
+
+
 def member_uncertainty(results):
     """The ``alf_uncertainty`` that ASE calculators report in their ``results``, each value averaged over the members
     reporting it."""

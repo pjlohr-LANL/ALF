@@ -183,6 +183,10 @@ adaptive_recipes = AdaptiveRecipes.for_run(builder_task, builder_config, status,
 trajectories = TrajectoryCounts(status, held)
 if sampling.pool is not None:
     QM_task_queue.trajectory_counts = trajectories
+if sampling.species_checks is not None:
+    if not debug:
+        sampling.species_checks.resume(held)
+    QM_task_queue.on_harvested_inputs = sampling.species_checks.harvested
 write_status(master_config['status_path'], status)
 
 # Read once, so that a mistaken edit can't stop or crash a long run.
@@ -226,7 +230,8 @@ def hold_finished_labels(*, drain=False, drain_seconds=None):
         status['lifetime_failed_QM_structures'] = status.get('lifetime_failed_QM_structures', 0) + lost
         if receipts:
             held.adopt(receipts)
-        held.hold(results, lost)
+        with sampling.check_species_labels(results):
+            held.hold(results, lost)
         if frame_retirement is not None:
             frame_retirement.labels_held(succeeded_files, failed_files, durable=storage_batch_size is not None)
 
@@ -288,6 +293,8 @@ def store_held_labels(**attributes):
     """
     hold_finished_labels(drain=True)
     snapshot = master_config['h5_path'].format(status['current_h5_id'])
+    if sampling.species_checks is not None:
+        sampling.species_checks.before_store()
     started = time.perf_counter()
     stored = held.commit(snapshot, master_config['properties_list'], attributes)
     if stored:
@@ -695,6 +702,10 @@ while True:
             # instead of the whole harvest staying in memory for the rest of the run.
             sampler_results = structure = None
         sampling.write_species()
+        if admitting:
+            for structure in sampling.species_to_label([{"sampler_config": sampler_config}, *all_configs, status]):
+                labeling.submit(structure, [{"QM_config": QM_config}, *all_configs, status])
+            structure = None
     with loop_timer.phase('qm_submit'):
         if admitting:
             # Likewise partial QM batches that hold builders back while no builder or sampler runs.

@@ -2282,7 +2282,8 @@ class _ScoredEvaluator:
 
 
 def test_lammps_observations_include_the_evaluators_uncertainty_scores():
-    from alframework.samplers.engines._lammps_worker import BatchedObserver, add_uncertainty
+    from alframework.ml_interfaces.ensemble_inference import BatchedObserver
+    from alframework.samplers.engines._lammps_worker import add_uncertainty
 
     water = _lammps_water(False)
     batched = BatchedObserver(_ScoredBatchedEvaluator())

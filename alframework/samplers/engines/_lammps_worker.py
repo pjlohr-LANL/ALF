@@ -50,36 +50,10 @@ def load_members(members, device, loader, outputs=(), udd_bias_weight=None, udd_
                          udd_bias_max=udd_bias_max)
 
 
-class BatchedObserver:
-    """``predict`` for a batched evaluator (``evaluate(numbers, positions, cells, pbc, counts)``), one structure at a
-    time, in the form of :class:`~alframework.ml_interfaces.ensemble_inference.ASEEnsembleEvaluator`."""
-
-    def __init__(self, evaluator):
-        self.evaluator = evaluator
-        self.n_models = evaluator.n_models
-        self.last = None
-
-    def predict(self, atoms_list):
-        import torch
-
-        (atoms,) = atoms_list
-        inputs = (torch.as_tensor(atoms.numbers), torch.as_tensor(atoms.positions, dtype=torch.float64),
-                  torch.as_tensor(atoms.cell.array[None], dtype=torch.float64), torch.as_tensor(atoms.pbc))
-        energies, forces = self.evaluator.evaluate(*inputs, [len(atoms)])
-        # observe_uncertainty_batch reuses the members' predictions for the same structure.
-        self.last = inputs, energies, forces
-        prediction = {'energies': energies.detach().cpu().double().numpy(),
-                      'forces': [forces.detach().cpu().double().numpy()]}
-        for name, key in (('last_uncertainty', 'uncertainty'), ('last_atomic_uncertainty', 'atomic_uncertainty')):
-            if getattr(self.evaluator, name, None) is not None:
-                prediction[key] = getattr(self.evaluator, name)
-        return prediction
-
-
 def add_uncertainty(prediction, observer, atoms, force_atom_indices=None):
     """Add the scores of an evaluator's uncertainty hooks (such as NTK signals) to ``prediction``, as the other
     engines do: ``observe_uncertainty_batch`` of a batched evaluator, or ``observe_uncertainty``."""
-    from alframework.ml_interfaces.ensemble_inference import (batched_uncertainty_observations,
+    from alframework.ml_interfaces.ensemble_inference import (BatchedObserver, batched_uncertainty_observations,
                                                               merge_uncertainty_observations)
 
     evaluator = observer.evaluator if isinstance(observer, BatchedObserver) else observer
@@ -102,15 +76,10 @@ def add_uncertainty(prediction, observer, atoms, force_atom_indices=None):
 
 def load_observer(settings, directory, device):
     """The members' evaluator for observations, from the sampler's ``ase_calculator`` or ``batched_calculator``."""
-    from alframework.ml_interfaces.ensemble_inference import ASEEnsembleEvaluator
+    from alframework.ml_interfaces.ensemble_inference import structure_evaluator
     from alframework.samplers.batched_mlmd import worker_ensemble
 
-    models = worker_ensemble(settings, str(directory) + '/', device)
-    if hasattr(models, 'predict'):
-        return models
-    if hasattr(models, 'evaluate'):
-        return BatchedObserver(models)
-    return ASEEnsembleEvaluator(list(models))
+    return structure_evaluator(worker_ensemble(settings, str(directory) + '/', device))
 
 
 def check_consistency(lammps_energy, lammps_forces, prediction, comm=None, bias=None):

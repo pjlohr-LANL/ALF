@@ -341,6 +341,19 @@ class HDF5HeldLabels(HeldLabels):
         self._ids.update(record['rejected'])
         self._receipts.append(record)
 
+    def converged_ids(self):
+        """IDs in accepted rows, including adopted receipts not yet merged into parts."""
+        from alframework.tools.label_hdf5 import frame_ids
+
+        if self._ids is None:
+            self._scan()
+        ids = {key for name in self.pieces() for key in frame_ids(self.directory / name).values()}
+        for record in self._receipts:
+            for formula, group in record['formulas'].items():
+                if formula not in record.get('excluded', {}):
+                    ids.update(group['ids'])
+        return ids
+
     def hold(self, results, failed=0):
         if self._ids is None:
             self._scan()

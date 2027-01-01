@@ -234,6 +234,12 @@ NTK Bases And Force Scores
 Sampling And Run Completion
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- **Check saved species confirmations before restarting.** If you use
+  ``species_tracking.confirm``, run ``--check_config`` with the original
+  charge, multiplicity and ``max_force_eV_A``. ALF stops if they differ from
+  a saved check or an older check lacks the force limit. To repeat checks, move
+  ``species_checks.json`` and any ``confirmed_species.xyz`` out of the
+  tracking directory. Keep ``species.json`` and the example files.
 - **Check neighbor searches in batched HIPPYNN and MACE runs.**
   ``batched_calculator_options.neighbor_backend`` defaults to ``"auto"``,
   including for ground-state HIPPYNN NTK. ALF uses ALCHEMI's cell list
@@ -553,7 +559,17 @@ Run Diagnostics And Tests
   how many frames contain each species and save examples of new molecules.
   By default, ``common_species.xyz`` lists new species seen in at least 1%
   of recorded frames. Adjust ``species_tracking.common_fraction`` to change
-  that threshold. Tracking leaves sampling and label selection unchanged.
+  that threshold. Tracking alone leaves sampling and label selection unchanged.
+- Add ``"confirm": {}`` to ``species_tracking`` to check common new species
+  with QM. ALF relaxes each selected molecule in isolation with the current
+  model. If it keeps its bonds, ALF follows the QM forces downhill from there,
+  one calculation at a time, until the largest force meets the limit (default
+  0.1 eV/Å), the bonds change or the check reaches ``max_qm_per_check``.
+  Molecules with an odd number of electrons are checked as doublets, and
+  singlets that don't converge in QM as triplets, unless ``states`` lists them.
+  ALF records outcomes in ``species_checks.json`` and saves confirmed
+  geometries in ``confirmed_species.xyz``. Accepted labels join the training
+  data and count toward the label budget.
 - When retraining produces no model, ALF lists the incomplete members or
   reports the task error and increments ``lifetime_failed_ML_tasks``.
   Sampling continues with the previous model while the run is still
