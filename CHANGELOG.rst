@@ -119,6 +119,11 @@ Starting Structures And Example Settings
   convention. To build an earlier (n, m) tube again, ask for (n - m, m), or
   for (n, m - n) if m is larger. ``honeycomb`` sheets, and files with a 60°
   cell, are unaffected. Labels of earlier tubes remain valid.
+- **Check custom bond limits before preparing RDKit seeds.** For a single
+  molecule or a SMILES collection, ``geometry_screen`` must allow the
+  reference bond lengths. Set ``0 < bond_min_scale <= 1 <= bond_max_scale``.
+  Earlier preparations could produce limits that the sampler's
+  ``topology_check`` refused.
 - **Check runs that started from the UO2 example.** Its sampler drove the
   density toward 0.9 to 1.1 g/cm³, a tenth of the crystal's 11.3 g/cm³, so
   trajectories expanded the solid. ``end_dens`` in
@@ -502,20 +507,15 @@ Building And Labeling Structures
   past molecule IDs it may have used. ``--test_builder`` reports how many
   structures repeat a source frame. The default, ``"deterministic_hash"``,
   can repeat frames.
-- Prepare a large SMILES collection even if RDKit can't prepare every
-  molecule. Set ``skip_failed_molecules`` to ``true`` in the collection
-  configuration to leave out the ones that fail.
-  ``panel_manifest.json`` lists them with the reasons. By default, the first
-  failure still stops the preparation. ALF checks the collection's settings
-  before it prepares any molecule. The ``geometry_screen`` bond limits
-  must include the reference length, as required by ``topology_check``.
-  Failure to remove a skipped molecule's temporary files stops publication.
-- Prepare several molecules at a time by setting ``processes`` in a SMILES
-  collection. The default is 1. Each process uses up to ``threads`` RDKit
-  threads per molecule. For multiple processes, run the command line tool or
-  call ``prepare_rdkit_collection`` in a script under an
-  ``if __name__ == "__main__":`` guard. Worker crashes and interruptions
-  stop preparation even when ``skip_failed_molecules`` is enabled.
+- Set ``skip_failed_molecules`` to ``true`` to omit molecules that fail RDKit
+  preparation from a SMILES collection. Check ``skipped_molecules`` in
+  ``panel_manifest.json`` for the split and reason. The bootstrap count
+  reflects the training molecules that remain. By default the first failure
+  stops preparation.
+- Prepare several molecules at once with ``processes`` in the collection
+  configuration. Each worker uses up to ``threads`` RDKit embedding threads.
+  Both default to 1. For multiple processes, use the command line or an
+  importable script with an ``if __name__ == "__main__":`` guard.
 - Use ``ase_calculator_task`` with the ``ams`` extra to label molecules with
   ADF or fully periodic cells with BAND, including stress. The PLAMS adapter
   passes each structure's charge and multiplicity and checks electronic

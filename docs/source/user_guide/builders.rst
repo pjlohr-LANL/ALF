@@ -1431,7 +1431,7 @@ overwrite an existing directory.
      - Geometries to accept into the pool, and how many to select from it.
    * - ``seed``, ``threads``
      - ``42``, ``1``
-     - Random seed, and CPU threads for the embedding.
+     - Random seed and number of RDKit threads for embedding one molecule.
    * - ``box_size_mult``, ``max_embedding_rounds``, ``polar_h``
      - ``4.0``, ``5``, ``true``
      - Embedding box size, embedding attempts at each distortion level, and whether
@@ -1444,9 +1444,10 @@ overwrite an existing directory.
        lists must be the same length, one entry per level.
    * - ``geometry_screen``
      - See below
-     - The bond window must include the reference length, so
-       ``0 < bond_min_scale <= 1 <= bond_max_scale``. ALF checks this before
-       preparing any molecule. It screens pool geometries using ``bond_min_scale`` (``0.85``),
+     - For both single molecules and collections, the allowed bond lengths
+       must include the reference length. Set
+       ``0 < bond_min_scale <= 1 <= bond_max_scale``. For one molecule,
+       the defaults are ``bond_min_scale`` (``0.85``),
        ``bond_max_scale`` (``1.5``), ``nonbonded_min_scale`` (``1.4``),
        ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7``).
 
@@ -1519,32 +1520,47 @@ sum of covalent radii. ``bootstrap_per_molecule`` defaults to 8 or
 ``seed_size``, whichever is smaller. ``max_atoms`` optionally caps the count
 including explicit hydrogens.
 
-For a large collection, set ``processes`` to the number of molecules to prepare
-at once. Each worker uses up to ``threads`` RDKit threads for embedding one
-molecule. Both settings are positive integers and default to 1. Keep their
-product within your CPU allocation. For multiple processes, use the command
-above or call ``prepare_rdkit_collection`` from an importable script under
-``if __name__ == "__main__":``. Leave ``processes`` at 1 for interactive use.
+Choosing Processes And Threads
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-RDKit can't prepare every molecule. Strained cages and some metal compounds, for
-example, may have no reference it can embed or too few geometries that pass the
-screen. By default, preparation stops at the first molecule that fails and writes
-nothing. For a large collection, set ``skip_failed_molecules`` to ``true`` to
-prepare the others. A molecule is left out completely if any of its reference
-conformers fails. ``panel_manifest.json`` lists each one with its ``split`` and
-``reason`` under ``skipped_molecules``, and the command prints how many each split
-lost. Check these counts, because ALF doesn't replace the missing molecules. The
-other molecules keep the seeds they would have without the failed ones.
-Preparation still stops if no training molecule is left, or for a mistake in the
-settings or the ``molecules`` list. A worker crash or a keyboard interrupt
-also stops preparation. ALF publishes no collection if it can't remove
-temporary files or finished conformers of a failed molecule. On POSIX, Ctrl-C can take
-effect after the current embedding call finishes.
+In ``collection.json``, ``processes`` limits how many molecules ALF prepares
+at once. Each worker uses up to ``threads`` RDKit threads to embed one
+molecule. Both settings take positive integers and default to 1. Keep
+``processes × threads`` within your CPU allocation. The example uses two
+workers with one embedding thread each.
 
-In the generated directory, ``builder_config.json`` contains only training
-seeds. ``panel_manifest.json`` records seed and reference files for every split,
-file fingerprints, and the generated ``alf_configuration``. Use the ``master``
-and ``sampler`` entries as configuration fragments with your QM and ML settings.
+For multiple processes, use the command above or call
+``prepare_rdkit_collection`` from an importable script under
+``if __name__ == "__main__":``. Leave ``processes`` at 1 in a notebook.
+
+Handling Failed Molecules
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default, the first preparation failure stops the run without publishing
+a collection. Set ``skip_failed_molecules`` to ``true`` to keep the other
+molecules if RDKit cannot embed a reference or too few geometries pass the
+screen. If preparation fails for any chosen reference conformer, ALF omits
+the whole molecule. The remaining molecules keep their order and seeds.
+
+ALF checks the settings and molecule list before preparing any molecule.
+Invalid SMILES, duplicate molecules and invalid settings still stop the
+run. So do worker crashes, cleanup failures, interrupts and the loss of
+all training molecules. On POSIX, Ctrl-C may take effect only after the
+current embedding call finishes.
+
+Checking The Prepared Collection
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Check the skipped counts by split in the command output. With skipping
+enabled, ``panel_manifest.json`` lists each omitted molecule under
+``skipped_molecules`` with its ``split`` and ``reason``. ALF does not replace
+skipped molecules. For example, if only one of the two training molecules
+above succeeds, ``bootstrap_set`` is 8 instead of 16.
+
+In the output directory, ``builder_config.json`` lists seed files only for
+the prepared training molecules. ``panel_manifest.json`` records the files
+and fingerprints for all prepared splits. Under ``alf_configuration``, use
+the ``master`` and ``sampler`` entries alongside your QM and ML settings.
 Run from the generated directory so the relative input paths resolve. The
 ``rdkit_collection_builder_task`` cycles through the training molecules in the
 listed order, taking one geometry per molecule on each bootstrap pass. Each
