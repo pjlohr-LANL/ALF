@@ -492,6 +492,10 @@ Building And Labeling Structures
   their summed van der Waals radii. At ``0.5`` the minimum H···H distance
   for these pairs is 1.20 Å. Both checks are off by default. Ligand placement
   on surfaces, quantum dots and nanotubes keeps its default of ``0.5``.
+- RDKit seed preparation rejects references that the suggested sampler
+  would reject for extra bonds, even with ``vdw_clearance`` off. Check the
+  reported pair in the reference before lowering
+  ``geometry_screen.connectivity_scale``.
 - Use ``adaptive_builder_task`` to favor recipes that send more frames to
   QM per trial. Recipes can change a builder's settings or select different
   builders. Use factors to adjust choices independently. ALF records

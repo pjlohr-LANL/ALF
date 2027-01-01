@@ -1450,8 +1450,12 @@ overwrite an existing directory.
        For a single molecule or a collection, set ``vdw_clearance`` to a fraction
        from 0 to 1 to keep atoms three or more bonds apart at least that fraction of
        their summed van der Waals radii apart. Omit it or set it to ``0`` to leave
-       this check off. Each reference must pass the check. The suggested
-       ``topology_check`` uses the same fraction during dynamics.
+       this check off. Before embedding a pool, ALF checks each reference
+       against the same connectivity and van der Waals limits that the
+       suggested ``topology_check`` uses during dynamics. A nonbonded pair
+       must be farther apart than ``connectivity_scale`` times the sum of its
+       covalent radii. If a reference fails, check its geometry and bonds
+       before lowering the corresponding limit.
        See :ref:`samplers-vdw-clearance`.
 
 The output directory holds ``pool.h5``, ``seed.h5``, a copy of the reference,

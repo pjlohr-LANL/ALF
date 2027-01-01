@@ -300,6 +300,27 @@ def _load_reference_cached(
         reference_format,
         reference_charge,
     )
+    _, atomic_numbers, bonds, bond_lengths = checked_reference_geometry(molecule, connectivity_scale, clearance)
+    return ReferenceTopology(
+        reference_path=str(path),
+        reference_sha256=file_hash,
+        reference_format=selected_format,
+        reference_charge=int(reference_charge),
+        atomic_numbers=atomic_numbers,
+        bonds=bonds,
+        bond_lengths=bond_lengths,
+        bond_min_scale=float(bond_min_scale),
+        bond_max_scale=float(bond_max_scale),
+        connectivity_scale=float(connectivity_scale),
+        vdw_clearance=clearance,
+    )
+
+
+def checked_reference_geometry(molecule, connectivity_scale, clearance=None):
+    """Check an RDKit reference for seed preparation or sampling, in its own atom order.
+
+    Return its positions in Å, atomic numbers, bonded pairs and bond lengths in Å.
+    """
     positions = np.asarray(
         molecule.GetConformer().GetPositions(),
         dtype=np.float64,
@@ -359,27 +380,14 @@ def _load_reference_cached(
         distance = float(np.linalg.norm(positions[first] - positions[second]))
         if distance <= connectivity_scale * radius_sum:
             raise ValueError(
-                "Topology reference is inconsistent with connectivity_scale: "
-                f"non-reference atom pair ({first}, {second}) has distance "
-                f"{distance:.6g} A, at or below the new-bond threshold "
-                f"{connectivity_scale * radius_sum:.6g} A."
+                f"Topology reference is inconsistent with connectivity_scale={connectivity_scale!r}. "
+                f"Nonbonded atom pair ({first}, {second}) has distance "
+                f"{distance:.6g} Å, at or below the new-bond threshold "
+                f"{connectivity_scale * radius_sum:.6g} Å. Check the reference or lower connectivity_scale."
             )
     if clearance is not None:
         check_reference_clearance(atomic_numbers, bonds, positions, clearance)
-
-    return ReferenceTopology(
-        reference_path=str(path),
-        reference_sha256=file_hash,
-        reference_format=selected_format,
-        reference_charge=int(reference_charge),
-        atomic_numbers=atomic_numbers,
-        bonds=bonds,
-        bond_lengths=bond_lengths,
-        bond_min_scale=float(bond_min_scale),
-        bond_max_scale=float(bond_max_scale),
-        connectivity_scale=float(connectivity_scale),
-        vdw_clearance=clearance,
-    )
+    return positions, atomic_numbers, bonds, bond_lengths
 
 
 def load_reference_topology(

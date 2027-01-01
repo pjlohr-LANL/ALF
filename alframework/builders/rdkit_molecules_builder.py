@@ -27,7 +27,7 @@ from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS
 from alframework.tools.elements import vdw_clearance
 from alframework.tools.farthest_point import farthest_point_order
 from alframework.tools.files import cached_sha256, resolve_path
-from alframework.tools.molecular_topology import check_reference_clearance, clearance_limits, import_rdkit
+from alframework.tools.molecular_topology import checked_reference_geometry, clearance_limits, import_rdkit
 from alframework.tools.molecules import MOLECULE_ID
 from alframework.tools.structure_features import pair_descriptor
 from alframework.tools.tasks import alf_task
@@ -168,22 +168,17 @@ def _reference_context(settings):
     match = np.asarray(match, dtype=np.int64)
     native_bonds = np.asarray(sorted(tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))
                                       for b in molecule.GetBonds()), dtype=np.int64).reshape(-1, 2)
-    reference_bonds = {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in reference.GetBonds()}
-    if {tuple(sorted(match[pair])) for pair in native_bonds} != reference_bonds:
+    screen = settings['geometry_screen']
+    positions, _, reference_bonds, _ = checked_reference_geometry(
+        reference, screen['connectivity_scale'], vdw_clearance(screen.get('vdw_clearance')))
+    if {tuple(sorted(match[pair])) for pair in native_bonds} != set(reference_bonds):
         raise ValueError('Atom mapping does not reproduce the complete reference bond set.')
-    positions = np.asarray(reference.GetConformer().GetPositions(), dtype=float)[match]
-    if not np.isfinite(positions).all():
-        raise ValueError('Reference coordinates must be finite.')
+    positions = positions[match]
     numbers = np.array([atom.GetAtomicNum() for atom in molecule.GetAtoms()], dtype=np.int64)
     pairs = np.asarray(list(combinations(range(len(numbers)), 2)), dtype=np.int64)
     bond_set = {tuple(pair) for pair in native_bonds}
     nonbonded = np.asarray([pair for pair in pairs if tuple(pair) not in bond_set], dtype=np.int64).reshape(-1, 2)
     centers = np.linalg.norm(positions[:, None] - positions[None, :], axis=-1)
-    fraction = vdw_clearance(settings['geometry_screen'].get('vdw_clearance'))
-    if fraction is not None:
-        # In the reference's own atom order, so an error names its atoms.
-        check_reference_clearance([atom.GetAtomicNum() for atom in reference.GetAtoms()], sorted(reference_bonds),
-                                  reference.GetConformer().GetPositions(), fraction)
     return {'molecule': molecule, 'numbers': numbers, 'native_to_reference': match,
             'centers': centers, 'bonds': native_bonds, 'pairs': pairs,
             'nonbonded': nonbonded, 'reference_charge': charge,

@@ -778,6 +778,28 @@ def test_rdkit_vdw_clearance_screens_the_pool_and_reaches_the_sampler(tmp_path, 
     assert list(frames_kept(tmp_path / "without")) == [False, True] * 6
 
 
+@pytest.mark.science
+def test_rdkit_collection_rejects_a_reference_with_an_extra_bond_before_embedding_the_pool(tmp_path, monkeypatch):
+    """The reference's nonbonded hydrogens are 0.70 Å apart, below 1.25 times their covalent sum of 0.62 Å."""
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+
+    def compressed_reference(mol, seed, limit, threads):
+        conformer = Chem.Conformer(3)
+        for index, point in enumerate(((0., 0., 0.), (-.35, .90, 0.), (.35, .90, 0.))):
+            conformer.SetAtomPosition(index, point)
+        return [mol.AddConformer(conformer, assignId=True)], None
+
+    def unexpected_pool(settings, context):
+        pytest.fail("A reference rejected by topology_check reached pool generation.")
+
+    monkeypatch.setattr(seed, "_reference_conformers", compressed_reference)
+    monkeypatch.setattr(seed, "generate_pool", unexpected_pool)
+    with pytest.raises(ValueError, match=r"connectivity_scale.*1\.25.*\(1, 2\).*0\.7.*0\.775"):
+        seed.prepare_rdkit_collection({"molecules": ["O"]}, tmp_path / "collection")
+    assert not list(tmp_path.iterdir())
+
+
 def test_rdkit_collection_passes_the_vdw_clearance_to_the_sampler():
     row = {"split": "train", "molecule_id": "C=O", "reference_path": "reference.mol", "seed_path": "seed.h5"}
     for screen, expected in ((None, None), ({"vdw_clearance": 0.5}, 0.5)):
