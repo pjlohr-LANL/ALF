@@ -3,7 +3,8 @@
 Averaging a structure's atoms hides one unusual atom in a large cell, so this module compares atoms. An atom joins a
 group of its element whose center is within a tolerance, or starts a new one. Centers of one element are farther apart
 than the tolerance, so their number grows with the variety of the environments rather than with the number of atoms.
-Only the centers stay in memory while the structures stream through in blocks.
+Only the centers stay in memory while the structures stream through in blocks. The nearest-center search imports
+SciPy locally to resolve ambiguous distances.
 """
 
 import heapq
@@ -19,16 +20,38 @@ MAX_GROUPS = 50_000
 
 
 def _nearest(vectors, centers):
-    """Distance to the nearest center and its index, for each row."""
+    """Distance to the nearest center and its index, for each row.
+
+    The nearest center maximizes the dot product with the row minus half the squared norm of the center.
+    Screen in single precision. When rounding or overflow could change the winner, subtract coordinates
+    directly to avoid cancellation even in double precision.
+    """
+    from scipy.spatial.distance import cdist
+
     distance, index = np.empty(len(vectors)), np.empty(len(vectors), dtype=int)
-    squares = (centers ** 2).sum(axis=1)
-    size = max(1, BLOCK_DISTANCES // len(centers))
+    half = (centers ** 2).sum(axis=1) / 2
+    with np.errstate(over='ignore'):
+        single, half_single = centers.T.astype(np.float32), half.astype(np.float32)
+    precision = np.finfo(np.float32)
+    rounding = 4 * (centers.shape[1] + 8)
+    size = max(1, BLOCK_DISTANCES // max(centers.shape))
     for start in range(0, len(vectors), size):
         block = vectors[start:start + size]
-        squared = (block ** 2).sum(axis=1)[:, None] + squares - 2 * block @ centers.T
-        best = squared.argmin(axis=1)
+        with np.errstate(over='ignore', invalid='ignore'):
+            scores = block.astype(np.float32) @ single
+            scores -= half_single
+        best = scores.argmax(axis=1)
+        # Subnormal products can lose their entire value, so include an absolute error per component.
+        scale = (block ** 2).sum(axis=1) / 2 + half.max()
+        bound = rounding * (precision.eps * scale + precision.tiny)
+        winner = scores[np.arange(len(block)), best]
+        close = (scores >= (winner - bound)[:, None]).sum(axis=1)
+        # An overflowing squared norm can give the true nearest center a score of negative infinity.
+        unsure = np.flatnonzero((close != 1) | ~np.isfinite(scores).all(axis=1))
+        if len(unsure):
+            best[unsure] = cdist(block[unsure], centers, 'sqeuclidean').argmin(axis=1)
         index[start:start + size] = best
-        distance[start:start + size] = np.sqrt(np.maximum(squared[np.arange(len(block)), best], 0))
+        distance[start:start + size] = np.linalg.norm(block - centers[best], axis=1)
     return distance, index
 
 

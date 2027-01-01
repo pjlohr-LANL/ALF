@@ -49,13 +49,15 @@ def validate_start(start):
     return start
 
 
-def _distances(features, reference, distance, metric):
+def _distances(features, reference, distance, metric, rows=None):
     # Bound temporary distance arrays for wide representations as well as long trajectories.
     block_size = min(8192, max(1, 1_000_000 // features.shape[1]))
     reference.flags.writeable = False
-    result = np.empty(len(features))
-    for offset in range(0, len(features), block_size):
-        block = features[offset:offset + block_size]
+    result = np.empty(len(features) if rows is None else len(rows))
+    for offset in range(0, len(result), block_size):
+        # Integer indexing copies the selected features. Gather only the current block.
+        part = slice(offset, offset + block_size)
+        block = features[part if rows is None else rows[part]]
         try:
             values = np.asarray(distance(block, reference))
         except (TypeError, ValueError) as exc:
@@ -65,7 +67,7 @@ def _distances(features, reference, distance, metric):
                 or not np.isfinite(values).all() or (values < 0).any()):
             raise ValueError(f'training_selection.metric {metric!r} must return {len(block)} finite nonnegative '
                              f'distances in a vector. Received shape {values.shape} and dtype {values.dtype}.')
-        result[offset:offset + len(block)] = values
+        result[part] = values
     return result
 
 
@@ -83,6 +85,23 @@ def _first_row(features, available, metric, distance, start, rng):
     values = _distances(features, center, distance, metric)
     values[~available] = np.inf
     return np.argmin(values)
+
+
+def _screen(features):
+    """Return a function that lists the rows a new center could be nearer to than their nearest selected row.
+
+    One matrix-vector product bounds every squared distance, and few rows pass once some are selected. The caller
+    measures those directly, so rounding in the product cannot change a distance or break a tie.
+    """
+    norms = np.einsum('ij,ij->i', features, features)
+    rounding = 2 * (features.shape[1] + 8) * np.finfo(float).eps
+
+    def closer(row, nearest):
+        scale = norms + norms[row]
+        # Written so that rows whose squares overflow pass and reach the check on distances.
+        return np.flatnonzero(~(scale - 2 * (features @ features[row]) - rounding * scale > nearest ** 2))
+
+    return closer
 
 
 def farthest_point_order(features, count, *, metric='euclidean', start='centroid', rng=None,
@@ -118,12 +137,18 @@ def farthest_point_order(features, count, *, metric='euclidean', start='centroid
     available[chosen] = False
     nearest = np.full(size, np.inf)
     updated = 0
+    closer = _screen(features) if metric == 'euclidean' else None
     while len(chosen) < count and available.any():
         if chosen:
             # Include every reserved center on the first pass, then only the most recently selected row.
             for row in chosen[updated:]:
-                values = _distances(features, features[row], distance, metric)
-                np.minimum(nearest, values, out=nearest)
+                # Every row needs a distance to the first center, so read it through views.
+                rows = None if closer is None or row == chosen[0] else closer(row, nearest)
+                values = _distances(features, features[row], distance, metric, rows)
+                if rows is None:
+                    np.minimum(nearest, values, out=nearest)
+                else:
+                    nearest[rows] = np.minimum(nearest[rows], values)
             updated = len(chosen)
             nearest[~available] = -1
             index = np.argmax(nearest)

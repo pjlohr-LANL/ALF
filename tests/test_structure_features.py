@@ -3,7 +3,9 @@
 import numpy as np
 import pytest
 from ase import Atoms
+from ase.neighborlist import neighbor_list
 
+from alframework.tools.farthest_point import farthest_point_order
 from alframework.tools.structure_features import atom_vectors, feature_matrix, validate_features
 
 
@@ -52,6 +54,48 @@ def test_radial_features_are_invariant_under_periodic_wrapping_and_atom_permutat
     result = feature_matrix([frame, moved], features, species=(1, 8))
     assert result.shape == (2, 48) and result[0].max() > 0
     np.testing.assert_allclose(result[1], result[0], atol=1e-12)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('cell', [[[4, 0, 0], [3, 3.5, 0], [-2, 3, 5]], [[4, 0, 0], [4, 0, 0], [0, 0, 0]]],
+                         ids=['skewed', 'singular'])
+def test_nonperiodic_radial_features_and_fps_ties_ignore_the_cell(cell):
+    free = Atoms('HO', positions=[[1, 2, 3], [1.2, 3.4, 4.2]])
+    boxed = free.copy()
+    boxed.set_cell(cell)
+    reference = Atoms('HO', positions=[[0, 0, 0], [2.5, 1.5, 0.7]])
+    vectors = feature_matrix([free, boxed, reference], validate_features({'method': 'radial'}), species=(1, 8))
+    assert not np.array_equal(vectors[0], vectors[2])
+    np.testing.assert_array_equal(vectors[0], vectors[1])
+    np.testing.assert_array_equal(farthest_point_order(vectors, 3, initial=[2]), [2, 0, 1])
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('translated', [(3.5, 4.5), (11.5, 0.5)])
+def test_periodic_radial_features_preserve_fps_ties_under_translation(translated):
+    # The first two pairs have exactly the same separation, even across the cell boundary.
+    frames = [Atoms('HH', positions=[[x, 0, 0], [y, 0, 0]], cell=[12, 12, 12], pbc=True)
+              for x, y in [(0, 1), translated, (0, 2.5)]]
+    vectors = feature_matrix(frames, validate_features({'method': 'radial'}), species=(1,))
+    np.testing.assert_array_equal(farthest_point_order(vectors, 2), [0, 2])
+    np.testing.assert_array_equal(vectors[0], vectors[1])
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('pbc', [(True, True, True), (True, False, True), (False, True, False), (False, False, False)])
+@pytest.mark.parametrize('cell', [np.diag([2.5, 9, 14]), [[4, 0, 0], [3, 3.5, 0], [-2, 3, 5]]], ids=['thin', 'skewed'])
+def test_radial_vectors_count_every_neighbor_that_ase_finds(cell, pbc):
+    # Both cells are thinner than the cutoff, so atoms neighbor their own images. Some atoms start outside the cell.
+    rng = np.random.default_rng(5)
+    atoms = Atoms('OHOHH', positions=rng.uniform(-3, 5, (5, 3)), cell=cell, pbc=pbc)
+    features = validate_features({'method': 'radial', 'cutoff': 5, 'radial_bins': 3}, per_atom=True)
+    (channels, vectors), = atom_vectors([atoms], features, species=(1, 8))
+    expected = np.zeros((5, 2, 3))
+    for i, j, distance in zip(*neighbor_list('ijd', atoms, 5.0)):
+        weights = np.exp(-0.5 * ((distance - np.array([0, 2.5, 5])) / 2.5) ** 2)
+        expected[i, channels[j]] += weights * (1 + np.cos(np.pi * distance / 5)) / 2
+    assert expected.any()
+    np.testing.assert_allclose(vectors, expected.reshape(5, 6), atol=1e-12)
 
 
 def describe(atoms, *, species, settings):

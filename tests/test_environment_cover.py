@@ -27,6 +27,43 @@ def test_atoms_share_a_group_only_within_twice_the_tolerance_and_never_across_el
         assert environment_groups(iter(pair), 0.5)[1] == environment_groups(reversed(pair), 0.5)[1] == 1 + (x > 0.5)
 
 
+@pytest.mark.science
+@pytest.mark.parametrize('scale, offset', [(1, 0), (1, 1e5), (1, 1e8), (1e25, 0), (4e-23, 0)])
+def test_groups_do_not_depend_on_what_single_precision_can_resolve(monkeypatch, scale, offset):
+    monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 1)  # The second structure is compared with stored centers.
+    monkeypatch.setattr(environment_cover, 'BLOCK_DISTANCES', 36)
+    # With the largest offset, even double precision loses the separation when subtracting squared norms.
+    vectors = (np.arange(12.)[:, None] + offset) * scale
+    first = (np.zeros(12, dtype=int), vectors)
+    second = (np.zeros(12, dtype=int), vectors + 0.2 * scale)
+    groups, count = environment_groups(iter([first, second]), 0.4 * scale)
+    assert len(groups) == 2 and count == 12
+    for group in groups:
+        np.testing.assert_array_equal(group, np.arange(12))
+
+
+@pytest.mark.science
+def test_repeated_environments_with_large_offsets_keep_their_centers_and_resolve_ties_in_order(monkeypatch):
+    monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 1)
+    # The first two frames create centers. The third is equidistant and must join the first center.
+    frames = [(np.array([0]), np.array([[1e8 + x]])) for x in (0, 1, 0.5, 1, 0)]
+    groups, count = environment_groups(iter(frames), 0.5)
+    assert count == 2 and len(groups) == len(frames)
+    np.testing.assert_array_equal(groups, [[0], [1], [0], [1], [0]])
+
+
+@pytest.mark.science
+@pytest.mark.parametrize('tolerance', [2.1e19, 2.3e19])
+def test_environment_groups_keep_the_nearest_center_when_only_its_score_overflows(monkeypatch, tolerance):
+    monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 1)
+    # The last atom is 2e19 from the first center and 2.25e19 from the second.
+    # Only the first center's squared norm overflows in single precision.
+    frames = [(np.array([0]), np.array([[x]])) for x in (3e19, -1.25e19, 1e19)]
+    groups, count = environment_groups(frames, tolerance)
+    assert count == 2 and len(groups) == len(frames)
+    np.testing.assert_array_equal(groups, [[0], [1], [0]])
+
+
 def test_a_tolerance_that_separates_every_atom_stops_with_the_setting_to_change(monkeypatch):
     monkeypatch.setattr(environment_cover, 'MAX_GROUPS', 5)
     monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 2)
