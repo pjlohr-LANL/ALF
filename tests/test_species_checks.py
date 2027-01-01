@@ -18,6 +18,8 @@ from alframework.samplers.batched_mlmd import mlmd_trajectories_task
 from alframework.samplers.mlmd_sampling import simple_mlmd_sampling_task
 from alframework.samplers.species_relaxation import relax_species
 from alframework.tools.labeling_coordinator import LabelingCoordinator
+from alframework.tools.label_parts import HDF5HeldLabels
+from alframework.tools.restarts import HeldLabels
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.sampler_coordinator import SamplerCoordinator
 from alframework.tools.species import BOND_SCALES, molecules
@@ -26,10 +28,14 @@ from tests.helpers.driver import MODEL_PATTERN, fixed_label, loaded_parsl, run_a
 from tests.helpers.fakes import PairSpringCalculator
 from tests.helpers.labels import PROPERTIES
 
+#: Geometries for isolated and mixed frames.
 ETHANOL, H2, N2, O2, OH, WATER = (molecule(name) for name in ('CH3CH2OH', 'H2', 'N2', 'O2', 'OH', 'H2O'))
+#: CPU sampler using the pair springs.
 SAMPLER = {'Escut': 1.0, 'Fscut': 1.0, 'device': 'cpu', 'ase_calculator': 'tests.helpers.fakes.load_spring_ensemble'}
+#: Default bond detection for the isolated molecule.
 BONDING = {'bond_scales': list(BOND_SCALES), 'unbonded_elements': []}
-SPRING = 1.2  # angstroms, the rest length of the stand-in model's bonds
+#: Equilibrium bond length in Å.
+SPRING = 1.2
 
 
 def name_of(atoms):
@@ -56,12 +62,15 @@ def executor(tmp_path_factory):
 class Run:
     """A sampler coordinator that has recorded ``frames``, and the QM results a test gives it."""
 
-    def __init__(self, directory, dfk, frames=(), sampler=SAMPLER, properties=PROPERTIES, master=None, **confirm):
+    def __init__(self, directory, dfk, frames=(), sampler=SAMPLER, properties=PROPERTIES, master=None,
+                 held=None, **confirm):
         self.directory, self.dfk, self.sampler = directory, dfk, sampler
         self.coordinator = SamplerCoordinator(
             mlmd_trajectories_task, 'sampler', sampler,
             {'species_tracking': {'directory': str(directory), 'confirm': confirm}, 'properties_list': properties,
              **(master or {})})
+        self.held = held if held is not None else HeldLabels(directory / 'held', properties=properties)
+        self.coordinator.species_checks.resume(self.held)
         self.record(frames)
 
     def record(self, frames):
@@ -86,7 +95,11 @@ class Run:
             forces[0, 2] = force
             structure.store_results({'energy': energy, 'forces': forces})
             structure.set_converged_flag(True)
-        self.coordinator.species_labeled(structures)
+        self.store(structures)
+
+    def store(self, structures):
+        with self.coordinator.check_species_labels(structures):
+            self.held.hold(structures)
 
     @property
     def checks(self):
@@ -212,7 +225,7 @@ def test_a_failed_qm_task_or_an_omitted_result_releases_the_species_check(tmp_pa
         task['app_fu'].exception()
     labels, failed = labeling.queue.get_task_results()
     assert failed == int(not batched)
-    run.coordinator.species_labeled(labels)
+    run.store(labels)
     assert run.outcomes(N2) == [(0, 'failed')]
     if batched:
         assert run.outcomes(WATER) == [(0, 'confirmed')]
@@ -239,10 +252,166 @@ def test_a_wrong_or_missing_state_rejects_only_that_species_label(tmp_path, exec
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize('changed', ['positions', 'numbers', 'cell', 'pbc'])
+def test_confirmation_requires_the_submitted_geometry_even_for_an_in_place_labeler(tmp_path, executor, changed):
+    run = Run(tmp_path, executor, [box(N2, WATER, length=20)])
+    nitrogen, water = sorted(run.relaxed(0), key=len)
+    atoms = nitrogen.get_atoms()
+    if changed == 'positions':
+        atoms.set_distance(0, 1, 8.0)
+    elif changed == 'numbers':
+        atoms.numbers[:] = 8
+    elif changed == 'cell':
+        atoms.cell[0, 0] += 1.0
+    else:
+        atoms.pbc = False
+    run.label([nitrogen, water])
+    assert not nitrogen.check_convergence() and 'geometry' in nitrogen.get_metadata()['qm_error']
+    assert run.outcomes(N2) == [(0, 'failed')]
+    assert water.check_convergence() and run.outcomes(WATER) == [(0, 'confirmed')]
+    [saved] = run.confirmed()
+    assert saved.info['species'] == name_of(WATER)
+
+
+@pytest.mark.integration
+def test_an_interrupted_xyz_export_keeps_both_confirmations_on_restart(tmp_path, executor, monkeypatch):
+    from alframework.tools import files
+
+    run = Run(tmp_path, executor, [box(N2, WATER)])
+    nitrogen, water = sorted(run.relaxed(0), key=len)
+    run.label([nitrogen])
+    replace = files.os.replace
+
+    def interrupt_export(src, dst):
+        if dst == tmp_path / 'confirmed_species.xyz':
+            raise OSError('interrupted export')
+        return replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files.os, 'replace', interrupt_export)
+        run.label([water])
+    assert len(run.confirmed()) == 1
+    restarted = Run(tmp_path, executor)
+    assert restarted.relaxed(0) == []
+    assert [atoms.info['species'] for atoms in restarted.confirmed()] == [name_of(N2), name_of(WATER)]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('bounded', [False, True], ids=['pickle', 'hdf5'])
+@pytest.mark.parametrize('stop', ['before', 'during', 'after', None])
+def test_only_accepted_labels_can_confirm_species_across_a_stop(tmp_path, executor, bounded, stop):
+    def storage():
+        if bounded:
+            return HDF5HeldLabels(tmp_path / 'labels.h5', PROPERTIES, 1)
+        return HeldLabels(tmp_path / 'held', properties=PROPERTIES)
+
+    held = storage()
+    # This shard already has nonperiodic N2. The new periodic N2 label will conflict, but water fits.
+    held.hold([fixed_label(MoleculesObject(N2.copy(), 'earlier'))])
+    run = Run(tmp_path / 'species', executor, [box(N2, WATER, length=20)], held=held)
+    nitrogen, water = sorted(run.relaxed(0), key=len)
+    labels = [fixed_label(water), fixed_label(nitrogen)]
+    if stop is None:
+        run.store(labels)
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            with run.coordinator.check_species_labels(labels):
+                if stop != 'before':
+                    held.hold(labels[:1] if stop == 'during' else labels)
+                raise KeyboardInterrupt
+        assert run.confirmed() == []
+    restarted = Run(tmp_path / 'species', executor, held=storage())
+    assert restarted.held.converged() == (1 if stop == 'before' else 2)
+    if stop == 'before':
+        assert restarted.confirmed() == [] and sorted(formulas(restarted.relaxed(0))) == ['H2O', 'N2']
+    else:
+        [saved] = restarted.confirmed()
+        assert saved.info['molecule_id'] == water.get_moleculeid()
+        assert restarted.outcomes(WATER) == [(0, 'confirmed')]
+        if stop == 'during':
+            assert formulas(restarted.relaxed(0)) == ['N2']
+        else:
+            assert restarted.outcomes(N2) == [(0, 'failed')] and not restarted.relaxed(0)
+
+
+@pytest.mark.integration
+def test_restarting_checks_with_a_new_state_cannot_reuse_a_held_label(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(O2)])
+    [singlet] = run.relaxed(0)
+    run.label([singlet], energy=-123)
+    for name in ('species_checks.json', 'confirmed_species.xyz'):
+        (tmp_path / name).rename(tmp_path / ('earlier-' + name))
+    states = {'O2': {'mult': 3}}
+    second = Run(tmp_path, executor, states=states)
+    [triplet] = second.relaxed(0)
+    with pytest.raises(KeyboardInterrupt):
+        with second.coordinator.check_species_labels([fixed_label(triplet)]):
+            raise KeyboardInterrupt
+    restarted = Run(tmp_path, executor, states=states)
+    assert restarted.confirmed() == []
+    [again] = restarted.relaxed(0)
+    assert again.get_metadata()['mult'] == 3 and again.get_moleculeid() != singlet.get_moleculeid()
+
+
+@pytest.mark.integration
+@pytest.mark.science
+def test_small_qm_forces_are_compared_without_squaring_in_half_precision(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(N2)], max_force_eV_A=0.00005)
+    [label] = run.relaxed(0)
+    fixed_label(label)
+    forces = np.zeros((2, 3), dtype=np.float16)
+    forces[0, 2] = 0.00015
+    label.store_results({'forces': forces})
+    run.store([label])
+    [check] = run.checks[name_of(N2)]
+    assert check['outcome'] == 'large_force'
+    assert check['qm_max_force_eV_A'] == pytest.approx(0.00015, abs=1e-7)
+
+
+@pytest.mark.integration
+def test_a_missing_pending_geometry_is_reported_at_startup(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(N2)])
+    [label] = run.relaxed(0)
+    with pytest.raises(KeyboardInterrupt):
+        with run.coordinator.check_species_labels([fixed_label(label)]):
+            raise KeyboardInterrupt
+    checks = run.checks
+    del checks[name_of(N2)][0]['geometry']
+    (tmp_path / 'species_checks.json').write_text(json.dumps(checks))
+    with pytest.raises(ValueError, match='species_checks.json.*geometry'):
+        Run(tmp_path, executor)
+
+
+@pytest.mark.integration
+def test_a_failed_result_write_is_retried_before_the_held_labels_are_replaced(tmp_path, executor, monkeypatch):
+    from alframework.tools import species_checks
+
+    run = Run(tmp_path, executor, [box(N2)])
+    [label] = run.relaxed(0)
+    write_record = species_checks.write_json_atomic
+
+    def fail_final(path, values, **options):
+        if values[name_of(N2)][0]['outcome'] == 'confirmed':
+            raise OSError('cannot save confirmation')
+        write_record(path, values, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(species_checks, 'write_json_atomic', fail_final)
+        run.label([label])
+        assert run.outcomes(N2) == [(0, 'pending')] and run.held.converged() == 1
+        with pytest.raises(OSError, match='species_checks.json.*held labels'):
+            run.coordinator.species_checks.before_store()
+    run.coordinator.species_checks.before_store()
+    run.held.commit(str(tmp_path / 'labels.h5'), PROPERTIES, {})
+    restarted = Run(tmp_path, executor)
+    assert restarted.outcomes(N2) == [(0, 'confirmed')] and not restarted.relaxed(0)
+
+
+@pytest.mark.integration
 def test_a_restart_requires_compatible_species_states_and_force_limits(tmp_path, executor):
     run = Run(tmp_path, executor, [box(O2)])
     run.label(run.relaxed(0), force=0.08)
-    original = {path: path.read_bytes() for path in tmp_path.glob('*')}
+    original = {path: path.read_bytes() for path in tmp_path.glob('*') if path.is_file()}
     assert not Run(tmp_path, executor, states={'OH': {'charge': -1}}).relaxed(1)
     with pytest.raises(ValueError, match='states.*O2'):
         Run(tmp_path, executor, states={'O2': {'mult': 3}})
@@ -299,7 +468,7 @@ def test_a_failed_qm_calculation_or_relaxation_ends_only_its_own_check(tmp_path,
     [nitrogen] = run.relaxed(0)
     nitrogen.set_converged_flag(False)
     nitrogen.update_metadata({'qm_error': 'SCF did not converge'})
-    run.coordinator.species_labeled([nitrogen])
+    run.store([nitrogen])
     [qm], [relaxation] = run.checks[name_of(N2)], run.checks[name_of(WATER)]
     assert qm['outcome'] == relaxation['outcome'] == 'failed'
     assert qm['error'] == 'SCF did not converge' and 'no parameters for this molecule' in relaxation['error']
@@ -382,6 +551,8 @@ def test_a_wrong_confirm_setting_is_named_with_the_value_received(block, message
     ({'sampler': {**SAMPLER, 'model_mode': 'excited_state',
                   'state_selection': {'mode': 'fixed', 'state': 1}}}, "model_mode 'excited_state' with 'ground_state'"),
     ({'properties': {'energy': ['energy', 'system', 1.0]}}, 'compares QM forces, but properties_list has none'),
+    ({'properties': {**PROPERTIES, 'forces': ['forces', 'atomic', 0.0]}}, "properties_list.*forces.*0.0"),
+    ({'properties': {'E0': ['energy', 'system', 0], 'F0': ['forces', 'atomic', 1]}}, "properties_list.*E0.*0"),
     ({'master': {'label_units': {'forces': 'Ha/Bohr'}}}, 'species_tracking.confirm works in eV/Å'),
     ({'master': {'data_by_reference': {'labels': True}, 'label_storage_batch_size': 5}},
      'reads the QM forces, which data_by_reference labels keeps away'),
@@ -461,7 +632,9 @@ def test_without_confirm_the_coordinator_checks_nothing(tmp_path):
     coordinator = SamplerCoordinator(simple_mlmd_sampling_task, 'sampler', {'Escut': 1.0, 'Fscut': 1.0}, master)
     coordinator.harvest([MoleculesObject(N2.copy(), 'mol-0000-0000000000')])
     assert coordinator.species_to_label([{}]) == []
-    coordinator.species_labeled([MoleculesObject(N2.copy(), 'mol-0000-0000000000')])
+    labels = [fixed_label(MoleculesObject(N2.copy(), 'mol-0000-0000000000'))]
+    with coordinator.check_species_labels(labels):
+        assert labels[0].check_convergence()
     assert not (tmp_path / 'species_checks.json').exists()
 
 

@@ -24,6 +24,7 @@ cohort's selected frames for labeling once the whole cohort has finished.
 
 import inspect
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -441,10 +442,9 @@ class SamplerCoordinator(BatchedSubmitter):
             return []
         return self.species_checks.advance(_lookup("current_model_id", input_dicts), input_dicts)
 
-    def species_labeled(self, results):
-        """Finish the species checks whose QM calculations are among the labeler's ``results``."""
-        if self.species_checks is not None:
-            self.species_checks.labeled(results)
+    def check_species_labels(self, results):
+        """Check species labels across the write to held storage, when confirmation is enabled."""
+        return nullcontext() if self.species_checks is None else self.species_checks.holding(results)
 
     def take_without_label(self, failed_structures=0):
         """Sampled structures whose sampling ended without a frame to label since the last call, for retraining

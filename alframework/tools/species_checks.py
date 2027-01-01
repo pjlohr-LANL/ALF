@@ -21,7 +21,7 @@ import numpy as np
 from alframework.tools.config import build_input_dict, finite_float, integer
 from alframework.tools.files import replaced_atomically, write_json_atomic
 from alframework.tools.label_hdf5 import require_ev_labels
-from alframework.tools.label_validation import reject_label
+from alframework.tools.label_validation import reject_label, validate_geometry
 from alframework.tools.molecules import MoleculesObject, checked_state
 from alframework.tools.sampled_frames import data_by_reference_settings
 from alframework.tools.species import has_cell_flags
@@ -101,7 +101,11 @@ def _numbers(formula):
 def _stored_property(properties, keys, what):
     for key in keys:
         if key in properties:
-            return key, float(properties[key][2]), properties[key][0]
+            multiplier = finite_float(properties[key][2], f"properties_list[{key!r}] multiplier")
+            if multiplier == 0:
+                raise ValueError(f"species_tracking.confirm needs a nonzero properties_list[{key!r}] multiplier. "
+                                 f"Received {properties[key][2]!r}. Set the conversion to eV or eV/Å.")
+            return key, multiplier, properties[key][0]
     raise ValueError(f'species_tracking.confirm compares QM {what}, but properties_list has none. Add one of '
                      f'{list(keys)}.')
 
@@ -122,7 +126,8 @@ class SpeciesChecks:
     ``species_checks.json`` beside the record lists every finished check, and ``confirmed_species.xyz`` holds the
     relaxed geometry and QM energy of each confirmed species. A compatible restart keeps finished checks and
     reconsiders unfinished ones. A label with missing or inconsistent electronic state information is rejected before
-    storage. A failure to write the record prints one warning and leaves valid labels available for training.
+    storage, as is one with a changed geometry. Only held labels can confirm a species. JSON keeps the geometry
+    needed to regenerate the XYZ export. ALF retries a failed result write before publishing the label shard.
     """
 
     def __init__(self, settings, record, sampler_task, sampler_config, master_config):
@@ -143,8 +148,11 @@ class SpeciesChecks:
         self.record = record
         self.path = record.path.with_name('species_checks.json')
         self.confirmed_path = record.path.with_name('confirmed_species.xyz')
-        self.checks = {}  # each species' finished checks, oldest first
+        self.checks = {}  # each species' checks, oldest first
         self._confirmed = {}  # the relaxed geometry of each confirmed species
+        self._pending = {}  # molecule ID -> (species, measured check) until storage accepts or rejects the label
+        self._export_due = self._unsaved = False
+        self._held_ids = set()
         self._load()
         from alframework.samplers.species_relaxation import relax_species
 
@@ -152,7 +160,7 @@ class SpeciesChecks:
         if isinstance(sampler_task, WithResourceSpecification):
             self._relax = WithResourceSpecification(self._relax, sampler_task.specification)
         self._relaxing = {}  # model -> (task, names of its species)
-        self._labeling = {}  # molecule ID -> (species, model, requested state) for pending QM calculations
+        self._labeling = {}  # molecule ID -> (species, model, requested state, input geometry)
         self._harvested = []  # IDs whose QM task has just finished, successfully or otherwise
         self._model = None  # the model that last had its species chosen
         self._warned = False
@@ -167,15 +175,27 @@ class SpeciesChecks:
                 for name, checks in self.checks.items():
                     for check in checks:
                         self._check_settings(name, check)
+                        if check['outcome'] == 'pending':
+                            largest = finite_float(check['qm_max_force_eV_A'], 'qm_max_force_eV_A', minimum=0)
+                            finite_float(check['qm_energy_eV'], 'qm_energy_eV')
+                            if largest <= check['max_force_eV_A']:
+                                self._geometry(name, check)
+                            self._pending[check['molecule_id']] = name, check
             path = self.confirmed_path
             if path.exists():
                 for atoms in read(path, ':'):
                     name = atoms.info['species']
                     _require_state(name, self._state(name), atoms.info, 'Saved geometry')
                     self._confirmed[name] = atoms
-            confirmed = {name for name, checks in self.checks.items()
-                         if any(check['outcome'] == 'confirmed' for check in checks)}
-            if confirmed != self._confirmed.keys():
+            confirmed = {name: check for name, checks in self.checks.items() for check in checks
+                         if check['outcome'] == 'confirmed'}
+            # Earlier records kept the geometry only in the XYZ file. Never guess a missing legacy geometry.
+            path = self.path
+            for name, check in confirmed.items():
+                if 'geometry' in check:
+                    self._confirmed[name] = self._geometry(name, check)
+                    self._export_due = True
+            if confirmed.keys() != self._confirmed.keys():
                 raise ValueError('the two files disagree on which species are confirmed')
         except Exception as exc:
             raise ValueError(f'species_tracking.confirm cannot read {path} ({type(exc).__name__}: {exc}). Move '
@@ -262,7 +282,7 @@ class SpeciesChecks:
                                                            for check in checks)
         # A slow QM calculation can span several model generations. Only its own task can settle it.
         running = {name for _, names in self._relaxing.values() for name in names}
-        running.update(name for name, _, _ in self._labeling.values())
+        running.update(item[0] for item in self._labeling.values())
         chosen, odd, missing = {}, [], []
         for name, example in self.record.common():
             if len(chosen) >= room:
@@ -295,7 +315,13 @@ class SpeciesChecks:
             atoms.set_cell(edges)
             atoms.center()
             atoms.pbc = example.info['periodic']
-        molecule = MoleculesObject(atoms, f'mol-{model:04d}-species-{name}')
+        # A user can reset checks for a new electronic state while the old label is still held.
+        key = f'mol-{model:04d}-species-{name}'
+        attempt = 0
+        while key in self._held_ids:
+            attempt += 1
+            key = f'mol-{model:04d}-retry-{attempt}-species-{name}'
+        molecule = MoleculesObject(atoms, key)
         # One k-point along every axis, if the labeler sets a k-point spacing.
         molecule.update_metadata({'charge': charge, 'mult': mult, 'vacuum_axes': ['a', 'b', 'c']})
         return molecule
@@ -313,7 +339,7 @@ class SpeciesChecks:
             elif not report['converged']:
                 self._finish(name, model, state, 'not_relaxed')
             else:
-                self._labeling[molecule.get_moleculeid()] = name, model, state
+                self._labeling[molecule.get_moleculeid()] = name, model, state, molecule.get_atoms().copy()
                 structures.append(molecule)
         with self._only_warn():
             self._write()
@@ -327,70 +353,147 @@ class SpeciesChecks:
                 if key in self._labeling:
                     self._harvested.append(key)
 
-    def labeled(self, results):
-        """Finish checks one at a time. A bad state invalidates only that label, including for training."""
+    def resume(self, held):
+        """Resolve a stop during a harvest against the pieces on disk, only after the run owns its files."""
+        self._held_ids = {key for key in held.molecule_ids() if '-species-' in key}
+        if self._pending:
+            accepted = held.converged_ids()
+            for key, (name, check) in self._pending.items():
+                if key not in self._held_ids:
+                    self.checks[name].remove(check)  # Stopped before holding this label. It can be tried again.
+                else:
+                    self._settle(name, check, key in accepted)
+            self._pending.clear()
+            self._write()
+        elif self._export_due:
+            with self._only_warn():
+                self._export()
+
+    @contextlib.contextmanager
+    def holding(self, results):
+        """Reject mismatches before storage, then count only the labels storage accepts.
+
+        A stop may leave just part of a harvest on disk. Save measurements as pending so a restart can recover
+        each accepted label without running QM again.
+        """
         if not self._labeling:
+            yield
             return
-        confirmed, finished = [], 0
+        measured = {}
         for molecule in results:
-            check = self._labeling.pop(molecule.get_moleculeid(), None)
-            if check is None:
+            key = molecule.get_moleculeid()
+            request = self._labeling.pop(key, None)
+            if request is None:
                 continue
-            finished += 1
+            name, model, state, geometry = request
             try:
-                if self._judge(*check, molecule):
-                    confirmed.append(check[0])
-            except Exception as exc:
-                error = f'{type(exc).__name__}: {exc}'
-                reject_label(molecule, error)
-                self._finish(*check, 'failed', error=error)
+                if molecule.check_convergence():
+                    self._measure(name, model, state, geometry, molecule)
+                else:
+                    metadata = molecule.get_metadata()
+                    reason = metadata.get('qm_error') or metadata.get('labeling_error')
+                    self._finish(name, model, state, 'failed',
+                                 error=str(reason or 'The QM calculation did not converge.'))
+            except (ValueError, KeyError, TypeError, OverflowError) as exc:
+                reject_label(molecule, str(exc))
+                self._finish(name, model, state, 'failed', error=str(exc))
+            measured[key] = molecule
+        missing = 0
         for key in self._harvested:
-            check = self._labeling.pop(key, None)
-            if check is not None:
-                self._finish(*check, 'failed', error='The QM task failed or returned no label for this species.')
-                finished += 1
+            request = self._labeling.pop(key, None)
+            if request is not None:
+                self._finish(*request[:3], 'failed', error='The QM task failed or returned no label for this species.')
+                missing += 1
         self._harvested.clear()
+        if self._pending:
+            with self._only_warn():
+                write_json_atomic(self.path, self.checks)
+        yield
+        confirmed = []
+        for key, molecule in measured.items():
+            if key in self._pending:
+                name, check = self._pending.pop(key)
+                self._settle(name, check, molecule.check_convergence())
+                if check['outcome'] == 'confirmed':
+                    confirmed.append(name)
+        finished = len(measured) + missing
         if finished:
+            self._unsaved = True
             with self._only_warn():
                 self._write()
                 print(f'Species checks: QM confirmed {len(confirmed)} of {finished} species'
                       f'{" (" + _listing(confirmed) + ")" if confirmed else ""}.', flush=True)
 
-    def _judge(self, name, model, state, molecule):
-        metadata = molecule.get_metadata()
-        if not molecule.check_convergence():
-            self._finish(name, model, state, 'failed', error=str(
-                metadata.get('qm_error') or metadata.get('labeling_error') or 'The QM calculation did not converge.'))
-            return False
+    def _measure(self, name, model, state, geometry, molecule):
         atoms = molecule.get_atoms()
-        _require_state(name, state, metadata, 'QM label')
+        _require_state(name, state, molecule.get_metadata(), 'QM label')
         _require_state(name, state, atoms.info, 'QM geometry', optional=True)
+        if atoms != geometry:
+            raise ValueError(f'QM changed the geometry of {name}. Return the submitted atoms in order, with their '
+                             'original positions, cell and periodicity.')
         results = molecule.get_results()
         (energy, energy_unit, _), (forces, force_unit, _) = self._energy, self._forces
-        largest = float(np.linalg.norm(np.asarray(results[forces]) * force_unit, axis=1).max())
-        confirmed = largest <= self.settings['max_force_eV_A']
-        measured = {'qm_energy_eV': float(results[energy]) * energy_unit, 'qm_max_force_eV_A': largest}
-        if confirmed:
-            atoms = atoms.copy()
-            atoms.info = {'species': name, 'molecule_id': molecule.get_moleculeid(), 'charge': state[0],
-                          'mult': state[1], **measured}
-            self._confirmed[name] = atoms
-        self._finish(name, model, state, 'confirmed' if confirmed else 'large_force', **measured)
-        return confirmed
+        # Squaring small force components in the labeler's precision can round their norm to zero.
+        values = np.asarray(results[forces])
+        scaled = values.astype(np.result_type(values.dtype, np.float64), copy=False) * force_unit
+        largest = float(np.hypot.reduce(np.abs(scaled), axis=1).max())
+        key = molecule.get_moleculeid()
+        check = self._finish(name, model, state, 'pending', molecule_id=key,
+                             qm_energy_eV=float(results[energy]) * energy_unit, qm_max_force_eV_A=largest)
+        if largest <= self.settings['max_force_eV_A']:
+            check['geometry'] = dict(numbers=atoms.numbers.tolist(), positions=atoms.positions.tolist(),
+                                     cell=atoms.cell.array.tolist(), pbc=atoms.pbc.tolist())
+        self._pending[key] = name, check
+
+    def _settle(self, name, check, accepted):
+        if not accepted:
+            check.pop('geometry', None)
+            check.update(outcome='failed', error='Label storage rejected the QM result.')
+        elif check['qm_max_force_eV_A'] <= check['max_force_eV_A']:
+            self._confirmed[name] = self._geometry(name, check)
+            self._export_due = True
+            check['outcome'] = 'confirmed'
+        else:
+            check['outcome'] = 'large_force'
+
+    @staticmethod
+    def _geometry(name, check):
+        from ase import Atoms
+
+        keys = ('molecule_id', 'charge', 'mult', 'qm_energy_eV', 'qm_max_force_eV_A')
+        info = {'species': name, **{key: check[key] for key in keys}}
+        atoms = Atoms(**check['geometry'], info=info)
+        validate_geometry(atoms)
+        return atoms
 
     def _finish(self, name, model, state, outcome, **details):
-        self.checks.setdefault(name, []).append({'model': model, 'outcome': outcome, 'charge': state[0],
-                                                'mult': state[1], 'max_force_eV_A': self.settings['max_force_eV_A'],
-                                                **details})
+        check = {'model': model, 'outcome': outcome, 'charge': state[0], 'mult': state[1],
+                 'max_force_eV_A': self.settings['max_force_eV_A'], **details}
+        self.checks.setdefault(name, []).append(check)
+        return check
+
+    def before_store(self):
+        """Retry a failed result write before the shard replaces the held pieces needed to recover it."""
+        if self._unsaved:
+            try:
+                self._write()
+            except OSError as exc:
+                raise OSError(f'Cannot save species checks to {self.path}. Restore write access and restart '
+                              'with the held labels intact.') from exc
 
     def _write(self):
+        write_json_atomic(self.path, self.checks)
+        self._unsaved = False
+        if self._export_due:
+            with self._only_warn():
+                self._export()
+
+    def _export(self):
         from ase.io import write
 
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if self._confirmed:
-            with replaced_atomically(self.confirmed_path) as temporary:
-                write(temporary, list(self._confirmed.values()), format='extxyz')
-        write_json_atomic(self.path, self.checks)
+        with replaced_atomically(self.confirmed_path) as temporary:
+            write(temporary, list(self._confirmed.values()), format='extxyz')
+        self._export_due = False
 
 
 def _listing(names, limit=5):

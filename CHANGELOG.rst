@@ -567,8 +567,11 @@ Run Diagnostics And Tests
   calculation. ALF saves molecules with small QM forces in
   ``confirmed_species.xyz``. Usable labels enter training and count toward
   label limits even if the forces are too large for confirmation.
-  ALF waits for pending checks across model changes and rejects labels
-  with missing or mismatched charge or multiplicity.
+  ALF waits for pending checks across model changes. It rejects a changed
+  geometry or a missing or mismatched charge or multiplicity. Use nonzero
+  energy and force conversion factors. Only labels accepted by storage can
+  confirm a species. On restart ALF reconciles pending checks with held
+  labels and can rebuild an interrupted XYZ export from the check record.
 - When retraining produces no model, ALF lists the incomplete members or
   reports the task error and increments ``lifetime_failed_ML_tasks``.
   Sampling continues with the previous model while the run is still

@@ -212,6 +212,11 @@ class HeldLabels:
             self._scan()
         return set(self._ids)
 
+    def converged_ids(self):
+        """IDs that will enter training, excluding rejected results even when held in the same piece."""
+        return {result.get_moleculeid() for result in self._checked(self.iter_results(self.pieces()))
+                if result.check_convergence()}
+
     def take(self):
         """Return every held result and the names of the pieces holding them. Nothing is removed."""
         names = self.pieces()

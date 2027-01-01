@@ -229,8 +229,8 @@ explicit electronic state.
 3. If both checks pass, ALF runs one QM calculation at that geometry with the campaign's
    QM settings.
 
-A valid QM label confirms the molecule if the largest force on any atom is at most
-``max_force_eV_A``. Even when the forces are larger, usable labels enter the training data
+ALF confirms the molecule once it has saved a valid QM label whose largest force
+on any atom is at most ``max_force_eV_A``. Even when the forces are larger, usable labels enter the training data
 and count toward retraining and label limits. ALF waits for a pending calculation even
 if several new models arrive. A later model can retry unconfirmed species that still qualify.
 
@@ -239,7 +239,7 @@ Distinguishing a minimum from a transition state takes second derivatives. The c
 the isolated molecule, without its solvent, surface or neighbors. It does not compare its
 stability with other species.
 
-**Results.** Look in ``species_checks.json`` for each finished check, its model, requested
+**Results.** Look in ``species_checks.json`` for each check, its model, requested
 charge and multiplicity, force limit and outcome. When a species passes, ALF saves its
 relaxed geometry, charge, multiplicity, QM energy (``qm_energy_eV``) and largest QM force
 (``qm_max_force_eV_A``) in ``confirmed_species.xyz``. Both files go beside ``species.json``.
@@ -250,6 +250,8 @@ relaxed geometry, charge, multiplicity, QM energy (``qm_energy_eV``) and largest
 
    * - Outcome
      - Meaning
+   * - ``pending``
+     - ALF has measured the QM forces and is waiting for label storage to finish.
    * - ``confirmed``
      - The bonds held and the QM forces are small.
    * - ``large_force``
@@ -299,7 +301,9 @@ Choose a state that both the model and the QM method can treat. A model that ign
 charge and spin relaxes the state its training labels had. The QM labeler must return
 the requested ``charge`` and ``mult`` in the structure's metadata. If either is missing
 or disagrees with the request, ALF records a failed check and excludes that label from
-training. Other labels in the batch are processed independently.
+training. The same rule applies if the labeler changes an element, the atom order, positions,
+cell or periodicity. Return a single-point calculation at the submitted geometry. Other labels
+in the batch are processed independently.
 
 **Runs with a cell.** A species from a frame with a cell gets a box of its own, which is periodic if
 the frame was. The box is a cube if the molecule is charged. Check that the QM settings suit an
@@ -314,8 +318,10 @@ supplies the cell information for ``common_species.xyz``.
 
 **Requirements.** ``confirm`` relaxes with the ensemble that ``ase_calculator`` or
 ``batched_calculator`` loads in the sampler configuration, using the mean of the members' forces. It
-needs the ground-state energy and forces in ``properties_list`` and doesn't support excited-state
-sampling or ``data_by_reference.labels``. ALF checks this at startup and with ``--check_config``.
+needs ground-state energy and forces in ``properties_list``, with nonzero multipliers that
+convert to eV and eV/Å. Use 1.0 for values already in those units. Excited-state sampling
+and ``data_by_reference.labels`` are incompatible with confirmation. ALF checks these settings
+at startup and with ``--check_config``.
 
 **Cost.** Each new model adds at most one sampler task, which relaxes the molecules one after
 another, and up to ``max_checks_per_model`` QM calculations. Most small molecules relax within a few
@@ -323,9 +329,17 @@ dozen force evaluations. The optimizer's own work grows with the cube of the num
 species with many hundreds of atoms are slow. Lower ``max_checks_per_model`` or raise
 ``common_fraction`` to check fewer species.
 
-**Restarting.** ALF keeps finished checks. An unfinished check can run again if the
-species still qualifies. You can change check budgets and add states for species
-that have never been checked.
+**Restarting.** ALF keeps finished checks. If a stop interrupts label storage,
+ALF compares pending checks with the labels on disk. It finishes checks for accepted
+labels and marks rejected labels as failed. A check without a saved result can run
+again if the species still qualifies. You can change check budgets and add states
+for species that have never been checked. If the check record cannot be saved, ALF
+tries again before publishing the next label shard. If the retry fails, restore write access
+and restart with the held labels in place.
+
+Keep ``species_checks.json`` with the run. It includes the relaxed geometry of each
+confirmed species so a restart can rebuild ``confirmed_species.xyz`` after an interrupted
+export. For older records without coordinates, keep the original XYZ file as well.
 
 Run ``--check_config`` before restarting. ALF checks the charge and multiplicity of
 both the saved results and the confirmed geometries. It stops if a state or
