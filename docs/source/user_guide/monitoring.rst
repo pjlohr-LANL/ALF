@@ -330,6 +330,11 @@ point or establish stability in the original solvent, on a surface or relative t
 species. A check that ends with large forces ran out of calculations. It does not rule
 out a nearby QM minimum.
 
+A ``changed`` check does not rule one out either. A molecule in a shallow minimum can
+keep its bonds from one starting geometry and lose them from another. If ``qm_calls`` is
+zero, only the model changed it, and a better model may not. Raise
+``max_checks_per_species`` and restart to give such a molecule more checks.
+
 Look beside ``species.json`` for two files. In ``species_checks.json``, look up a
 species by name to see its checks, oldest first. Each entry records the model,
 charge, multiplicity, force limit, number of QM calculations (``qm_calls``) and
