@@ -1408,6 +1408,7 @@ overwrite an existing directory.
      "smiles": "CCO",
      "reference_geometry": "reference.xyz",
      "reference_charge": 0,
+     "geometry_screen": {"vdw_clearance": 0.5},
      "pool_size": 50000,
      "seed_size": 5000
    }
@@ -1447,16 +1448,26 @@ overwrite an existing directory.
      - Rejects bad pool geometries, using ``bond_min_scale`` (``0.85``),
        ``bond_max_scale`` (``1.5``), ``nonbonded_min_scale`` (``1.4``),
        ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7`` Å).
-       For a single molecule or a collection, set ``vdw_clearance`` to a fraction
-       from 0 to 1 to keep atoms three or more bonds apart at least that fraction of
-       their summed van der Waals radii apart. Omit it or set it to ``0`` to leave
-       this check off. Before embedding a pool, ALF checks each reference
-       against the same connectivity and van der Waals limits that the
-       suggested ``topology_check`` uses during dynamics. A nonbonded pair
-       must be farther apart than ``connectivity_scale`` times the sum of its
-       covalent radii. If a reference fails, check its geometry and bonds
-       before lowering the corresponding limit.
-       See :ref:`samplers-vdw-clearance`.
+       The optional ``vdw_clearance`` is off by default.
+
+To screen for close contacts in one molecule or a
+:ref:`SMILES collection <builders-rdkit-collection>`, set
+``geometry_screen.vdw_clearance`` in the preparation file. The example sets
+the minimum distance between atoms three or more bonds apart to half the
+sum of their van der Waals radii. Omit the setting or use ``0`` to disable
+this extra check.
+
+Before generating a pool, ALF checks each reference for close contacts.
+Even with ``vdw_clearance`` off, every nonbonded pair must be farther
+apart than ``connectivity_scale`` times the sum of its covalent radii.
+If a reference fails, inspect the reported pair and its bonds before
+changing the limit.
+
+The suggested sampler settings in the manifest carry over the bond limits,
+``connectivity_scale`` and any ``vdw_clearance`` under ``topology_check``. The pool's
+``nonbonded_min_scale`` applies only during preparation. The suggested
+sampler uses ``min_distance_A`` as ``distcut`` for all atom pairs.
+See :ref:`samplers-vdw-clearance`.
 
 The output directory holds ``pool.h5``, ``seed.h5``, a copy of the reference,
 ``builder_config.json``, and ``seed_manifest.json``. The last file records every setting

@@ -92,6 +92,10 @@ Existing Labels And Electronic States
 Starting Structures And Example Settings
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- **Check RDKit references for extra bonds.** Before generating a seed pool,
+  ALF rejects references that fail the sampler's connectivity check, even
+  with ``vdw_clearance`` off. Inspect the reported nonbonded pair and the
+  reference geometry before lowering ``geometry_screen.connectivity_scale``.
 - **Check adsorbate coverage and binding sites on open facets.** The surface
   builder counted second-layer atoms within ``surface_depth_A`` as binding
   sites. ``site_fraction`` then gave twice the requested coverage on
@@ -485,17 +489,12 @@ Building And Labeling Structures
   multiplicity to the labeler. Preview both examples in
   ``examples/structure_builders``. Set ``architector_python`` to run
   Architector and its xTB bindings in a separate environment.
-- Keep nonbonded atoms apart in molecules prepared with RDKit and during
-  their dynamics. ``geometry_screen.vdw_clearance`` and
-  ``topology_check.vdw_clearance`` reject frames in which atoms three or more
-  bonds apart, or in separate molecules, come closer than a fraction of
-  their summed van der Waals radii. At ``0.5`` the minimum H···H distance
-  for these pairs is 1.20 Å. Both checks are off by default. Ligand placement
-  on surfaces, quantum dots and nanotubes keeps its default of ``0.5``.
-- RDKit seed preparation rejects references that the suggested sampler
-  would reject for extra bonds, even with ``vdw_clearance`` off. Check the
-  reported pair in the reference before lowering
-  ``geometry_screen.connectivity_scale``.
+- Set ``geometry_screen.vdw_clearance`` during RDKit seed preparation or
+  ``topology_check.vdw_clearance`` during dynamics to reject close contacts
+  between atoms three or more bonds apart or in separate molecules. At
+  ``0.5``, the minimum distance is half the sum of the van der Waals radii
+  (1.20 Å for H···H). Both checks default to off. Ligand placement on
+  surfaces, quantum dots and nanotubes keeps its default of ``0.5``.
 - Use ``adaptive_builder_task`` to favor recipes that send more frames to
   QM per trial. Recipes can change a builder's settings or select different
   builders. Use factors to adjust choices independently. ALF records
