@@ -342,28 +342,27 @@ differences:
      - Optional gap training, such as ``{"enabled": true, "weight": 1.0, "pairs":
        [[0, 1]]}``. Each gap needs a ``dE##`` property, and gaps are derived from
        the state heads rather than trained as separate heads.
-   * - ``split``
-     - Optional. ``{"method": "gap_stratified", "bins": 20, "pairs": [[1, 2]]}`` balances the
-       train, validation, and test splits on the energy gap: frames are ranked by the smallest
-       \|E_j − E_i\| over ``pairs`` (default: every adjacent pair) and grouped into equal-count bins.
-       ALF computes gaps from the stored state energies before converting them to model precision,
-       so small differences between large energies can still affect the ranking. Only frames that
-       pass the filters enter the bins. ALF distributes the requested held-out frame counts across
-       them and retains at least one frame per split. With either method, every element stays in
-       training. The default is ``{"method": "random"}``.
-       Optional :ref:`training_selection <training-selection>` applies only to the training frames
-       after this split. A checkpoint restart reuses the saved split.
    * - ``gap_filter``
-     - Optional. Train only on frames with energy gaps in the ranges you set. See :ref:`gap-filter`.
+     - Optional. :ref:`Filter frames by reference gap <gap-filter>` before dividing
+       them into training, validation and test sets.
+   * - ``split``
+     - Defaults to ``{"method": "random"}``. To balance the three sets by energy gap,
+       use ``{"method": "gap_stratified", "bins": 20, "pairs": [[0, 1]]}``.
+       ALF ranks the remaining frames by their smallest absolute gap over ``pairs``
+       (all adjacent pairs by default). It distributes validation and test frames
+       across bins of nearly equal size (default 20 bins). ALF computes gaps from
+       stored energies before rounding to model precision, so small gaps between
+       large energies can still affect the ranking.
    * - ``minibatch_sampling``
      - Optional. Use :ref:`gap-stratified-training` to control how often each
        range of reference gaps appears in optimization batches. Omit this
        setting to keep the usual shuffle.
    * - ``optimizer``
      - Must be ``AdamW``.
-   * - ``batch_size``, ``eval_batch_size``, ``max_epochs``, ``termination_patience``
-     - Training loop settings, set directly rather than through
-       ``controller_options``.
+   * - ``batch_size``, ``eval_batch_size``, ``max_epochs``, ``termination_patience``,
+       ``fraction_train_eval``
+     - Training loop settings. Values in ``controller_options`` take precedence
+       over the same settings at the top level.
    * - ``exports``
      - Optional plot output, such as ``{"pdf": true, "png": true}``. CSV export is
        not supported.
@@ -379,18 +378,29 @@ differences:
        ``first_is_interacting`` false. ``possible_species`` must start with the padding species
        ``0`` and list every element; by default it is ``0`` and the elements in the shards.
 
-The trainer never deletes or overwrites model data, so it doesn't support
-``remove_existing``. It also doesn't support ``h5_test_dir``; use ``valid_size`` and
-``test_size``, fractions of all the frames left after filtering, to hold out data.
+The trainer preserves existing model data and doesn't support ``remove_existing``
+or a separate ``h5_test_dir``. Set ``valid_size`` and ``test_size`` as fractions of
+the frames left after filtering. Both default to 0.1, must be positive and must
+sum to less than 1. At least three frames must remain, one for each set.
+
+With either split method, ALF moves frames into training if needed to cover
+every element. It warns if too few frames remain to do so. Optional
+:ref:`training_selection <training-selection>` then applies only to the training
+set. A checkpoint restart reuses the saved split.
+
+With one device per member, ALF stops if ``fraction_train_eval`` selects no
+frames for evaluation. At the default of 0.1, you need at least ten training
+frames after filtering, splitting and selection. For a smaller training set,
+set ``fraction_train_eval`` to 1.0 to evaluate every training frame each epoch.
 
 .. _gap-filter:
 
 Filtering Frames By Energy Gap
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Add ``gap_filter`` to the excited-state HIPPYNN ML config to leave out frames
-with energy gaps outside the ranges you need. This example keeps frames with
-an S0–S1 gap of at most 6 eV and with no gap between any two states above 9 eV.
+Use ``gap_filter`` in the excited-state HIPPYNN ML config to limit **training,
+validation and testing** to specific energy gaps. Omit it to keep all gap
+ranges. This example limits the S0–S1 gap to 6 eV and every other gap to 9 eV.
 
 .. code-block:: json
 
@@ -402,27 +412,25 @@ an S0–S1 gap of at most 6 eV and with no gap between any two states above 9 eV
    }
 
 ALF takes the absolute difference of the two stored reference energies
-before converting them to the model's precision. It uses the shared energy
-scale in ``properties_list`` to express the gap in eV. You can filter on a
-pair without storing a gap label or enabling ``gap_targets``.
+before rounding them to model precision. It divides by the shared positive
+energy multiplier in ``properties_list`` to recover eV. You need at least two
+states. Gap labels such as ``dE01`` and the ``gap_targets`` loss are optional.
 
-Each rule takes ``pairs`` and at least one limit.
+Supply a nonempty list of rules. Each rule needs ``pairs`` and at least one limit.
 
-* ``pairs`` lists state pairs with the lower index first, or is
-  ``"adjacent"`` (S0–S1, S1–S2 and so on) or ``"all"`` for every pair.
-* ``min_eV`` is nonnegative and defaults to zero. ``max_eV`` is positive.
-  Omit it for no upper limit. A gap equal to either limit is kept.
+* Set ``pairs`` to a list such as ``[[0, 1]]`` with the lower index first,
+  ``"adjacent"`` for S0–S1, S1–S2 and so on, or ``"all"`` for every pair.
+* ``min_eV`` is nonnegative and defaults to zero. ``max_eV`` must be positive
+  if supplied. Omit it for no upper limit. Both limits are inclusive.
 
-**A frame must satisfy every rule for every pair it names.** When several
-rules limit the same pair, the largest minimum must be strictly below the
-smallest maximum. With ``mixed_molecules``, the same limits apply to each
-molecule.
+Every listed pair must satisfy all its rules. For each pair, the largest
+minimum must be strictly below the smallest maximum. With ``mixed_molecules``,
+the same limits apply to every molecule.
 
 ALF first removes frames with any interatomic distance at or below
-``dist_soft_min`` (Å), applies ``gap_filter``, then applies the
-``remove_high_*`` filters. All run before the split, so validation and test
-errors also describe only the gaps you kept. Labels stay on disk, and
-removed frames still count toward ``maximum_stored_labels``.
+``network_params.dist_soft_min`` (Å), then applies ``gap_filter``. The
+``remove_high_*`` filters compute outlier statistics only from the remaining
+frames. All labels stay on disk and count toward ``maximum_stored_labels``.
 
 Check ``filtering`` in each member's ``training_input_manifest.json``.
 For frames that passed the distance check, ``gap_filter`` reports the limits
@@ -430,10 +438,10 @@ and failure count for each pair. One frame can fail several pairs.
 ``removed_gap_union`` counts that frame once. For mixed molecules, look
 under ``filtering.by_molecule`` for each molecule's counts.
 
-Take care with ``min_eV``. Frames with small gaps are often rare, and they
-teach the model the regions near state crossings that nonadiabatic dynamics
-depends on. To change how often gap ranges are trained on without discarding
-frames, use :ref:`gap-stratified-training`.
+Setting ``min_eV`` above zero can exclude rare frames near state crossings.
+Validation and test errors then cover only the gap ranges you kept. To
+change how often the optimizer sees small gaps without excluding them,
+use :ref:`gap-stratified-training`.
 
 .. _gap-stratified-training:
 
@@ -529,7 +537,8 @@ directory per member. Each member directory contains:
        Because it lists every frame, it grows with the dataset.
    * - ``training_input_manifest.json``
      - What the member trained on: the HDF5 files and their hashes, every frame, the frames
-       filtered out, and the train, validation, and test splits. With training selection,
+       filtered out, and the train, validation, and test splits. With :ref:`gap_filter <gap-filter>`,
+       ``filtering`` records the limits and removal counts. With training selection,
        ``unselected_indices`` lists frames that passed filtering but were left out of the training subset.
        With gap-stratified minibatch sampling, ``minibatch_sampling`` records the settings, seed
        and number of available training frames in each bin (``bin_counts``).
@@ -619,9 +628,9 @@ Limits:
 
 To reserve QM labels by predicted energy gap, use
 :ref:`gap-stratified-acquisition` with a single ``gap_uncertainty.pair``.
-The ML ``split`` setting partitions labeled frames into training, validation
-and test sets. :ref:`gap-stratified-training` controls how often training
-frames appear in batches.
+After labeling, :ref:`gap_filter <gap-filter>` checks reference gaps before the ML
+``split`` setting divides frames into training, validation and test sets.
+:ref:`gap-stratified-training` controls how often training frames appear in batches.
 
 Cohorts can also be kept separate for each state, with
 ``selection.group_by_selected_state``; see :doc:`acquisition`. To end trajectories that
