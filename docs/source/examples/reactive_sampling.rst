@@ -117,11 +117,11 @@ bond thresholds, so ALF leaves that group unnamed. Check the structures in
 ``species/common_species.xyz`` against the endpoints before interpreting them as
 intermediates. See :ref:`monitoring-new-species` for the counts and other output files.
 
-To check the model's relaxed molecules with ORCA, add ``"confirm": {}`` alongside
-``"known"`` in ``species_tracking``. This adds single-point calculations on isolated
-molecules to the run's label budget. It does not verify a reaction path or a barrier.
-Set the charge and multiplicity for ions and open-shell molecules as described in
-:ref:`monitoring-species-checks`.
+To check with ORCA whether the new molecules keep their bonds, add ``"confirm": {}``
+alongside ``"known"`` in ``species_tracking``. This adds single-point calculations on
+isolated molecules to the run's label budget. It does not verify a reaction path or a
+barrier. Radicals are checked as doublets. Set the state of ions and other open-shell
+molecules as described in :ref:`monitoring-species-checks`.
 
 Configuration Files
 -------------------

@@ -61,4 +61,5 @@ of the input structures ([New Species](https://lanl.github.io/ALF/dev/user_guide
 `common_species.xyz` first. Each species is a lead to check, since the model that formed it may be wrong. Add
 `"confirm": {}` to `species_tracking` to have ALF relax the common ones and check them with QM during the run
 ([Checking New Species With QM](https://lanl.github.io/ALF/dev/user_guide/monitoring.html#checking-new-species-with-qm)).
-List triplets, radicals and ions under `confirm.states`, and check that the QM settings suit an isolated molecule.
+Radicals are checked as doublets. List ions and known triplets under `confirm.states`, and check that the QM settings
+suit an isolated molecule. Each check takes up to `max_qm_per_check` labels (default 20).

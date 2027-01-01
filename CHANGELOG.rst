@@ -562,13 +562,14 @@ Run Diagnostics And Tests
   that threshold. Tracking alone leaves sampling and label selection unchanged.
 - Add ``"confirm": {}`` to ``species_tracking`` to check common new species
   with QM. ALF relaxes each selected molecule in isolation with the current
-  model. Only converged relaxations that preserve connectivity proceed to
-  a single-point QM calculation. The labeler must return the requested
-  geometry, charge and multiplicity. ALF records outcomes in
-  ``species_checks.json`` and saves confirmed geometries in
-  ``confirmed_species.xyz``. Accepted labels join the training data and
-  count toward the label budget even when a QM force exceeds the
-  confirmation limit (default 0.1 eV/Å).
+  model. If it keeps its bonds, ALF follows the QM forces downhill from there,
+  one calculation at a time, until the largest force meets the limit (default
+  0.1 eV/Å), the bonds change or the check reaches ``max_qm_per_check``.
+  Molecules with an odd number of electrons are checked as doublets, and
+  singlets that don't converge in QM as triplets, unless ``states`` lists them.
+  ALF records outcomes in ``species_checks.json`` and saves confirmed
+  geometries in ``confirmed_species.xyz``. Accepted labels join the training
+  data and count toward the label budget.
 - When retraining produces no model, ALF lists the incomplete members or
   reports the task error and increments ``lifetime_failed_ML_tasks``.
   Sampling continues with the previous model while the run is still

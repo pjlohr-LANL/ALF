@@ -2,7 +2,8 @@
 the QM forces settle a check, and what a restart keeps.
 
 The model is ``fakes.PairSpringCalculator``, which holds every pair of atoms 1.2 angstroms apart. That keeps the bonds
-of N2 and water and breaks H2. QM results are fixed. One test runs the checks through the real coordinator loop.
+of N2 and water and breaks H2. QM results are fixed, or come from springs of another length where a test follows them.
+One test runs the checks through the real coordinator loop.
 """
 import json
 
@@ -29,7 +30,7 @@ from tests.helpers.fakes import PairSpringCalculator
 from tests.helpers.labels import PROPERTIES
 
 #: Geometries for isolated and mixed frames.
-ETHANOL, H2, N2, O2, OH, WATER = (molecule(name) for name in ('CH3CH2OH', 'H2', 'N2', 'O2', 'OH', 'H2O'))
+CO, ETHANOL, H2, N2, O2, OH, WATER = (molecule(name) for name in ('CO', 'CH3CH2OH', 'H2', 'N2', 'O2', 'OH', 'H2O'))
 #: CPU sampler using the pair springs.
 SAMPLER = {'Escut': 1.0, 'Fscut': 1.0, 'device': 'cpu', 'ase_calculator': 'tests.helpers.fakes.load_spring_ensemble'}
 #: Default bond detection for the isolated molecule.
@@ -97,6 +98,26 @@ class Run:
             structure.set_converged_flag(True)
         self.store(structures)
 
+    def fail(self, structure):
+        """Return the structure from QM without convergence."""
+        structure.set_converged_flag(False)
+        structure.update_metadata({'qm_error': 'SCF did not converge'})
+        self.store([structure])
+
+    def follow(self, model, surface, most=30):
+        """Label what the checks ask for with ``surface``, an ASE calculator, until they ask for nothing more. Returns
+        the labeled structures in order."""
+        labeled = []
+        while structures := self.relaxed(model):
+            for structure in structures:
+                surface.calculate(structure.get_atoms())
+                structure.store_results(dict(surface.results))
+                structure.set_converged_flag(True)
+            self.store(structures)
+            labeled += structures
+            assert len(labeled) <= most
+        return labeled
+
     def store(self, structures):
         with self.coordinator.check_species_labels(structures):
             self.held.hold(structures)
@@ -119,12 +140,12 @@ def formulas(structures):
 
 @pytest.mark.integration
 @pytest.mark.science
-def test_a_species_is_confirmed_when_qm_forces_are_small_at_the_geometry_the_model_relaxed(tmp_path, executor, capsys):
+def test_a_species_is_confirmed_when_qm_forces_are_small_at_the_geometry_the_model_relaxed(tmp_path, executor):
     # QM reports hartree and hartree/angstrom here, which properties_list converts.
     properties = {'energy': ['energy', 'system', 27.0], 'forces': ['forces', 'atomic', 27.0]}
-    run = Run(tmp_path, executor, [box(N2, H2, OH, Atoms('O')), box(N2, WATER)], properties=properties)
+    run = Run(tmp_path, executor, [box(N2, H2, Atoms('O')), box(N2, WATER)], properties=properties, max_qm_per_check=1)
     structures = run.relaxed(1)
-    assert sorted(formulas(structures)) == ['H2O', 'N2']  # H2 broke up. OH has an odd electron, and O no bonds.
+    assert sorted(formulas(structures)) == ['H2O', 'N2']  # H2 broke up, and O has no bonds.
     nitrogen, water = sorted(structures, key=len)
     assert nitrogen.get_moleculeid() == f'mol-0001-species-{name_of(N2)}'
     assert nitrogen.get_metadata()['charge'] == 0 and nitrogen.get_metadata()['mult'] == 1
@@ -132,13 +153,12 @@ def test_a_species_is_confirmed_when_qm_forces_are_small_at_the_geometry_the_mod
         distances = structure.get_atoms().get_all_distances()
         assert distances[np.triu_indices(len(distances), 1)] == pytest.approx(SPRING, abs=0.02)
         assert not structure.get_atoms().pbc.any() and structure.get_atoms().calc is None
-    assert name_of(OH) in capsys.readouterr().out
 
     run.label([water], force=-0.1 / 27 * 1.01)
     run.label([nitrogen], force=-0.1 / 27 * 0.99, energy=-4.0)
     (hydrogen,), (broken,) = {name for name, _ in molecules(Atoms('H'))}, run.checks[name_of(H2)]
     assert broken == {'model': 1, 'outcome': 'changed', 'charge': 0, 'mult': 1,
-                      'max_force_eV_A': 0.1, 'became': [hydrogen] * 2}
+                      'max_force_eV_A': 0.1, 'qm_calls': 0, 'became': [hydrogen] * 2}
     assert run.outcomes(WATER) == [(1, 'large_force')] and run.outcomes(N2) == [(1, 'confirmed')]
     [saved] = run.confirmed()
     assert saved.info['species'] == name_of(N2) and saved.info['molecule_id'] == nitrogen.get_moleculeid()
@@ -150,15 +170,162 @@ def test_a_species_is_confirmed_when_qm_forces_are_small_at_the_geometry_the_mod
 
 @pytest.mark.integration
 def test_a_species_is_checked_once_per_model_until_it_is_confirmed_or_out_of_checks(tmp_path, executor):
-    run = Run(tmp_path, executor, [box(N2, WATER)], max_checks_per_species=2)
+    run = Run(tmp_path, executor, [box(N2, CO)], max_checks_per_species=2, max_qm_per_check=1)
     run.label(run.relaxed(0), force=1.0)
     assert run.relaxed(0) == []
-    nitrogen, water = sorted(run.relaxed(1), key=len)
+    carbon_monoxide, nitrogen = sorted(run.relaxed(1), key=lambda structure: formulas([structure]))
     run.label([nitrogen], force=0.0)
-    run.label([water], force=1.0)
+    run.label([carbon_monoxide], force=1.0)
     assert run.relaxed(2) == []
     assert run.outcomes(N2) == [(0, 'large_force'), (1, 'confirmed')]
-    assert run.outcomes(WATER) == [(0, 'large_force'), (1, 'large_force')]
+    assert run.outcomes(CO) == [(0, 'large_force'), (1, 'large_force')]
+
+
+@pytest.mark.integration
+@pytest.mark.science
+def test_a_check_follows_the_qm_forces_from_the_models_geometry_to_the_qm_geometry(tmp_path, executor):
+    # QM's bonds are shorter than the model's. Where the model ends, its forces are far above the limit.
+    run = Run(tmp_path, executor, [box(N2, OH)], max_force_eV_A=0.05)
+    labeled = run.follow(0, PairSpringCalculator(25.0, 1.05))
+    assert len(labeled) < 20 and run.held.converged() == len(labeled)  # Every label is there to train on.
+    for species, mult in ((N2, 1), (OH, 2)):
+        steps = [structure for structure in labeled if structure.get_moleculeid().endswith(name_of(species))]
+        first, *others = [structure.get_moleculeid() for structure in steps]
+        assert first == f'mol-0000-species-{name_of(species)}'
+        assert others == [f'mol-0000-step-{step}-species-{name_of(species)}' for step in range(2, len(steps) + 1)]
+        energies = [structure.get_results()['energy'] for structure in steps]
+        assert len(steps) > 2 and np.all(np.diff(energies) < 0)
+        assert steps[0].get_atoms().get_distance(0, 1) == pytest.approx(SPRING, abs=0.02)
+        [check] = run.checks[name_of(species)]
+        assert (check['outcome'], check['qm_calls'], check['mult']) == ('confirmed', len(steps), mult)
+        assert 'forces' not in check
+    for saved in run.confirmed():
+        assert saved.get_distance(0, 1) == pytest.approx(1.05, abs=0.001)
+        assert saved.info['qm_max_force_eV_A'] <= 0.05
+
+
+@pytest.mark.integration
+@pytest.mark.science
+def test_a_species_that_qm_takes_apart_is_changed_and_later_models_start_over(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(N2)])
+    labeled = run.follow(0, PairSpringCalculator(5.0, 2.5))
+    [check] = run.checks[name_of(N2)]
+    assert check['outcome'] == 'changed' and check['qm_calls'] == len(labeled) > 1
+    assert check['became'] != [name_of(N2)] and 'geometry' not in check and not run.confirmed()
+    [again] = run.relaxed(1)
+    assert again.get_atoms().get_distance(0, 1) == pytest.approx(SPRING, abs=0.02)
+
+
+@pytest.mark.integration
+@pytest.mark.science
+def test_the_next_model_goes_on_from_the_geometry_where_a_check_reached_its_limit(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(N2)], max_qm_per_check=2)
+    surface, lengths = PairSpringCalculator(10.0, 1.6), []
+    for model in range(3):
+        lengths += [structure.get_atoms().get_distance(0, 1) for structure in run.follow(model, surface)]
+    # No geometry is labeled twice, and no model takes the molecule back to its own geometry.
+    assert lengths[0] == pytest.approx(SPRING, abs=0.02) and np.all(np.diff(lengths) > 0.01)
+    *limited, last = run.checks[name_of(N2)]
+    assert [(check['outcome'], check['qm_calls']) for check in limited] == [('large_force', 2)] * len(limited)
+    assert limited and last['outcome'] == 'confirmed' and lengths[-1] == pytest.approx(1.6, abs=0.01)
+    assert not any('geometry' in check for check in limited)  # Only the last one can be continued.
+
+
+@pytest.mark.integration
+@pytest.mark.science
+@pytest.mark.parametrize('stop', ['waiting for QM', 'holding the label'])
+def test_a_restart_goes_on_with_an_unfinished_check_as_the_same_check(tmp_path, executor, stop):
+    # QM's bond is so much longer that both steps toward it reach the largest step.
+    surface, limits = PairSpringCalculator(10.0, 1.6), dict(max_checks_per_species=1)
+    run = Run(tmp_path, executor, [box(N2)], **limits)
+    lengths = []
+    for _ in range(2):
+        [structure] = run.relaxed(0)
+        surface.calculate(structure.get_atoms())
+        structure.store_results(dict(surface.results))
+        structure.set_converged_flag(True)
+        lengths.append(structure.get_atoms().get_distance(0, 1))
+        if stop == 'holding the label' and len(lengths) == 2:
+            with pytest.raises(KeyboardInterrupt):
+                with run.coordinator.check_species_labels([structure]):
+                    raise KeyboardInterrupt
+        else:
+            run.store([structure])
+    run.coordinator.write_species(final=True)
+    assert run.outcomes(N2) == [(0, 'pending' if stop == 'holding the label' else 'running')]
+    restarted = Run(tmp_path, executor, **limits)
+    later = restarted.follow(0, surface)
+    lengths += [structure.get_atoms().get_distance(0, 1) for structure in later]
+    assert lengths == pytest.approx([1.2, 1.4, 1.6], abs=0.01)
+    assert [structure.get_moleculeid() for structure in later] == [f'mol-0000-step-3-species-{name_of(N2)}']
+    [check] = restarted.checks[name_of(N2)]
+    assert (check['outcome'], check['qm_calls']) == ('confirmed', 3)
+
+
+@pytest.mark.integration
+def test_a_restart_repeats_a_small_force_label_that_was_never_held(tmp_path, executor):
+    run = Run(tmp_path, executor, [box(N2)])
+    [lost] = run.relaxed(0)
+    with pytest.raises(KeyboardInterrupt):
+        with run.coordinator.check_species_labels([fixed_label(lost)]):
+            raise KeyboardInterrupt
+    run.coordinator.write_species(final=True)
+    restarted = Run(tmp_path, executor)
+    assert restarted.confirmed() == []
+    [again] = restarted.relaxed(1)
+    assert again.get_atoms().positions.tolist() == lost.get_atoms().positions.tolist()
+    restarted.label([again])
+    assert restarted.outcomes(N2) == [(1, 'confirmed')]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('listed', [False, True])
+def test_a_singlet_that_does_not_converge_goes_on_as_a_triplet_unless_its_state_is_listed(tmp_path, executor, listed):
+    run = Run(tmp_path, executor, [box(N2)], states={'N2': {'mult': 1}} if listed else {})
+    [singlet] = run.relaxed(0)
+    run.fail(singlet)
+    if listed:
+        assert run.relaxed(0) == [] and run.outcomes(N2) == [(0, 'failed')]
+        return
+    [triplet] = run.relaxed(0)
+    assert triplet.get_metadata()['mult'] == triplet.get_atoms().info['mult'] == 3
+    assert triplet.get_atoms().positions.tolist() == singlet.get_atoms().positions.tolist()
+    run.label([triplet])
+    [saved] = run.confirmed()
+    [check] = run.checks[name_of(N2)]
+    assert (check['outcome'], check['mult'], check['qm_calls'], saved.info['mult']) == ('confirmed', 3, 2, 3)
+    run.coordinator.write_species(final=True)
+    assert not Run(tmp_path, executor).relaxed(1)
+    with pytest.raises(ValueError, match='requests .*previously checked with'):
+        Run(tmp_path, executor, states={'N2': {'mult': 1}})
+
+    # With no state left to try, the check has failed.
+    run = Run(tmp_path / 'neither', executor, [box(N2)])
+    for mult in (1, 3):
+        [structure] = run.relaxed(0)
+        assert structure.get_metadata()['mult'] == mult
+        run.fail(structure)
+    assert run.relaxed(0) == [] and run.checks[name_of(N2)][0]['error'] == 'SCF did not converge'
+
+    # The triplet counts toward the same limit.
+    run = Run(tmp_path / 'limit', executor, [box(N2)], max_qm_per_check=1)
+    run.fail(*run.relaxed(0))
+    assert run.relaxed(0) == [] and run.outcomes(N2) == [(0, 'failed')]
+
+
+@pytest.mark.integration
+def test_a_triplets_steps_do_not_depend_on_the_singlets_forces(tmp_path, executor):
+    steps = []
+    for force in (50.0, 100.0):  # Both give the longest step allowed, and so the same geometry.
+        run = Run(tmp_path / str(force), executor, [box(N2)])
+        run.label(run.relaxed(0), force)
+        run.fail(*run.relaxed(0))
+        [triplet] = run.relaxed(0)
+        assert triplet.get_metadata()['mult'] == 3
+        run.label([triplet], 0.15)
+        [following] = run.relaxed(0)
+        steps.append(following.get_atoms().positions - triplet.get_atoms().positions)
+    assert np.abs(steps[0]).max() > 0.01 and steps[1] == pytest.approx(steps[0], abs=1e-6)
 
 
 @pytest.mark.integration
@@ -192,7 +359,7 @@ def test_a_restart_keeps_finished_checks_and_repeats_the_unfinished_ones(tmp_pat
 
 @pytest.mark.integration
 def test_a_pending_species_check_reserves_its_place_until_the_label_arrives(tmp_path, executor):
-    run = Run(tmp_path, executor, [box(N2)], max_checks_per_species=1)
+    run = Run(tmp_path, executor, [box(N2)], max_checks_per_species=1, max_qm_per_check=1)
     late = run.relaxed(0)
     assert len(late) == 1
     for model in (1, 2, 3):
@@ -356,7 +523,7 @@ def test_restarting_checks_with_a_new_state_cannot_reuse_a_held_label(tmp_path, 
 @pytest.mark.integration
 @pytest.mark.science
 def test_small_qm_forces_are_compared_without_squaring_in_half_precision(tmp_path, executor):
-    run = Run(tmp_path, executor, [box(N2)], max_force_eV_A=0.00005)
+    run = Run(tmp_path, executor, [box(N2)], max_force_eV_A=0.00005, max_qm_per_check=1)
     [label] = run.relaxed(0)
     fixed_label(label)
     forces = np.zeros((2, 3), dtype=np.float16)
@@ -464,7 +631,7 @@ def test_a_failed_qm_calculation_or_relaxation_ends_only_its_own_check(tmp_path,
         return calculate(self, atoms, *args, **options)
 
     monkeypatch.setattr(PairSpringCalculator, 'calculate', fails_on_water)
-    run = Run(tmp_path, executor, [box(N2, WATER)])
+    run = Run(tmp_path, executor, [box(N2, WATER)], states={'N2': {'mult': 1}})
     [nitrogen] = run.relaxed(0)
     nitrogen.set_converged_flag(False)
     nitrogen.update_metadata({'qm_error': 'SCF did not converge'})
@@ -517,7 +684,7 @@ def test_a_species_from_a_frame_with_a_cell_gets_its_own_box(tmp_path, executor,
 
 @pytest.mark.integration
 def test_listed_states_set_charge_and_multiplicity_by_formula_or_by_name(tmp_path, executor):
-    # OH- takes the hydroxyl that is left out as a radical. Formulas can be spelled in any order.
+    # OH- takes the hydroxyl that is a radical otherwise. Formulas can be spelled in any order.
     states = {'O2': {'mult': 3}, 'OH': {'charge': -1}, 'N2': {'mult': 3}, name_of(N2): {'charge': 2, 'mult': 1}}
     # The labeler reads the state from the metadata, and some models read it from the structure.
     for source in (MoleculesObject.get_metadata, lambda structure: structure.get_atoms().info):
@@ -534,6 +701,7 @@ def test_listed_states_set_charge_and_multiplicity_by_formula_or_by_name(tmp_pat
     ({'vacuum_A': '15'}, 'species_tracking.confirm.vacuum_A'),
     ({'max_checks_per_model': 0}, 'species_tracking.confirm.max_checks_per_model'),
     ({'max_checks_per_species': 1.5}, 'species_tracking.confirm.max_checks_per_species'),
+    ({'max_qm_per_check': 0}, 'species_tracking.confirm.max_qm_per_check'),
     ({'states': ['O2']}, 'species_tracking.confirm.states must map'),
     ({'states': {'O2': 3}}, "states\\['O2'\\] must give charge, mult or both"),
     ({'states': {'OH-': {'charge': -1}}}, "'OH-', which is neither a formula"),
@@ -574,6 +742,9 @@ def test_relaxation_uses_the_mean_of_the_members_without_the_samplers_bias(tmp_p
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr('alframework.samplers.batched_mlmd.load_module_from_config', lambda *_: load)
         [(relaxed, report)] = relax_species([MoleculesObject(N2.copy(), 'n2')], config, 'model-{}', 0, BONDING, 1e-4)
+    # The energy is the mean of k (d - d0)², so the bond has a curvature of 2 x 2 (1 + 3) / 2 when both atoms move. The
+    # five motions that leave its length alone get the floor.
+    assert np.linalg.eigvalsh(report.pop('curvature')) == pytest.approx([1.0] * 5 + [8.0], abs=1e-3)
     assert report == {'converged': True, 'species': [name_of(N2)]}
     assert relaxed.get_atoms().get_distance(0, 1) == pytest.approx((1.0 * 1.1 + 3.0 * 1.3) / 4.0, abs=1e-4)
 
@@ -588,9 +759,14 @@ def test_relaxation_goes_downhill_from_a_stretched_bond(monkeypatch):
                         lambda *_: lambda directory, device: [bond])
     stretched = MoleculesObject(Atoms('N2', [[0, 0, 0], [0, 0, 1.5]]), 'n2')
     config = {'ase_calculator': 'springs.morse', 'device': 'cpu'}
+    start = stretched.get_atoms().copy()
     [(relaxed, report)] = relax_species([stretched], config, 'model-{}', 0, BONDING, 0.05)
-    assert report == {'converged': True, 'species': [name_of(N2)]}
+    assert report['converged'] and report['species'] == [name_of(N2)]
     assert relaxed.get_atoms().get_distance(0, 1) == pytest.approx(1.1, abs=1e-3)
+    # A geometry that QM has labeled stays in place and still gets the model's curvature, made positive.
+    [(kept, report)] = relax_species([MoleculesObject(start, 'n2')], config, 'model-{}', 0, BONDING, 0.05, labeled=['n2'])
+    assert kept.get_atoms().positions.tolist() == [[0, 0, 0], [0, 0, 1.5]]
+    assert np.linalg.eigvalsh(report['curvature']).min() > 0
 
 
 @pytest.mark.slow
@@ -655,7 +831,7 @@ def test_a_species_that_forms_in_sampling_is_confirmed_and_its_label_trained_on(
     @python_app(executors=['alf_QM_executor'])
     def qm(molecule_object):
         label = fixed_label(molecule_object)
-        # A large force gives useful training data. A label for another electronic state does not.
+        # A large force gives useful training data and another step. A label for another electronic state does neither.
         first = label.get_moleculeid().startswith('mol-0001-species-')
         if first and wrong_state:
             label.update_metadata({'mult': 3})
@@ -678,10 +854,12 @@ def test_a_species_that_forms_in_sampling_is_confirmed_and_its_label_trained_on(
     [saved] = read(tmp_path / 'species' / 'confirmed_species.xyz', ':')
     checks = json.loads((tmp_path / 'species' / 'species_checks.json').read_text())
     assert list(checks) == [name_of(N2)]  # The builder's water is no new species.
-    first, second = checks[name_of(N2)]
-    assert (first['model'], first['outcome'], second['outcome']) == (
-        1, 'failed' if wrong_state else 'large_force', 'confirmed')
-    assert second['model'] > 1  # Model 2, unless it arrived before the first label did.
-    assert saved.get_distance(0, 1) == pytest.approx(SPRING, abs=0.02)
-    usable = [second] if wrong_state else [first, second]
-    assert stored() == [f"mol-{check['model']:04d}-species-{name_of(N2)}" for check in usable]
+    *earlier, last = checks[name_of(N2)]
+    assert [(check['model'], check['outcome']) for check in earlier] == ([(1, 'failed')] if wrong_state else [])
+    assert last['outcome'] == 'confirmed'
+    assert saved.get_distance(0, 1) == pytest.approx(SPRING, abs=0.1)
+    if wrong_state:
+        assert last['model'] > 1  # Model 2, unless it arrived before the first label did.
+        assert stored() == [f"mol-{last['model']:04d}-species-{name_of(N2)}"]
+    else:
+        assert stored() == [f'mol-0001-{step}species-{name_of(N2)}' for step in ('', 'step-2-')]
