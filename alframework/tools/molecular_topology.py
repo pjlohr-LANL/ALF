@@ -131,6 +131,15 @@ def check_topology_settings(sampler_config: dict[str, Any] | None) -> bool:
     return True
 
 
+def check_bond_scales(bond_min_scale, bond_max_scale, name):
+    """The allowed bond-length ratios must include the undistorted reference itself."""
+    if not (0.0 < bond_min_scale <= 1.0 <= bond_max_scale):
+        raise ValueError(
+            f"{name} bond scales must satisfy 0 < bond_min_scale <= 1 <= bond_max_scale. "
+            f"Received {name}.bond_min_scale={bond_min_scale!r} and {name}.bond_max_scale={bond_max_scale!r}."
+        )
+
+
 def _required_finite_float(
     settings: dict[str, Any],
     key: str,
@@ -157,11 +166,7 @@ def _topology_limits(settings: dict[str, Any]) -> tuple[float, float, float, flo
     bond_min_scale = _required_finite_float(settings, "bond_min_scale")
     bond_max_scale = _required_finite_float(settings, "bond_max_scale")
     connectivity_scale = _required_finite_float(settings, "connectivity_scale")
-    if not (0.0 < bond_min_scale <= 1.0 <= bond_max_scale):
-        raise ValueError(
-            "topology_check bond scales must satisfy "
-            "0 < bond_min_scale <= 1 <= bond_max_scale."
-        )
+    check_bond_scales(bond_min_scale, bond_max_scale, "topology_check")
     if connectivity_scale <= 0.0:
         raise ValueError(
             "topology_check.connectivity_scale must be positive."

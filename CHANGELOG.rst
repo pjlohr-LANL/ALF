@@ -123,6 +123,11 @@ Starting Structures And Example Settings
   convention. To build an earlier (n, m) tube again, ask for (n - m, m), or
   for (n, m - n) if m is larger. ``honeycomb`` sheets, and files with a 60°
   cell, are unaffected. Labels of earlier tubes remain valid.
+- **Check custom bond limits before preparing RDKit seeds.** For a single
+  molecule or a SMILES collection, ``geometry_screen`` must allow the
+  reference bond lengths. Set ``0 < bond_min_scale <= 1 <= bond_max_scale``.
+  Earlier preparations could produce limits that the sampler's
+  ``topology_check`` refused.
 - **Check runs that started from the UO2 example.** Its sampler drove the
   density toward 0.9 to 1.1 g/cm³, a tenth of the crystal's 11.3 g/cm³, so
   trajectories expanded the solid. ``end_dens`` in
@@ -525,6 +530,15 @@ Building And Labeling Structures
   past molecule IDs it may have used. ``--test_builder`` reports how many
   structures repeat a source frame. The default, ``"deterministic_hash"``,
   can repeat frames.
+- Set ``skip_failed_molecules`` to ``true`` to omit molecules that fail RDKit
+  preparation from a SMILES collection. Check ``skipped_molecules`` in
+  ``panel_manifest.json`` for the split and reason. The bootstrap count
+  reflects the training molecules that remain. By default the first failure
+  stops preparation.
+- Prepare several molecules at once with ``processes`` in the collection
+  configuration. Each worker uses up to ``threads`` RDKit embedding threads.
+  Both default to 1. For multiple processes, use the command line or an
+  importable script with an ``if __name__ == "__main__":`` guard.
 - Use ``ase_calculator_task`` with the ``ams`` extra to label molecules with
   ADF or fully periodic cells with BAND, including stress. The PLAMS adapter
   passes each structure's charge and multiplicity and checks electronic

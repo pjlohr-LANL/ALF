@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import concurrent.futures
+from functools import partial
 import hashlib
 from itertools import combinations
 import json
+import multiprocessing
 from pathlib import Path
 import platform
 import shutil
@@ -78,12 +81,18 @@ def resolve_config(config, *, base_directory=None):
     unknown = set(config) - set(DEFAULT_SETTINGS) - {"smiles", "reference_geometry", "reference_charge"}
     if unknown:
         raise ValueError(f"Unknown seed configuration keys: {sorted(unknown)}")
-    settings = {**DEFAULT_SETTINGS, **config}
     for key in ("smiles", "reference_geometry"):
-        if not isinstance(settings.get(key), str) or not settings[key].strip():
+        if not isinstance(config.get(key), str) or not config[key].strip():
             raise ValueError(f"{key} must be a nonempty string.")
-    reference = resolve_path(settings['reference_geometry'], base_directory)
-    settings['reference_geometry'] = str(reference.resolve(strict=True))
+    reference = resolve_path(config['reference_geometry'], base_directory)
+    return _preparation_settings({**config, 'reference_geometry': str(reference.resolve(strict=True))})
+
+
+def _preparation_settings(config):
+    """Apply the defaults and check every setting that doesn't depend on the molecule."""
+    from alframework.tools.molecular_topology import check_bond_scales
+
+    settings = {**DEFAULT_SETTINGS, **config}
     for key in ('pool_size', 'seed_size', 'threads', 'max_embedding_rounds', 'seed'):
         integer(settings[key], key, minimum=0 if key == 'seed' else 1)
     if settings['seed_size'] > settings['pool_size']:
@@ -112,8 +121,8 @@ def resolve_config(config, *, base_directory=None):
     numeric.pop('vdw_clearance', None)
     for key, value in numeric.items():
         finite_float(value, key, positive=True)
-    if settings['geometry_screen']['bond_min_scale'] > settings['geometry_screen']['bond_max_scale']:
-        raise ValueError('bond_min_scale cannot exceed bond_max_scale.')
+    screen = settings['geometry_screen']
+    check_bond_scales(screen['bond_min_scale'], screen['bond_max_scale'], 'geometry_screen')
     return settings
 
 
@@ -438,7 +447,8 @@ def prepare_rdkit_seed(config, output_dir, *, config_directory=None, molecule_id
         (temporary / 'seed_manifest.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
         temporary.rename(output)
     except BaseException:
-        shutil.rmtree(temporary, ignore_errors=True)
+        # A collection can skip a failed molecule only if no staged files will be published with it.
+        shutil.rmtree(temporary)
         raise
     return report
 
@@ -598,7 +608,7 @@ def _prepare_molecule(root, published, entry, settings, max_conformers):
     mol = Chem.AddHs(Chem.MolFromSmiles(identity))
     relative = Path(entry['split']) / digest[:16]
     (root / relative.parent).mkdir(exist_ok=True)
-    path = root / 'reference.mol'
+    path = root / f'{digest[:16]}.mol'  # Other molecules may be in preparation at the same time.
     try:
         conformers, force_field = _reference_conformers(mol, index, min(max_conformers, seed_size), settings['threads'])
         routes = [relative] + [relative / f'conformer-{i}' for i in range(1, len(conformers))]
@@ -612,8 +622,10 @@ def _prepare_molecule(root, published, entry, settings, max_conformers):
             seed_path = relative / 'combined_seed.h5'
             _interleave_conformer_seeds([root / route / 'seed.h5' for route in routes],
                                       root / seed_path, seed_size, identity)
-    except (RuntimeError, ValueError) as exc:
-        raise ValueError(f'Seed preparation failed for {identity}: {exc}') from exc
+    except (RuntimeError, ValueError):
+        if (root / relative).exists():
+            shutil.rmtree(root / relative)  # A cleanup error must stop publication of earlier conformers.
+        raise
     finally:
         path.unlink(missing_ok=True)
     reference = relative / 'reference.mol'
@@ -621,6 +633,35 @@ def _prepare_molecule(root, published, entry, settings, max_conformers):
                 seed_sha256=cached_sha256(root / seed_path), reference_sha256=cached_sha256(root / reference),
                 reference_force_field=force_field,
                 conformer_manifests=[str(route / 'seed_manifest.json') for route in routes])
+
+
+def _prepare_molecules(prepare, records, workers, skip):
+    """Call ``prepare`` on each record and return its results and the skipped records, both in the listed order.
+
+    More than one worker means separate processes rather than threads. RDKit replaces the process's interrupt handler
+    while it embeds, so threads that embed at the same time lose a Ctrl-C and can report the molecule it cut short as
+    a failure.
+    """
+    prepared, skipped, pool = [], [], None
+    if workers > 1:
+        pool = concurrent.futures.ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'))
+    try:
+        results = [partial(prepare, record) if pool is None else pool.submit(prepare, record).result
+                   for record in records]
+        for record, result in zip(records, results):
+            try:
+                prepared.append(result())
+            except concurrent.futures.BrokenExecutor:
+                raise  # A worker died. That says nothing about this molecule.
+            except (RuntimeError, ValueError) as exc:
+                if not skip:
+                    raise ValueError(f'Seed preparation failed for {record[MOLECULE_ID]}: {exc}\nSet '
+                                     'skip_failed_molecules to true to leave out molecules that fail.') from exc
+                skipped.append(dict(record, reason=str(exc)))
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)  # After an error, wait only for the molecules already started.
+    return prepared, skipped
 
 
 def collection_workflow_settings(panel, *, seed, seed_size, bootstrap_per_molecule, geometry_screen=None):
@@ -655,10 +696,20 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
     The collection is prepared on CPU before active learning. Paths in the
     collection manifest are relative to its output directory. A caller staging
     an entire run can supply its eventual path as ``published_directory``.
+
+    With ``skip_failed_molecules``, a molecule whose preparation fails is left
+    out and listed with the reason under ``skipped_molecules`` in the manifest.
+    Mistakes in the settings or the molecule list still raise.
+
+    ``processes`` sets how many molecules to prepare at once. Each molecule
+    uses ``threads`` RDKit threads. Both default to one. For multiple processes,
+    call this function from an importable script under an
+    ``if __name__ == '__main__'`` guard.
     """
     if not isinstance(config, dict):
         raise TypeError('Collection configuration must be a JSON object.')
-    options = {'molecules', 'max_atoms', 'max_conformers', 'bootstrap_per_molecule'}
+    options = {'molecules', 'max_atoms', 'max_conformers', 'bootstrap_per_molecule', 'skip_failed_molecules',
+               'processes'}
     unknown = set(config) - set(DEFAULT_SETTINGS) - options
     if unknown:
         raise ValueError(f'Unknown collection keys: {sorted(unknown)}')
@@ -684,6 +735,11 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
     bootstrap = config.get('bootstrap_per_molecule', min(8, seed_size))
     if type(bootstrap) is not int or not 1 <= bootstrap <= seed_size <= settings['pool_size']:
         raise ValueError('Require 1 <= bootstrap_per_molecule <= seed_size <= pool_size.')
+    processes = integer(config.get('processes', 1), 'processes', minimum=1)
+    skip = config.get('skip_failed_molecules', False)
+    if not isinstance(skip, bool):
+        raise ValueError(f'skip_failed_molecules must be true or false, not {skip!r}.')
+    _preparation_settings(settings)  # Checked here so that a mistake isn't taken for a failure of every molecule.
     max_atoms = config.get('max_atoms')
     records = load_molecule_panel(config.get('molecules'), max_atoms, config_directory=config_directory)
 
@@ -692,12 +748,23 @@ def prepare_rdkit_collection(config, output_dir, *, config_directory=None, publi
     with tempfile.TemporaryDirectory(prefix=f'.{output.name}-', dir=output.parent) as temporary:
         root = Path(temporary) / 'collection'
         root.mkdir()
-        panel = [_prepare_molecule(root, published, entry, settings, conformers) for entry in records]
+        workers = min(processes, len(records))
+        prepare = partial(_prepare_molecule, root, published, max_conformers=conformers, settings=settings)
+        panel, skipped = _prepare_molecules(prepare, records, workers, skip)
+        if not any(row['split'] == 'train' for row in panel):
+            first = next(row for row in skipped if row['split'] == 'train')
+            raise ValueError('Seed preparation failed for every training molecule, so there is nothing to train on. '
+                             f'The first was {first[MOLECULE_ID]}: {first["reason"]}')
         workflow = collection_workflow_settings(panel, seed=seed, seed_size=seed_size,
                                                 bootstrap_per_molecule=bootstrap, geometry_screen=screen)
         report = {'schema': COLLECTION_SCHEMA, 'molecules': panel, 'alf_configuration': workflow,
                   'settings': dict(settings, max_atoms=max_atoms, max_conformers=conformers,
                                    bootstrap_per_molecule=bootstrap)}
+        if 'processes' in config:
+            report['settings']['processes'] = processes
+        if skip:
+            report['settings']['skip_failed_molecules'] = True
+            report['skipped_molecules'] = skipped
         for name, data in [('builder_config.json', workflow['builder']), ('panel_manifest.json', report)]:
             (root / name).write_text(json.dumps(data, indent=2, allow_nan=False) + '\n')
         root.rename(output)
@@ -716,6 +783,11 @@ def main(argv=None):
         report = prepare_rdkit_collection(config, args.output_dir, config_directory=config_path.parent)
         bootstrap = report['alf_configuration']['master']['bootstrap_set']
         print(f"Prepared {len(report['molecules'])} molecules with {bootstrap} initial training seeds in {args.output_dir}.")
+        skipped = Counter(row['split'] for row in report.get('skipped_molecules', []))
+        if skipped:
+            counts = ', '.join(f'{skipped[split]} {split}' for split in SPLITS if skipped[split])
+            print(f"Skipped molecules that could not be prepared: {counts}. "
+                  "panel_manifest.json lists them with their reasons under skipped_molecules.")
     else:
         report = prepare_rdkit_seed(config, args.output_dir, config_directory=config_path.parent)
         print(f"Prepared {report['selected_count']} KDG/FPS seeds from {report['pool_count']} accepted pool frames in {args.output_dir}.")
