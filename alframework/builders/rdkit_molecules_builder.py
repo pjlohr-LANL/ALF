@@ -84,6 +84,8 @@ def resolve_config(config, *, base_directory=None):
 
 def _preparation_settings(config):
     """Apply the defaults and check every setting that doesn't depend on the molecule."""
+    from alframework.tools.molecular_topology import check_bond_scales
+
     settings = {**DEFAULT_SETTINGS, **config}
     for key in ('pool_size', 'seed_size', 'threads', 'max_embedding_rounds', 'seed'):
         integer(settings[key], key, minimum=0 if key == 'seed' else 1)
@@ -111,8 +113,8 @@ def _preparation_settings(config):
     numeric = {'box_size_mult': settings['box_size_mult'], **settings['geometry_screen']}
     for key, value in numeric.items():
         finite_float(value, key, positive=True)
-    if settings['geometry_screen']['bond_min_scale'] > settings['geometry_screen']['bond_max_scale']:
-        raise ValueError('bond_min_scale cannot exceed bond_max_scale.')
+    screen = settings['geometry_screen']
+    check_bond_scales(screen['bond_min_scale'], screen['bond_max_scale'], 'geometry_screen')
     return settings
 
 
@@ -415,7 +417,8 @@ def prepare_rdkit_seed(config, output_dir, *, config_directory=None, molecule_id
         (temporary / 'seed_manifest.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
         temporary.rename(output)
     except BaseException:
-        shutil.rmtree(temporary, ignore_errors=True)
+        # A collection can skip a failed molecule only if no staged files will be published with it.
+        shutil.rmtree(temporary)
         raise
     return report
 

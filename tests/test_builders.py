@@ -1044,17 +1044,28 @@ def test_rdkit_collection_skips_failed_molecules_and_lists_them_with_their_reaso
     assert 'skipped_molecules' not in alone and 'skip_failed_molecules' not in alone['settings']
 
 
-def test_a_cleanup_error_stops_publication_of_a_partly_prepared_molecule(tmp_path, unpreparable, monkeypatch):
-    unpreparable.add('CCCCO')
-    unlink = os.unlink
+@pytest.mark.parametrize('blocked_file', ['pool.h5', 'seed.h5'], ids=['staged', 'finished'])
+def test_a_cleanup_error_stops_publication_of_a_partly_prepared_molecule(
+        tmp_path, unpreparable, monkeypatch, blocked_file):
+    unlink, digest = os.unlink, seed.cached_sha256
 
-    def fail_on_finished_conformer(path, *, dir_fd=None):
-        if Path(path).name == 'seed.h5':
+    def fail_on_first_pool(path):
+        if Path(path).name == 'pool.h5':
+            monkeypatch.setattr(seed, 'cached_sha256', digest)
+            raise RuntimeError('cannot read staged pool')
+        return digest(path)
+
+    def fail_on_first_conformer(path, *, dir_fd=None):
+        if Path(path).name == blocked_file:
             monkeypatch.setattr(os, 'unlink', unlink)  # Let the temporary directory clean up after the failure.
             raise PermissionError(13, 'cannot remove first conformer', path)
         unlink(path, dir_fd=dir_fd)
 
-    monkeypatch.setattr(os, 'unlink', fail_on_finished_conformer)
+    if blocked_file == 'pool.h5':
+        monkeypatch.setattr(seed, 'cached_sha256', fail_on_first_pool)
+    else:
+        unpreparable.add('CCCCO')  # Failure of the second conformer must also remove the finished first one.
+    monkeypatch.setattr(os, 'unlink', fail_on_first_conformer)
     with pytest.raises(PermissionError, match='cannot remove first conformer'):
         seed.prepare_rdkit_collection({**COLLECTION, 'skip_failed_molecules': True}, tmp_path / 'run')
     assert not list(tmp_path.iterdir())
@@ -1137,6 +1148,8 @@ def test_rdkit_collection_does_not_skip_a_molecule_because_a_worker_process_died
     ({'processes': True}, 'processes.*True'),
     ({'processes': 1.5}, 'processes.*1.5'),
     ({'geometry_screen': {'min_distance': .7}}, 'geometry_screen contains unknown settings'),
+    ({'geometry_screen': {'bond_min_scale': 1.001}}, r'geometry_screen\.bond_min_scale=1\.001'),
+    ({'geometry_screen': {'bond_max_scale': .995}}, r'geometry_screen\.bond_max_scale=0\.995'),
     ({'torsion_scales': [0.]}, 'All ladder scale lists must have the same length'),
     ({'molecules': ['C=O', 'not a molecule']}, 'Expected one connected molecule'),
 ])

@@ -1444,7 +1444,9 @@ overwrite an existing directory.
        lists must be the same length, one entry per level.
    * - ``geometry_screen``
      - See below
-     - Rejects bad pool geometries, using ``bond_min_scale`` (``0.85``),
+     - The bond window must include the reference length, so
+       ``0 < bond_min_scale <= 1 <= bond_max_scale``. ALF checks this before
+       preparing any molecule. It screens pool geometries using ``bond_min_scale`` (``0.85``),
        ``bond_max_scale`` (``1.5``), ``nonbonded_min_scale`` (``1.4``),
        ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7``).
 
@@ -1534,8 +1536,9 @@ conformers fails. ``panel_manifest.json`` lists each one with its ``split`` and
 lost. Check these counts, because ALF doesn't replace the missing molecules. The
 other molecules keep the seeds they would have without the failed ones.
 Preparation still stops if no training molecule is left, or for a mistake in the
-settings or the ``molecules`` list. A worker crash, a file cleanup error or
-a keyboard interrupt also stops preparation. On POSIX, Ctrl-C can take
+settings or the ``molecules`` list. A worker crash or a keyboard interrupt
+also stops preparation. ALF publishes no collection if it can't remove
+temporary files or finished conformers of a failed molecule. On POSIX, Ctrl-C can take
 effect after the current embedding call finishes.
 
 In the generated directory, ``builder_config.json`` contains only training

@@ -507,7 +507,9 @@ Building And Labeling Structures
   configuration to leave out the ones that fail.
   ``panel_manifest.json`` lists them with the reasons. By default, the first
   failure still stops the preparation. ALF checks the collection's settings
-  before it prepares any molecule.
+  before it prepares any molecule. The ``geometry_screen`` bond limits
+  must include the reference length, as required by ``topology_check``.
+  Failure to remove a skipped molecule's temporary files stops publication.
 - Prepare several molecules at a time by setting ``processes`` in a SMILES
   collection. The default is 1. Each process uses up to ``threads`` RDKit
   threads per molecule. For multiple processes, run the command line tool or
