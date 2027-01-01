@@ -1,0 +1,7 @@
+alframework.ml\_interfaces.hippynn.gap\_sampling module
+=======================================================
+
+.. automodule:: alframework.ml_interfaces.hippynn.gap_sampling
+   :members:
+   :show-inheritance:
+   :undoc-members:

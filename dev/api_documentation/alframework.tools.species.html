@@ -1,0 +1,439 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>alframework.tools.species module &mdash; ALF 0.2.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=51f05bf2" />
+
+  
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=95e61db4"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="alframework.tools.species_checks module" href="alframework.tools.species_checks.html" />
+    <link rel="prev" title="alframework.tools.sizing module" href="alframework.tools.sizing.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html" class="icon icon-home">
+            ALF
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Getting Started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/what_is_alf.html">What Is ALF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/how_active_learning_works.html">How Active Learning Works</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/first_cluster_run.html">Your First Cluster Run</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/your_own_system.html">Adapting ALF To Your System</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/troubleshooting.html">Troubleshooting</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">The Active-Learning Loop</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/configuration.html">Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/builders.html">Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/samplers.html">Samplers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/acquisition.html">Acquisition</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/uncertainty_sources.html">Uncertainty Sources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/ml_interfaces.html">ML Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/qm_interfaces.html">QM Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/monitoring.html">Monitoring A Run</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Extended Workflows</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/excited_states.html">Excited States</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/teacher_student.html">Teacher–Student Labeling (Distillation)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/fine_tuning.html">Fine-Tuning Existing Models With ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Running On Clusters</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/parsl.html">Parsl And HPC Execution</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/batching.html">Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/gpu_sizing.html">Sizing GPU Use</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/running_at_scale.html">Running At Scale</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Adding Your Own Code</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/extending.html">Extending ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/units.html">Units And Property Conversion</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/glossary.html">Glossary</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../changelog.html">ALF Changelog</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Ground State</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/simple_water.html">Simple Water</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/simple_water_multi_builder.html">Simple Water With Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/hessian_workflows.html">Curvature Scoring And Hessian Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/periodic_water.html">Periodic Water With PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/periodic_polymer_lammps.html">Periodic Polymer With LAMMPS Dynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/polymer_clusters.html">Polymer Clusters</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/structure_builders.html">Nanotube, Polymer And Metal Complex Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/carbonate_electrolyte.html">Carbonate Electrolyte</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/seeded_active_learning.html">Seeded Active Learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/staged_ase_qm.html">Staged QM Labeling Through ASE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/molten_salt.html">Molten Salts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/il.html">Ionic Liquids</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/uo2.html">Periodic Solids (UO2)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/reactive_sampling.html">Reactive Sampling</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/surface_adsorption.html">Surface Builder</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/atom_resolved_uncertainty.html">Uncertainty Replays</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/large_scale.html">Running On Many Nodes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Fine-Tuning</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/fine_tuning.html">Fine-Tuning A Pretrained HIPPYNN Ensemble</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/mace_fine_tuning.html">Fine-Tuning MACE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/uma_fine_tuning.html">Fine-Tuning UMA</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/surface_training.html">Train On CO/Cu(111) With UMA Or HIPPYNN</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Excited States</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/acac_excited_pyseqm.html">Excited-State Acetylacetone With PySEQM</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/cpp_excited_gpu4pyscf.html">Excited-State Cycloparaphenylene With GPU4PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/molecular_excited_states.html">S₀ And S₁ Surfaces From A SMILES Panel</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">API Documentation</span></p>
+<ul class="current">
+<li class="toctree-l1 current"><a class="reference internal" href="modules.html">alframework</a><ul class="current">
+<li class="toctree-l2 current"><a class="reference internal" href="modules.html#shared-tools">Shared Tools</a><ul class="current">
+<li class="toctree-l3 current"><a class="reference internal" href="alframework.html">alframework package</a><ul class="current">
+<li class="toctree-l4 current"><a class="reference internal" href="alframework.html#subpackages">Subpackages</a><ul class="current">
+<li class="toctree-l5"><a class="reference internal" href="alframework.benchmark.html">alframework.benchmark package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.builders.html">alframework.builders package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.ml_interfaces.html">alframework.ml_interfaces package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.parsl_resource_configs.html">alframework.parsl_resource_configs package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.qm_interfaces.html">alframework.qm_interfaces package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.samplers.html">alframework.samplers package</a></li>
+<li class="toctree-l5 current"><a class="reference internal" href="alframework.tools.html">alframework.tools package</a><ul class="current">
+<li class="toctree-l6 current"><a class="reference internal" href="alframework.tools.html#submodules">Submodules</a><ul class="current">
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.adaptive_recipes.html">alframework.tools.adaptive_recipes module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.annealing.html">alframework.tools.annealing module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.atom_order.html">alframework.tools.atom_order module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.batching.html">alframework.tools.batching module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.bootstrap.html">alframework.tools.bootstrap module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.builder_outputs.html">alframework.tools.builder_outputs module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.builder_preview.html">alframework.tools.builder_preview module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.capabilities.html">alframework.tools.capabilities module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.capacity.html">alframework.tools.capacity module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.cohorts.html">alframework.tools.cohorts module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.config.html">alframework.tools.config module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.config_keys.html">alframework.tools.config_keys module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.data_shards.html">alframework.tools.data_shards module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.elements.html">alframework.tools.elements module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.ensemble_training.html">alframework.tools.ensemble_training module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.environment_cover.html">alframework.tools.environment_cover module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.excited_state_schema.html">alframework.tools.excited_state_schema module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.farthest_point.html">alframework.tools.farthest_point module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.files.html">alframework.tools.files module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.force_screen.html">alframework.tools.force_screen module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.gap_seeking.html">alframework.tools.gap_seeking module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.geometry.html">alframework.tools.geometry module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.gpu.html">alframework.tools.gpu module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.h5_parallel.html">alframework.tools.h5_parallel module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_arrays.html">alframework.tools.label_arrays module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_hdf5.html">alframework.tools.label_hdf5 module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_parts.html">alframework.tools.label_parts module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_settings.html">alframework.tools.label_settings module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_sources.html">alframework.tools.label_sources module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_validation.html">alframework.tools.label_validation module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.labeling_coordinator.html">alframework.tools.labeling_coordinator module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.legacy_ani.html">alframework.tools.legacy_ani module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.loop_timing.html">alframework.tools.loop_timing module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.memory.html">alframework.tools.memory module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.memory_sampler.html">alframework.tools.memory_sampler module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.molecular_topology.html">alframework.tools.molecular_topology module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.molecules.html">alframework.tools.molecules module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.ntk_scores.html">alframework.tools.ntk_scores module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.parsl_tasks.html">alframework.tools.parsl_tasks module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.plot_style.html">alframework.tools.plot_style module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.plotting.html">alframework.tools.plotting module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.preflight.html">alframework.tools.preflight module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.probes.html">alframework.tools.probes module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.progress_plots.html">alframework.tools.progress_plots module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.provenance.html">alframework.tools.provenance module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.qm_descent.html">alframework.tools.qm_descent module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.restarts.html">alframework.tools.restarts module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.retraining.html">alframework.tools.retraining module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.revisit_frames.html">alframework.tools.revisit_frames module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.run_records.html">alframework.tools.run_records module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.run_report.html">alframework.tools.run_report module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.sampled_frames.html">alframework.tools.sampled_frames module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.sampler_coordinator.html">alframework.tools.sampler_coordinator module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.sampling_windows.html">alframework.tools.sampling_windows module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.scaling.html">alframework.tools.scaling module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.screen_audit.html">alframework.tools.screen_audit module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.serialization.html">alframework.tools.serialization module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.sizing.html">alframework.tools.sizing module</a></li>
+<li class="toctree-l7 current"><a class="current reference internal" href="#">alframework.tools.species module</a><ul>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.BOND_SCALES"><code class="docutils literal notranslate"><span class="pre">BOND_SCALES</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.COMMON_FRACTION"><code class="docutils literal notranslate"><span class="pre">COMMON_FRACTION</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.MAX_ATOMS"><code class="docutils literal notranslate"><span class="pre">MAX_ATOMS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.MAX_NEW_SPECIES"><code class="docutils literal notranslate"><span class="pre">MAX_NEW_SPECIES</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.START"><code class="docutils literal notranslate"><span class="pre">START</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.SpeciesRecord"><code class="docutils literal notranslate"><span class="pre">SpeciesRecord</span></code></a><ul>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.species.SpeciesRecord.common"><code class="docutils literal notranslate"><span class="pre">SpeciesRecord.common()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.species.SpeciesRecord.record"><code class="docutils literal notranslate"><span class="pre">SpeciesRecord.record()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.species.SpeciesRecord.start"><code class="docutils literal notranslate"><span class="pre">SpeciesRecord.start()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.species.SpeciesRecord.write"><code class="docutils literal notranslate"><span class="pre">SpeciesRecord.write()</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.WRITE_SPACING"><code class="docutils literal notranslate"><span class="pre">WRITE_SPACING</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.has_cell_flags"><code class="docutils literal notranslate"><span class="pre">has_cell_flags()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.molecules"><code class="docutils literal notranslate"><span class="pre">molecules()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.species.species_settings"><code class="docutils literal notranslate"><span class="pre">species_settings()</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.species_checks.html">alframework.tools.species_checks module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.splits.html">alframework.tools.splits module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.structure_features.html">alframework.tools.structure_features module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.surface_screen.html">alframework.tools.surface_screen module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.task_failure_cleanup.html">alframework.tools.task_failure_cleanup module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.task_timeline.html">alframework.tools.task_timeline module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.tasks.html">alframework.tools.tasks module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.tools.html">alframework.tools.tools module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.training_results.html">alframework.tools.training_results module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.trajectory_summary.html">alframework.tools.trajectory_summary module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.velocities.html">alframework.tools.velocities module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.worker_setup.html">alframework.tools.worker_setup module</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l4"><a class="reference internal" href="alframework.html#submodules">Submodules</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../license.html">License</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">ALF</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="modules.html">alframework</a></li>
+          <li class="breadcrumb-item"><a href="alframework.html">alframework package</a></li>
+          <li class="breadcrumb-item"><a href="alframework.tools.html">alframework.tools package</a></li>
+      <li class="breadcrumb-item active">alframework.tools.species module</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/api_documentation/alframework.tools.species.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul><div class="rst-breadcrumbs-buttons" role="navigation" aria-label="Sequential page navigation">
+        <a href="alframework.tools.sizing.html" class="btn btn-neutral float-left" title="alframework.tools.sizing module" accesskey="p"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="alframework.tools.species_checks.html" class="btn btn-neutral float-right" title="alframework.tools.species_checks module" accesskey="n">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+  </div>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+<div class="admonition warning alf-development-banner">
+  <p class="admonition-title">Development docs</p>
+  <p>These pages describe the development branch, which may include features that aren't released yet.
+  The docs for the released version are at <a href="https://lanl.github.io/ALF/">https://lanl.github.io/ALF/</a>.</p>
+</div>
+
+           <div itemprop="articleBody">
+             
+  <section id="module-alframework.tools.species">
+<span id="alframework-tools-species-module"></span><h1>alframework.tools.species module<a class="headerlink" href="#module-alframework.tools.species" title="Link to this heading"></a></h1>
+<p>A record of the molecules that sampling forms, for spotting products and intermediates no input structure has.</p>
+<p>The coordinator splits one frame of every trajectory into molecules by the distances between atoms, and names each
+molecule by its formula and connectivity (<a class="reference internal" href="#alframework.tools.species.molecules" title="alframework.tools.species.molecules"><code class="xref py py-func docutils literal notranslate"><span class="pre">molecules()</span></code></a>). The builder’s structures and the files in
+<code class="docutils literal notranslate"><span class="pre">species_tracking.known</span></code> give the known species. <a class="reference internal" href="#alframework.tools.species.SpeciesRecord" title="alframework.tools.species.SpeciesRecord"><code class="xref py py-class docutils literal notranslate"><span class="pre">SpeciesRecord</span></code></a> writes every other one to a file with an
+example structure. Hot chemistry forms many fragments that appear once, and their number grows with the run, so the
+species in at least <code class="docutils literal notranslate"><span class="pre">common_fraction</span></code> of the frames also go to a short file of their own. A fraction keeps that file
+short in a long run, where a fixed number of frames would not. The record only reads what samplers return, so sampling
+and labeling are the same with or without it.</p>
+<p>A name depends on which atoms are bonded. Conformers, stereoisomers, charges and spin states share one.</p>
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.tools.species.BOND_SCALES">
+<span class="sig-name descname"><span class="pre">BOND_SCALES</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">(1.25,</span> <span class="pre">1.35)</span></span><a class="headerlink" href="#alframework.tools.species.BOND_SCALES" title="Link to this definition"></a></dt>
+<dd><p>Bonds are this many times the sum of two covalent radii or shorter, and other distances at least the second value.
+Equilibrium bonds stay below about 1.15, and atoms two bonds apart above about 1.35.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.tools.species.COMMON_FRACTION">
+<span class="sig-name descname"><span class="pre">COMMON_FRACTION</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">0.01</span></span><a class="headerlink" href="#alframework.tools.species.COMMON_FRACTION" title="Link to this definition"></a></dt>
+<dd><p>New species in at least this fraction of the recorded frames are common.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.tools.species.MAX_ATOMS">
+<span class="sig-name descname"><span class="pre">MAX_ATOMS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">1000</span></span><a class="headerlink" href="#alframework.tools.species.MAX_ATOMS" title="Link to this definition"></a></dt>
+<dd><p>Larger connected groups, such as polymers, surfaces and crystals, aren’t named. The cost grows with the square.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.tools.species.MAX_NEW_SPECIES">
+<span class="sig-name descname"><span class="pre">MAX_NEW_SPECIES</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">100000</span></span><a class="headerlink" href="#alframework.tools.species.MAX_NEW_SPECIES" title="Link to this definition"></a></dt>
+<dd><p>At most this many new species are recorded, which bounds the coordinator’s memory and the size of the files.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.tools.species.START">
+<span class="sig-name descname"><span class="pre">START</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">'species_tracking'</span></span><a class="headerlink" href="#alframework.tools.species.START" title="Link to this definition"></a></dt>
+<dd><p>its species and its periodic directions.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>Metadata a tracked structure takes through sampling</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="alframework.tools.species.SpeciesRecord">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">SpeciesRecord</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">settings</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">master_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.species.SpeciesRecord" title="Link to this definition"></a></dt>
+<dd><p>Bases: <code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></p>
+<p>The species a run has seen, in <code class="docutils literal notranslate"><span class="pre">species.json</span></code>, with an example of each new one in <code class="docutils literal notranslate"><span class="pre">new_species.xyz</span></code> and of
+each common new one in <code class="docutils literal notranslate"><span class="pre">common_species.xyz</span></code>.</p>
+<p>During sampling a species can only become common in a frame that has it, and that frame gives its example. Only
+common examples stay in memory. Lowering <code class="docutils literal notranslate"><span class="pre">common_fraction</span></code> on restart can also make a species common. The first
+write then retrieves its example from <code class="docutils literal notranslate"><span class="pre">new_species.xyz</span></code>.</p>
+<p>Opening the record writes nothing, so <code class="docutils literal notranslate"><span class="pre">--check_config</span></code> can check it. A failure while recording prints one warning
+and never stops the run. <a class="reference internal" href="#alframework.tools.species.SpeciesRecord.write" title="alframework.tools.species.SpeciesRecord.write"><code class="xref py py-meth docutils literal notranslate"><span class="pre">write()</span></code></a> spaces out the writes of a long record, so the coordinator calls it on
+every pass, and once more when it exits.</p>
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.species.SpeciesRecord.common">
+<span class="sig-name descname"><span class="pre">common</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.species.SpeciesRecord.common" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">(name,</span> <span class="pre">example)</span></code> of each species on the short list, most common first.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.species.SpeciesRecord.record">
+<span class="sig-name descname"><span class="pre">record</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">results</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.species.SpeciesRecord.record" title="Link to this definition"></a></dt>
+<dd><p>Record the species in one frame of each sampler result.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.species.SpeciesRecord.start">
+<span class="sig-name descname"><span class="pre">start</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">molecule</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.species.SpeciesRecord.start" title="Link to this definition"></a></dt>
+<dd><p>Learn the species of a structure from the builder, before it is sampled.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.species.SpeciesRecord.write">
+<span class="sig-name descname"><span class="pre">write</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">final</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.species.SpeciesRecord.write" title="Link to this definition"></a></dt>
+<dd><p>Write what changed since the last write, if enough time has passed or this is the final write.</p>
+</dd></dl>
+
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.tools.species.WRITE_SPACING">
+<span class="sig-name descname"><span class="pre">WRITE_SPACING</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">100</span></span><a class="headerlink" href="#alframework.tools.species.WRITE_SPACING" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">species.json</span></code> and <code class="docutils literal notranslate"><span class="pre">common_species.xyz</span></code> are written whole. The next write waits this many times as long as the
+last one took, so that a long record takes about 1% of the coordinator’s time.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.tools.species.has_cell_flags">
+<span class="sig-name descname"><span class="pre">has_cell_flags</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">example</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.species.has_cell_flags" title="Link to this definition"></a></dt>
+<dd><p>Older examples have no record of the cell or periodicity of the original frame.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.tools.species.molecules">
+<span class="sig-name descname"><span class="pre">molecules</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atoms</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bond_scales</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">(1.25,</span> <span class="pre">1.35)</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">unbonded_elements</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.species.molecules" title="Link to this definition"></a></dt>
+<dd><p>Split a structure into its molecules.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>atoms</strong> (<em>ase.Atoms</em>) – The structure. Molecules can cross its periodic boundaries.</p></li>
+<li><p><strong>bond_scales</strong> (<em>tuple</em>) – Pairs up to the first multiple of their summed covalent radii are bonded, and pairs from
+the second on are not. Between them, the bond is unclear.</p></li>
+<li><p><strong>unbonded_elements</strong> (<em>list</em>) – Symbols of elements that never bond, such as metal ions in a solvent.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p><code class="docutils literal notranslate"><span class="pre">(name,</span> <span class="pre">molecule)</span></code> for each connected group of atoms. <code class="docutils literal notranslate"><span class="pre">molecule</span></code> is an <code class="docutils literal notranslate"><span class="pre">ase.Atoms</span></code> in one piece.
+<code class="docutils literal notranslate"><span class="pre">name</span></code> is <code class="docutils literal notranslate"><span class="pre">None</span></code> for a group with an unclear bond, more than <code class="docutils literal notranslate"><span class="pre">MAX_ATOMS</span></code> atoms, or bonds to its own
+periodic images.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>(list)</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.tools.species.species_settings">
+<span class="sig-name descname"><span class="pre">species_settings</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">master_config</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.species.species_settings" title="Link to this definition"></a></dt>
+<dd><p>Return the validated <code class="docutils literal notranslate"><span class="pre">species_tracking</span></code> settings of a master configuration, or <code class="docutils literal notranslate"><span class="pre">None</span></code> when it has none.</p>
+</dd></dl>
+
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="alframework.tools.sizing.html" class="btn btn-neutral float-left" title="alframework.tools.sizing module" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="alframework.tools.species_checks.html" class="btn btn-neutral float-right" title="alframework.tools.species_checks module" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023, ALF Team.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

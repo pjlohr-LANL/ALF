@@ -1,0 +1,7 @@
+alframework.samplers.species\_relaxation module
+===============================================
+
+.. automodule:: alframework.samplers.species_relaxation
+   :members:
+   :show-inheritance:
+   :undoc-members:

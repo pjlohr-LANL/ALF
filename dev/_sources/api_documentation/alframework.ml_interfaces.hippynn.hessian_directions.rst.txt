@@ -1,0 +1,7 @@
+alframework.ml\_interfaces.hippynn.hessian\_directions module
+=============================================================
+
+.. automodule:: alframework.ml_interfaces.hippynn.hessian_directions
+   :members:
+   :show-inheritance:
+   :undoc-members:

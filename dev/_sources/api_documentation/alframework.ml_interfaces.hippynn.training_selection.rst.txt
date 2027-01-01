@@ -1,0 +1,7 @@
+alframework.ml\_interfaces.hippynn.training\_selection module
+=============================================================
+
+.. automodule:: alframework.ml_interfaces.hippynn.training_selection
+   :members:
+   :show-inheritance:
+   :undoc-members:

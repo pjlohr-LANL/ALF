@@ -1,0 +1,7 @@
+alframework.ml\_interfaces.hippynn.gap\_filter module
+=====================================================
+
+.. automodule:: alframework.ml_interfaces.hippynn.gap_filter
+   :members:
+   :show-inheritance:
+   :undoc-members:

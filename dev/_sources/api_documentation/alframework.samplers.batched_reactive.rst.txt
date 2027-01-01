@@ -1,0 +1,7 @@
+alframework.samplers.batched\_reactive module
+=============================================
+
+.. automodule:: alframework.samplers.batched_reactive
+   :members:
+   :show-inheritance:
+   :undoc-members:

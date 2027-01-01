@@ -1,0 +1,7 @@
+alframework.builders.adaptive\_builder module
+=============================================
+
+.. automodule:: alframework.builders.adaptive_builder
+   :members:
+   :show-inheritance:
+   :undoc-members:

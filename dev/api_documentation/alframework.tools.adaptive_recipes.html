@@ -1,0 +1,430 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>alframework.tools.adaptive_recipes module &mdash; ALF 0.2.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=51f05bf2" />
+
+  
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=95e61db4"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="alframework.tools.annealing module" href="alframework.tools.annealing.html" />
+    <link rel="prev" title="alframework.tools package" href="alframework.tools.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html" class="icon icon-home">
+            ALF
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Getting Started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/what_is_alf.html">What Is ALF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/how_active_learning_works.html">How Active Learning Works</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/first_cluster_run.html">Your First Cluster Run</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/your_own_system.html">Adapting ALF To Your System</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/troubleshooting.html">Troubleshooting</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">The Active-Learning Loop</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/configuration.html">Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/builders.html">Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/samplers.html">Samplers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/acquisition.html">Acquisition</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/uncertainty_sources.html">Uncertainty Sources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/ml_interfaces.html">ML Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/qm_interfaces.html">QM Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/monitoring.html">Monitoring A Run</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Extended Workflows</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/excited_states.html">Excited States</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/teacher_student.html">Teacher–Student Labeling (Distillation)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/fine_tuning.html">Fine-Tuning Existing Models With ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Running On Clusters</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/parsl.html">Parsl And HPC Execution</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/batching.html">Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/gpu_sizing.html">Sizing GPU Use</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/running_at_scale.html">Running At Scale</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Adding Your Own Code</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/extending.html">Extending ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/units.html">Units And Property Conversion</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/glossary.html">Glossary</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../changelog.html">ALF Changelog</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Ground State</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/simple_water.html">Simple Water</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/simple_water_multi_builder.html">Simple Water With Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/hessian_workflows.html">Curvature Scoring And Hessian Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/periodic_water.html">Periodic Water With PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/periodic_polymer_lammps.html">Periodic Polymer With LAMMPS Dynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/polymer_clusters.html">Polymer Clusters</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/structure_builders.html">Nanotube, Polymer And Metal Complex Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/carbonate_electrolyte.html">Carbonate Electrolyte</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/seeded_active_learning.html">Seeded Active Learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/staged_ase_qm.html">Staged QM Labeling Through ASE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/molten_salt.html">Molten Salts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/il.html">Ionic Liquids</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/uo2.html">Periodic Solids (UO2)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/reactive_sampling.html">Reactive Sampling</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/surface_adsorption.html">Surface Builder</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/atom_resolved_uncertainty.html">Uncertainty Replays</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/large_scale.html">Running On Many Nodes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Fine-Tuning</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/fine_tuning.html">Fine-Tuning A Pretrained HIPPYNN Ensemble</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/mace_fine_tuning.html">Fine-Tuning MACE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/uma_fine_tuning.html">Fine-Tuning UMA</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/surface_training.html">Train On CO/Cu(111) With UMA Or HIPPYNN</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Excited States</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/acac_excited_pyseqm.html">Excited-State Acetylacetone With PySEQM</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/cpp_excited_gpu4pyscf.html">Excited-State Cycloparaphenylene With GPU4PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/molecular_excited_states.html">S₀ And S₁ Surfaces From A SMILES Panel</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">API Documentation</span></p>
+<ul class="current">
+<li class="toctree-l1 current"><a class="reference internal" href="modules.html">alframework</a><ul class="current">
+<li class="toctree-l2 current"><a class="reference internal" href="modules.html#shared-tools">Shared Tools</a><ul class="current">
+<li class="toctree-l3 current"><a class="reference internal" href="alframework.html">alframework package</a><ul class="current">
+<li class="toctree-l4 current"><a class="reference internal" href="alframework.html#subpackages">Subpackages</a><ul class="current">
+<li class="toctree-l5"><a class="reference internal" href="alframework.benchmark.html">alframework.benchmark package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.builders.html">alframework.builders package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.ml_interfaces.html">alframework.ml_interfaces package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.parsl_resource_configs.html">alframework.parsl_resource_configs package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.qm_interfaces.html">alframework.qm_interfaces package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.samplers.html">alframework.samplers package</a></li>
+<li class="toctree-l5 current"><a class="reference internal" href="alframework.tools.html">alframework.tools package</a><ul class="current">
+<li class="toctree-l6 current"><a class="reference internal" href="alframework.tools.html#submodules">Submodules</a><ul class="current">
+<li class="toctree-l7 current"><a class="current reference internal" href="#">alframework.tools.adaptive_recipes module</a><ul>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes</span></code></a><ul>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.counts"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.counts</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.describe"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.describe()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.finish_builds"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.finish_builds()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.for_run"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.for_run()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.new_generation"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.new_generation()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.observe"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.observe()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.probabilities"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.probabilities</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.submitted"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.submitted()</span></code></a></li>
+<li class="toctree-l9"><a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.update"><code class="docutils literal notranslate"><span class="pre">AdaptiveRecipes.update()</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.adaptive_recipes.COUNTS"><code class="docutils literal notranslate"><span class="pre">COUNTS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.adaptive_recipes.PROBABILITIES"><code class="docutils literal notranslate"><span class="pre">PROBABILITIES</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.tools.adaptive_recipes.recipe_probabilities"><code class="docutils literal notranslate"><span class="pre">recipe_probabilities()</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.annealing.html">alframework.tools.annealing module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.atom_order.html">alframework.tools.atom_order module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.batching.html">alframework.tools.batching module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.bootstrap.html">alframework.tools.bootstrap module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.builder_outputs.html">alframework.tools.builder_outputs module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.builder_preview.html">alframework.tools.builder_preview module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.capabilities.html">alframework.tools.capabilities module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.capacity.html">alframework.tools.capacity module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.cohorts.html">alframework.tools.cohorts module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.config.html">alframework.tools.config module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.config_keys.html">alframework.tools.config_keys module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.data_shards.html">alframework.tools.data_shards module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.elements.html">alframework.tools.elements module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.ensemble_training.html">alframework.tools.ensemble_training module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.environment_cover.html">alframework.tools.environment_cover module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.excited_state_schema.html">alframework.tools.excited_state_schema module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.farthest_point.html">alframework.tools.farthest_point module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.files.html">alframework.tools.files module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.force_screen.html">alframework.tools.force_screen module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.gap_seeking.html">alframework.tools.gap_seeking module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.geometry.html">alframework.tools.geometry module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.gpu.html">alframework.tools.gpu module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.h5_parallel.html">alframework.tools.h5_parallel module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_arrays.html">alframework.tools.label_arrays module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_hdf5.html">alframework.tools.label_hdf5 module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_parts.html">alframework.tools.label_parts module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_settings.html">alframework.tools.label_settings module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_sources.html">alframework.tools.label_sources module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.label_validation.html">alframework.tools.label_validation module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.labeling_coordinator.html">alframework.tools.labeling_coordinator module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.legacy_ani.html">alframework.tools.legacy_ani module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.loop_timing.html">alframework.tools.loop_timing module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.memory.html">alframework.tools.memory module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.memory_sampler.html">alframework.tools.memory_sampler module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.molecular_topology.html">alframework.tools.molecular_topology module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.molecules.html">alframework.tools.molecules module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.ntk_scores.html">alframework.tools.ntk_scores module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.parsl_tasks.html">alframework.tools.parsl_tasks module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.plot_style.html">alframework.tools.plot_style module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.plotting.html">alframework.tools.plotting module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.preflight.html">alframework.tools.preflight module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.probes.html">alframework.tools.probes module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.progress_plots.html">alframework.tools.progress_plots module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.provenance.html">alframework.tools.provenance module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.qm_descent.html">alframework.tools.qm_descent module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.restarts.html">alframework.tools.restarts module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.retraining.html">alframework.tools.retraining module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.revisit_frames.html">alframework.tools.revisit_frames module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.run_records.html">alframework.tools.run_records module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.run_report.html">alframework.tools.run_report module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.sampled_frames.html">alframework.tools.sampled_frames module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.sampler_coordinator.html">alframework.tools.sampler_coordinator module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.sampling_windows.html">alframework.tools.sampling_windows module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.scaling.html">alframework.tools.scaling module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.screen_audit.html">alframework.tools.screen_audit module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.serialization.html">alframework.tools.serialization module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.sizing.html">alframework.tools.sizing module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.species.html">alframework.tools.species module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.species_checks.html">alframework.tools.species_checks module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.splits.html">alframework.tools.splits module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.structure_features.html">alframework.tools.structure_features module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.surface_screen.html">alframework.tools.surface_screen module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.task_failure_cleanup.html">alframework.tools.task_failure_cleanup module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.task_timeline.html">alframework.tools.task_timeline module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.tasks.html">alframework.tools.tasks module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.tools.html">alframework.tools.tools module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.training_results.html">alframework.tools.training_results module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.trajectory_summary.html">alframework.tools.trajectory_summary module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.velocities.html">alframework.tools.velocities module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.tools.worker_setup.html">alframework.tools.worker_setup module</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l4"><a class="reference internal" href="alframework.html#submodules">Submodules</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../license.html">License</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">ALF</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="modules.html">alframework</a></li>
+          <li class="breadcrumb-item"><a href="alframework.html">alframework package</a></li>
+          <li class="breadcrumb-item"><a href="alframework.tools.html">alframework.tools package</a></li>
+      <li class="breadcrumb-item active">alframework.tools.adaptive_recipes module</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/api_documentation/alframework.tools.adaptive_recipes.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul><div class="rst-breadcrumbs-buttons" role="navigation" aria-label="Sequential page navigation">
+        <a href="alframework.tools.html" class="btn btn-neutral float-left" title="alframework.tools package" accesskey="p"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="alframework.tools.annealing.html" class="btn btn-neutral float-right" title="alframework.tools.annealing module" accesskey="n">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+  </div>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+<div class="admonition warning alf-development-banner">
+  <p class="admonition-title">Development docs</p>
+  <p>These pages describe the development branch, which may include features that aren't released yet.
+  The docs for the released version are at <a href="https://lanl.github.io/ALF/">https://lanl.github.io/ALF/</a>.</p>
+</div>
+
+           <div itemprop="articleBody">
+             
+  <section id="module-alframework.tools.adaptive_recipes">
+<span id="alframework-tools-adaptive-recipes-module"></span><h1>alframework.tools.adaptive_recipes module<a class="headerlink" href="#module-alframework.tools.adaptive_recipes" title="Link to this heading"></a></h1>
+<p>The coordinator’s side of adaptive builder choices: how often each recipe’s structures yield frames to label.</p>
+<p>For a task that declares <code class="docutils literal notranslate"><span class="pre">adaptive_recipes</span></code>, such as
+<a class="reference internal" href="alframework.builders.adaptive_builder.html#alframework.builders.adaptive_builder.adaptive_builder_task" title="alframework.builders.adaptive_builder.adaptive_builder_task"><code class="xref py py-func docutils literal notranslate"><span class="pre">alframework.builders.adaptive_builder.adaptive_builder_task()</span></code></a>, the coordinator tracks two counts per
+recipe or per level of each factor.</p>
+<ul class="simple">
+<li><p><strong>trials</strong>: structures drawn for it whose outcome is known: their trajectory came back, however it ended, or their
+builder or sampler task failed;</p></li>
+<li><p><strong>labels</strong>: frames selected for QM, whether a trajectory’s first uncertain frame or a cohort’s selection.</p></li>
+</ul>
+<p>Failures count because a recipe that fails gives no labels for its draws: left out, it would keep the rate of a recipe
+never tried and be drawn more often than the recipes that work. A task lost with its worker or allocation says nothing
+about its recipes and isn’t counted. Neither is the bootstrap, whose draws keep the starting shares so that a
+restarted finite bootstrap builds the same structures.</p>
+<p>A structure built from several factors’ levels counts for each of them. With <em>s_i</em> the fraction of the configured
+<code class="docutils literal notranslate"><span class="pre">share</span></code> values that recipe <em>i</em> (or a factor’s level <em>i</em>) holds, it is then drawn with probability:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">r_i</span> <span class="o">=</span> <span class="p">(</span><span class="n">labels_i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">trials_i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+<span class="n">p_i</span> <span class="o">=</span> <span class="n">adaptive_fraction</span> <span class="o">*</span> <span class="n">s_i</span> <span class="n">r_i</span> <span class="o">/</span> <span class="n">sum_j</span> <span class="n">s_j</span> <span class="n">r_j</span> <span class="o">+</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">adaptive_fraction</span><span class="p">)</span> <span class="o">*</span> <span class="n">s_i</span>
+</pre></div>
+</div>
+<p>The sum runs over the recipes, or over that factor’s levels. A recipe whose structures yield more labels is built
+more often, and every recipe keeps at least <code class="docutils literal notranslate"><span class="pre">1</span> <span class="pre">-</span> <span class="pre">adaptive_fraction</span></code> of its starting share. A recipe that starts from
+sampled frames (<a class="reference internal" href="alframework.tools.revisit_frames.html#module-alframework.tools.revisit_frames" title="alframework.tools.revisit_frames"><code class="xref py py-mod docutils literal notranslate"><span class="pre">alframework.tools.revisit_frames</span></code></a>) has probability 0 while the current model has none to start
+from, and the others share its draws. When a new model is promoted, every count is multiplied by <code class="docutils literal notranslate"><span class="pre">adaptive_memory</span></code>:
+outcomes under an older model say less about the new one.</p>
+<p>The counts and probabilities live in the status file, as <code class="docutils literal notranslate"><span class="pre">adaptive_recipe_counts</span></code> (<code class="docutils literal notranslate"><span class="pre">{recipe:</span> <span class="pre">[labels,</span> <span class="pre">trials]}</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">{factor:</span> <span class="pre">{level:</span> <span class="pre">[labels,</span> <span class="pre">trials]}}</span></code>) and <code class="docutils literal notranslate"><span class="pre">adaptive_recipe_probabilities</span></code> (<code class="docutils literal notranslate"><span class="pre">{recipe:</span> <span class="pre">p}</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">{factor:</span> <span class="pre">{level:</span> <span class="pre">p}}</span></code>), so a restart carries on from them, and builder tasks read the probabilities from there.</p>
+<dl class="py class">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">AdaptiveRecipes</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">counts</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes" title="Link to this definition"></a></dt>
+<dd><p>Bases: <code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></p>
+<p>Counts and probabilities of a run’s builder recipes, or of each factor’s levels.</p>
+<dl class="py property">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.counts">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">counts</span></span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.counts" title="Link to this definition"></a></dt>
+<dd><p>The counts as the status holds them.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.describe">
+<span class="sig-name descname"><span class="pre">describe</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.describe" title="Link to this definition"></a></dt>
+<dd><p>One line: each recipe’s (or level’s) probability, and its labels and trials, older generations counting
+less.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.finish_builds">
+<span class="sig-name descname"><span class="pre">finish_builds</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">queue</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">results</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">count</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.finish_builds" title="Link to this definition"></a></dt>
+<dd><p>Count the structures that the builder tasks just harvested from <code class="docutils literal notranslate"><span class="pre">queue</span></code> didn’t build as trials, unless
+<code class="docutils literal notranslate"><span class="pre">count</span></code> is false.</p>
+<p><code class="docutils literal notranslate"><span class="pre">results</span></code> are the harvested outputs. Returns how many structures are missing from the tasks that returned,
+and reports the first of them for each recipe: <code class="docutils literal notranslate"><span class="pre">queue</span></code> already logs and counts the tasks that failed.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.for_run">
+<span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">for_run</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_task</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">status</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">master_config</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">revisit_frames</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.for_run" title="Link to this definition"></a></dt>
+<dd><p>The run’s recipes, restored from <code class="docutils literal notranslate"><span class="pre">status</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code> for a builder that doesn’t declare
+<code class="docutils literal notranslate"><span class="pre">adaptive_recipes</span></code>. <code class="docutils literal notranslate"><span class="pre">revisit_frames</span></code> is as for <a class="reference internal" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.update" title="alframework.tools.adaptive_recipes.AdaptiveRecipes.update"><code class="xref py py-meth docutils literal notranslate"><span class="pre">update()</span></code></a>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.new_generation">
+<span class="sig-name descname"><span class="pre">new_generation</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.new_generation" title="Link to this definition"></a></dt>
+<dd><p>A new model was promoted: older outcomes count <code class="docutils literal notranslate"><span class="pre">adaptive_memory</span></code> as much.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.observe">
+<span class="sig-name descname"><span class="pre">observe</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">sampler_results</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">labeled_frames</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cohort_status</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">failed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.observe" title="Link to this definition"></a></dt>
+<dd><p>Credit each cohort’s trials and selections together when it closes.</p>
+<p><code class="docutils literal notranslate"><span class="pre">failed</span></code> are the structures of sampler tasks that failed through their own error.</p>
+<p>A new model can be promoted before the last trajectory finishes. Keep only the recipe names of pending
+trials so that a promotion never discounts the denominator before the numerator arrives.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.probabilities">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">probabilities</span></span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.probabilities" title="Link to this definition"></a></dt>
+<dd><p>The probabilities as the status holds them.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.submitted">
+<span class="sig-name descname"><span class="pre">submitted</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">task</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">moleculeids</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.submitted" title="Link to this definition"></a></dt>
+<dd><p>Keep what a builder <code class="docutils literal notranslate"><span class="pre">task</span></code> draws from, to tell the recipes of the structures it doesn’t build.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.AdaptiveRecipes.update">
+<span class="sig-name descname"><span class="pre">update</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">status</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">revisit_frames</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.AdaptiveRecipes.update" title="Link to this definition"></a></dt>
+<dd><p>Read the recipes or factors from the current builder configuration and write counts and probabilities to
+<code class="docutils literal notranslate"><span class="pre">status</span></code>. <code class="docutils literal notranslate"><span class="pre">revisit_frames</span></code> are the run’s <a class="reference internal" href="alframework.tools.revisit_frames.html#alframework.tools.revisit_frames.RevisitFrames" title="alframework.tools.revisit_frames.RevisitFrames"><code class="xref py py-class docutils literal notranslate"><span class="pre">RevisitFrames</span></code></a>, if a
+recipe starts from them.</p>
+<p>A recipe, factor or level added by an edit starts with no counts; a removed one is dropped.</p>
+</dd></dl>
+
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.COUNTS">
+<span class="sig-name descname"><span class="pre">COUNTS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">'adaptive_recipe_counts'</span></span><a class="headerlink" href="#alframework.tools.adaptive_recipes.COUNTS" title="Link to this definition"></a></dt>
+<dd><p>Accepted frame and trial counts in the run status.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.PROBABILITIES">
+<span class="sig-name descname"><span class="pre">PROBABILITIES</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">'adaptive_recipe_probabilities'</span></span><a class="headerlink" href="#alframework.tools.adaptive_recipes.PROBABILITIES" title="Link to this definition"></a></dt>
+<dd><p>Draw probabilities passed from the run status to builder tasks.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.tools.adaptive_recipes.recipe_probabilities">
+<span class="sig-name descname"><span class="pre">recipe_probabilities</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">recipes</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">counts</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">adaptive_fraction</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">idle</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.tools.adaptive_recipes.recipe_probabilities" title="Link to this definition"></a></dt>
+<dd><p>Each recipe’s probability from its share and <code class="docutils literal notranslate"><span class="pre">[labels,</span> <span class="pre">trials]</span></code> counts (see the module description), 0 for the
+<code class="docutils literal notranslate"><span class="pre">idle</span></code> ones.</p>
+</dd></dl>
+
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="alframework.tools.html" class="btn btn-neutral float-left" title="alframework.tools package" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="alframework.tools.annealing.html" class="btn btn-neutral float-right" title="alframework.tools.annealing module" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023, ALF Team.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

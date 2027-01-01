@@ -1,0 +1,7 @@
+alframework.samplers.batched\_loaders module
+============================================
+
+.. automodule:: alframework.samplers.batched_loaders
+   :members:
+   :show-inheritance:
+   :undoc-members:

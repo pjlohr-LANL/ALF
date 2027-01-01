@@ -1,0 +1,511 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>alframework.builders.adaptive_builder module &mdash; ALF 0.2.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=51f05bf2" />
+
+  
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=95e61db4"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="alframework.builders.builders module" href="alframework.builders.builders.html" />
+    <link rel="prev" title="alframework.builders package" href="alframework.builders.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html" class="icon icon-home">
+            ALF
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Getting Started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/what_is_alf.html">What Is ALF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/how_active_learning_works.html">How Active Learning Works</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/first_cluster_run.html">Your First Cluster Run</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/your_own_system.html">Adapting ALF To Your System</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/troubleshooting.html">Troubleshooting</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">The Active-Learning Loop</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/configuration.html">Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/builders.html">Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/samplers.html">Samplers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/acquisition.html">Acquisition</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/uncertainty_sources.html">Uncertainty Sources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/ml_interfaces.html">ML Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/qm_interfaces.html">QM Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/monitoring.html">Monitoring A Run</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Extended Workflows</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/excited_states.html">Excited States</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/teacher_student.html">Teacher–Student Labeling (Distillation)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/fine_tuning.html">Fine-Tuning Existing Models With ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Running On Clusters</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/parsl.html">Parsl And HPC Execution</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/batching.html">Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/gpu_sizing.html">Sizing GPU Use</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/running_at_scale.html">Running At Scale</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Adding Your Own Code</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/extending.html">Extending ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/units.html">Units And Property Conversion</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../user_guide/glossary.html">Glossary</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../changelog.html">ALF Changelog</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Ground State</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/simple_water.html">Simple Water</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/simple_water_multi_builder.html">Simple Water With Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/hessian_workflows.html">Curvature Scoring And Hessian Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/periodic_water.html">Periodic Water With PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/periodic_polymer_lammps.html">Periodic Polymer With LAMMPS Dynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/polymer_clusters.html">Polymer Clusters</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/structure_builders.html">Nanotube, Polymer And Metal Complex Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/carbonate_electrolyte.html">Carbonate Electrolyte</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/seeded_active_learning.html">Seeded Active Learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/staged_ase_qm.html">Staged QM Labeling Through ASE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/molten_salt.html">Molten Salts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/il.html">Ionic Liquids</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/uo2.html">Periodic Solids (UO2)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/reactive_sampling.html">Reactive Sampling</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/surface_adsorption.html">Surface Builder</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/atom_resolved_uncertainty.html">Uncertainty Replays</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/large_scale.html">Running On Many Nodes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Fine-Tuning</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/fine_tuning.html">Fine-Tuning A Pretrained HIPPYNN Ensemble</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/mace_fine_tuning.html">Fine-Tuning MACE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/uma_fine_tuning.html">Fine-Tuning UMA</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/surface_training.html">Train On CO/Cu(111) With UMA Or HIPPYNN</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Excited States</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/acac_excited_pyseqm.html">Excited-State Acetylacetone With PySEQM</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/cpp_excited_gpu4pyscf.html">Excited-State Cycloparaphenylene With GPU4PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/molecular_excited_states.html">S₀ And S₁ Surfaces From A SMILES Panel</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">API Documentation</span></p>
+<ul class="current">
+<li class="toctree-l1 current"><a class="reference internal" href="modules.html">alframework</a><ul class="current">
+<li class="toctree-l2 current"><a class="reference internal" href="modules.html#shared-tools">Shared Tools</a><ul class="current">
+<li class="toctree-l3 current"><a class="reference internal" href="alframework.html">alframework package</a><ul class="current">
+<li class="toctree-l4 current"><a class="reference internal" href="alframework.html#subpackages">Subpackages</a><ul class="current">
+<li class="toctree-l5"><a class="reference internal" href="alframework.benchmark.html">alframework.benchmark package</a></li>
+<li class="toctree-l5 current"><a class="reference internal" href="alframework.builders.html">alframework.builders package</a><ul class="current">
+<li class="toctree-l6 current"><a class="reference internal" href="alframework.builders.html#submodules">Submodules</a><ul class="current">
+<li class="toctree-l7 current"><a class="current reference internal" href="#">alframework.builders.adaptive_builder module</a><ul>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.ADAPTIVE_RECIPES"><code class="docutils literal notranslate"><span class="pre">ADAPTIVE_RECIPES</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.BUILDER_KEYS"><code class="docutils literal notranslate"><span class="pre">BUILDER_KEYS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.CONFIG_KEYS"><code class="docutils literal notranslate"><span class="pre">CONFIG_KEYS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.CONTEXT_KEYS"><code class="docutils literal notranslate"><span class="pre">CONTEXT_KEYS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.DEFAULT_ADAPTATION"><code class="docutils literal notranslate"><span class="pre">DEFAULT_ADAPTATION</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.ID_KEYS"><code class="docutils literal notranslate"><span class="pre">ID_KEYS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.LEVEL_KEYS"><code class="docutils literal notranslate"><span class="pre">LEVEL_KEYS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.LOADED_KEYS"><code class="docutils literal notranslate"><span class="pre">LOADED_KEYS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.LevelDraw"><code class="docutils literal notranslate"><span class="pre">LevelDraw</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.MAX_COMBINATIONS"><code class="docutils literal notranslate"><span class="pre">MAX_COMBINATIONS</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.RECIPES"><code class="docutils literal notranslate"><span class="pre">RECIPES</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.adaptation_settings"><code class="docutils literal notranslate"><span class="pre">adaptation_settings()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.adaptive_builder_task"><code class="docutils literal notranslate"><span class="pre">adaptive_builder_task()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.allowed_combinations"><code class="docutils literal notranslate"><span class="pre">allowed_combinations()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.builder_block"><code class="docutils literal notranslate"><span class="pre">builder_block()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.check_frame_handoff"><code class="docutils literal notranslate"><span class="pre">check_frame_handoff()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.choices_by_builder"><code class="docutils literal notranslate"><span class="pre">choices_by_builder()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.current_draw"><code class="docutils literal notranslate"><span class="pre">current_draw()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.current_probabilities"><code class="docutils literal notranslate"><span class="pre">current_probabilities()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.draw_recipe"><code class="docutils literal notranslate"><span class="pre">draw_recipe()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.excluded_factors"><code class="docutils literal notranslate"><span class="pre">excluded_factors()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.exclusion_settings"><code class="docutils literal notranslate"><span class="pre">exclusion_settings()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.factor_settings"><code class="docutils literal notranslate"><span class="pre">factor_settings()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.file_settings"><code class="docutils literal notranslate"><span class="pre">file_settings()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.inner_builder"><code class="docutils literal notranslate"><span class="pre">inner_builder()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.level_settings"><code class="docutils literal notranslate"><span class="pre">level_settings()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.merged_config"><code class="docutils literal notranslate"><span class="pre">merged_config()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.recipe_settings"><code class="docutils literal notranslate"><span class="pre">recipe_settings()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.recorded_recipe"><code class="docutils literal notranslate"><span class="pre">recorded_recipe()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.revisiting_recipes"><code class="docutils literal notranslate"><span class="pre">revisiting_recipes()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.starting_shares"><code class="docutils literal notranslate"><span class="pre">starting_shares()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.validate_adaptive_builder_config"><code class="docutils literal notranslate"><span class="pre">validate_adaptive_builder_config()</span></code></a></li>
+<li class="toctree-l8"><a class="reference internal" href="#alframework.builders.adaptive_builder.wrapped_settings"><code class="docutils literal notranslate"><span class="pre">wrapped_settings()</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.builders.html">alframework.builders.builders module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.defect_crystal_builder.html">alframework.builders.defect_crystal_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.external_geometry_builder.html">alframework.builders.external_geometry_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.ligand_placement.html">alframework.builders.ligand_placement module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.metal_complex_builder.html">alframework.builders.metal_complex_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.moltensalt_builder.html">alframework.builders.moltensalt_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.nanotube_builder.html">alframework.builders.nanotube_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.point_defects.html">alframework.builders.point_defects module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.polymer_builder.html">alframework.builders.polymer_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.quantum_dot_builder.html">alframework.builders.quantum_dot_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.rdkit_condensed_phase_builder.html">alframework.builders.rdkit_condensed_phase_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.rdkit_molecules_builder.html">alframework.builders.rdkit_molecules_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.reactive_builder.html">alframework.builders.reactive_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.revisit_builder.html">alframework.builders.revisit_builder module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.rng.html">alframework.builders.rng module</a></li>
+<li class="toctree-l7"><a class="reference internal" href="alframework.builders.surface_builder.html">alframework.builders.surface_builder module</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.ml_interfaces.html">alframework.ml_interfaces package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.parsl_resource_configs.html">alframework.parsl_resource_configs package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.qm_interfaces.html">alframework.qm_interfaces package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.samplers.html">alframework.samplers package</a></li>
+<li class="toctree-l5"><a class="reference internal" href="alframework.tools.html">alframework.tools package</a></li>
+</ul>
+</li>
+<li class="toctree-l4"><a class="reference internal" href="alframework.html#submodules">Submodules</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../license.html">License</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">ALF</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="modules.html">alframework</a></li>
+          <li class="breadcrumb-item"><a href="alframework.html">alframework package</a></li>
+          <li class="breadcrumb-item"><a href="alframework.builders.html">alframework.builders package</a></li>
+      <li class="breadcrumb-item active">alframework.builders.adaptive_builder module</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/api_documentation/alframework.builders.adaptive_builder.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul><div class="rst-breadcrumbs-buttons" role="navigation" aria-label="Sequential page navigation">
+        <a href="alframework.builders.html" class="btn btn-neutral float-left" title="alframework.builders package" accesskey="p"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="alframework.builders.builders.html" class="btn btn-neutral float-right" title="alframework.builders.builders module" accesskey="n">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+  </div>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+<div class="admonition warning alf-development-banner">
+  <p class="admonition-title">Development docs</p>
+  <p>These pages describe the development branch, which may include features that aren't released yet.
+  The docs for the released version are at <a href="https://lanl.github.io/ALF/">https://lanl.github.io/ALF/</a>.</p>
+</div>
+
+           <div itemprop="articleBody">
+             
+  <section id="module-alframework.builders.adaptive_builder">
+<span id="alframework-builders-adaptive-builder-module"></span><h1>alframework.builders.adaptive_builder module<a class="headerlink" href="#module-alframework.builders.adaptive_builder" title="Link to this heading"></a></h1>
+<p>Adaptive builder choices: each structure’s builder settings come from recipes that sampling outcomes reweight.</p>
+<p><code class="docutils literal notranslate"><span class="pre">adaptive_builder_task</span></code> runs other builder tasks. Its configuration names a builder and its configuration file with
+the master configuration’s keys, <code class="docutils literal notranslate"><span class="pre">builder_task</span></code> and <code class="docutils literal notranslate"><span class="pre">builder_config_path</span></code>, and lists the choices: settings that
+replace the file’s top-level keys, as sampling windows do. A recipe can name a builder and a file of its own instead.
+ALF reads the files into <code class="docutils literal notranslate"><span class="pre">builder_config</span></code> when it loads the run’s configurations
+(<a class="reference internal" href="alframework.tools.config.html#alframework.tools.config.load_workflow_configs" title="alframework.tools.config.load_workflow_configs"><code class="xref py py-func docutils literal notranslate"><span class="pre">alframework.tools.config.load_workflow_configs()</span></code></a>), so an edit to one during a run is noticed and builder workers
+never read them. The coordinator counts, for each choice, the structures that came back
+from sampling and the frames of theirs sent to QM, and draws choices that yield more labels per structure more often
+(<a class="reference internal" href="alframework.tools.adaptive_recipes.html#module-alframework.tools.adaptive_recipes" title="alframework.tools.adaptive_recipes"><code class="xref py py-mod docutils literal notranslate"><span class="pre">alframework.tools.adaptive_recipes</span></code></a>).</p>
+<p>For one choice, name a set of recipes. For several, name the levels of each factor and optionally exclude
+combinations. Each molecule ID draws a level independently for each factor, conditional on the allowed
+combinations. A recipe or level overrides the wrapped builder’s settings. Levels of several factors merge into one
+configuration, so only recipes can name builders of their own.</p>
+<p>An ID’s choices follow from the ID, <code class="docutils literal notranslate"><span class="pre">seed</span></code> and the current probabilities, so they don’t depend on how IDs were
+grouped into tasks. Each structure records <code class="docutils literal notranslate"><span class="pre">adaptive_recipe</span></code> (the recipe’s name, or <code class="docutils literal notranslate"><span class="pre">{factor:</span> <span class="pre">level}</span></code>) and
+<code class="docutils literal notranslate"><span class="pre">adaptive_recipe_probability</span></code>, the probability of drawing it. When the wrapped builder raises for one choice, the
+task still returns what the others built, and the coordinator draws the missing IDs’ choices again to count them.</p>
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.ADAPTIVE_RECIPES">
+<span class="sig-name descname"><span class="pre">ADAPTIVE_RECIPES</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">'adaptive_recipes'</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.ADAPTIVE_RECIPES" title="Link to this definition"></a></dt>
+<dd><p>Capability that turns on feedback in the coordinator.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.BUILDER_KEYS">
+<span class="sig-name descname"><span class="pre">BUILDER_KEYS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">('builder_task',</span> <span class="pre">'builder_config_path')</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.BUILDER_KEYS" title="Link to this definition"></a></dt>
+<dd><p>The settings that name a builder and its configuration file, as in the master configuration.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.CONFIG_KEYS">
+<span class="sig-name descname"><span class="pre">CONFIG_KEYS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">('builder_task',</span> <span class="pre">'builder_config_path',</span> <span class="pre">'recipes',</span> <span class="pre">'factors',</span> <span class="pre">'exclude',</span> <span class="pre">'adaptive_fraction',</span> <span class="pre">'adaptive_memory',</span> <span class="pre">'seed')</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.CONFIG_KEYS" title="Link to this definition"></a></dt>
+<dd><p>Top-level builder settings.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.CONTEXT_KEYS">
+<span class="sig-name descname"><span class="pre">CONTEXT_KEYS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">('master_directory',</span> <span class="pre">'current_model_id',</span> <span class="pre">'h5_path',</span> <span class="pre">'current_h5_id',</span> <span class="pre">'earlier_molecule_ids',</span> <span class="pre">'status_path')</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.CONTEXT_KEYS" title="Link to this definition"></a></dt>
+<dd><p>Context shared with the wrapped builder.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.DEFAULT_ADAPTATION">
+<span class="sig-name descname"><span class="pre">DEFAULT_ADAPTATION</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">{'adaptive_fraction':</span> <span class="pre">0.8,</span> <span class="pre">'adaptive_memory':</span> <span class="pre">0.5,</span> <span class="pre">'seed':</span> <span class="pre">0}</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.DEFAULT_ADAPTATION" title="Link to this definition"></a></dt>
+<dd><p>How the choices adapt, with the defaults.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.ID_KEYS">
+<span class="sig-name descname"><span class="pre">ID_KEYS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">('moleculeid',</span> <span class="pre">'moleculeids',</span> <span class="pre">'builder_config')</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.ID_KEYS" title="Link to this definition"></a></dt>
+<dd><p>What an inner builder can take besides its configuration’s keys.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.LEVEL_KEYS">
+<span class="sig-name descname"><span class="pre">LEVEL_KEYS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">('share',</span> <span class="pre">'settings')</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.LEVEL_KEYS" title="Link to this definition"></a></dt>
+<dd><p>Settings shared by recipes and factor levels. Recipes also take BUILDER_KEYS.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.LOADED_KEYS">
+<span class="sig-name descname"><span class="pre">LOADED_KEYS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">('builder_config',</span> <span class="pre">'builder_config_dir')</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.LOADED_KEYS" title="Link to this definition"></a></dt>
+<dd><p>What loading the configuration adds beside <code class="docutils literal notranslate"><span class="pre">builder_config_path</span></code>.</p>
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.LevelDraw">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">LevelDraw</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">probabilities</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">exclusions</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">seed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.LevelDraw" title="Link to this definition"></a></dt>
+<dd><p>Bases: <code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></p>
+<p>Draws each molecule ID’s level of every factor, never an excluded combination.</p>
+<p>A factor no exclusion names draws its level from its own hash of the ID; a <code class="docutils literal notranslate"><span class="pre">recipes</span></code> configuration’s draw is
+<a class="reference internal" href="#alframework.builders.adaptive_builder.draw_recipe" title="alframework.builders.adaptive_builder.draw_recipe"><code class="xref py py-func docutils literal notranslate"><span class="pre">draw_recipe()</span></code></a>’s. The factors exclusions name draw one of their allowed combinations together, each as likely
+as the product of its levels’ probabilities.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.MAX_COMBINATIONS">
+<span class="sig-name descname"><span class="pre">MAX_COMBINATIONS</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">100000</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.MAX_COMBINATIONS" title="Link to this definition"></a></dt>
+<dd><p>Bound the enumerations for exclusion draws and for validation by a wrapped builder.</p>
+</dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.RECIPES">
+<span class="sig-name descname"><span class="pre">RECIPES</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">''</span></span><a class="headerlink" href="#alframework.builders.adaptive_builder.RECIPES" title="Link to this definition"></a></dt>
+<dd><p>A <code class="docutils literal notranslate"><span class="pre">recipes</span></code> configuration is one factor with this name, which no named factor can have.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.adaptation_settings">
+<span class="sig-name descname"><span class="pre">adaptation_settings</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.adaptation_settings" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">adaptive_fraction</span></code>, <code class="docutils literal notranslate"><span class="pre">adaptive_memory</span></code> and <code class="docutils literal notranslate"><span class="pre">seed</span></code>, checked, with their defaults.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.adaptive_builder_task">
+<span class="sig-name descname"><span class="pre">adaptive_builder_task</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">moleculeid</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">moleculeids</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">builder_config</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">adaptive_recipe_probabilities</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">master_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">current_model_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">h5_path</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">current_h5_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">earlier_molecule_ids</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">status_path</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.adaptive_builder_task" title="Link to this definition"></a></dt>
+<dd><p>Build each molecule ID with the recipe, or the level of every factor, it draws, through that choice’s
+builder.</p>
+<p><code class="docutils literal notranslate"><span class="pre">adaptive_recipe_probabilities</span></code> comes from the coordinator’s status; without it, the starting shares apply. An
+error in the wrapped builder costs only the structures of that call, and is raised when no other call built any.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.allowed_combinations">
+<span class="sig-name descname"><span class="pre">allowed_combinations</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">probabilities</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">constrained</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">exclusions</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.allowed_combinations" title="Link to this definition"></a></dt>
+<dd><p>The <code class="docutils literal notranslate"><span class="pre">constrained</span></code> factors’ combinations that no exclusion matches, in sorted order, with their shares.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.builder_block">
+<span class="sig-name descname"><span class="pre">builder_block</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">drawn</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">factors</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.builder_block" title="Link to this definition"></a></dt>
+<dd><p>What names the builder of the <code class="docutils literal notranslate"><span class="pre">drawn</span></code> levels: the recipe, when it has a builder of its own, else
+<code class="docutils literal notranslate"><span class="pre">builder_config</span></code>.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.check_frame_handoff">
+<span class="sig-name descname"><span class="pre">check_frame_handoff</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">master_config</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.check_frame_handoff" title="Link to this definition"></a></dt>
+<dd><p>Adaptive draws need the sampler’s recipe metadata on the coordinator.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.choices_by_builder">
+<span class="sig-name descname"><span class="pre">choices_by_builder</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">factors</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.choices_by_builder" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">[(block,</span> <span class="pre">factors)]</span></code>: each block that names a builder (<a class="reference internal" href="#alframework.builders.adaptive_builder.builder_block" title="alframework.builders.adaptive_builder.builder_block"><code class="xref py py-func docutils literal notranslate"><span class="pre">builder_block()</span></code></a>), with the choices it builds.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.current_draw">
+<span class="sig-name descname"><span class="pre">current_draw</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">probabilities</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.current_draw" title="Link to this definition"></a></dt>
+<dd><p>The <a class="reference internal" href="#alframework.builders.adaptive_builder.LevelDraw" title="alframework.builders.adaptive_builder.LevelDraw"><code class="xref py py-class docutils literal notranslate"><span class="pre">LevelDraw</span></code></a> of a builder task given <code class="docutils literal notranslate"><span class="pre">probabilities</span></code> (see <a class="reference internal" href="#alframework.builders.adaptive_builder.current_probabilities" title="alframework.builders.adaptive_builder.current_probabilities"><code class="xref py py-func docutils literal notranslate"><span class="pre">current_probabilities()</span></code></a>).</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.current_probabilities">
+<span class="sig-name descname"><span class="pre">current_probabilities</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">factors</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">probabilities</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">idle</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.current_probabilities" title="Link to this definition"></a></dt>
+<dd><p>Per factor, the coordinator’s probabilities when they cover exactly its levels, else its starting shares
+without the <code class="docutils literal notranslate"><span class="pre">idle</span></code> levels (in a preview, and in the loop pass after an edit adds or removes a level).</p>
+<p><code class="docutils literal notranslate"><span class="pre">probabilities</span></code> is as the status holds it: <code class="docutils literal notranslate"><span class="pre">{recipe:</span> <span class="pre">p}</span></code> for recipes, <code class="docutils literal notranslate"><span class="pre">{factor:</span> <span class="pre">{level:</span> <span class="pre">p}}</span></code> for factors.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.draw_recipe">
+<span class="sig-name descname"><span class="pre">draw_recipe</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">moleculeid</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">probabilities</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">seed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.draw_recipe" title="Link to this definition"></a></dt>
+<dd><p>The recipe molecule <code class="docutils literal notranslate"><span class="pre">moleculeid</span></code> builds, from a hash of the ID and seed against the cumulative
+probabilities.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.excluded_factors">
+<span class="sig-name descname"><span class="pre">excluded_factors</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">exclusions</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.excluded_factors" title="Link to this definition"></a></dt>
+<dd><p>The factors <code class="docutils literal notranslate"><span class="pre">exclude</span></code> names, drawn together.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.exclusion_settings">
+<span class="sig-name descname"><span class="pre">exclusion_settings</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">factors</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.exclusion_settings" title="Link to this definition"></a></dt>
+<dd><p>The <code class="docutils literal notranslate"><span class="pre">exclude</span></code> entries as <code class="docutils literal notranslate"><span class="pre">[{factor:</span> <span class="pre">{levels}}]</span></code>, checked against <code class="docutils literal notranslate"><span class="pre">factors</span></code>.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.factor_settings">
+<span class="sig-name descname"><span class="pre">factor_settings</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.factor_settings" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">{factor:</span> <span class="pre">{level:</span> <span class="pre">{&quot;share&quot;:</span> <span class="pre">s,</span> <span class="pre">&quot;settings&quot;:</span> <span class="pre">{...}}}}</span></code>, checked; <code class="docutils literal notranslate"><span class="pre">recipes</span></code> are one factor, named <code class="docutils literal notranslate"><span class="pre">''</span></code>.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.file_settings">
+<span class="sig-name descname"><span class="pre">file_settings</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">block</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.file_settings" title="Link to this definition"></a></dt>
+<dd><p>The settings read from <code class="docutils literal notranslate"><span class="pre">block</span></code>’s <code class="docutils literal notranslate"><span class="pre">builder_config_path</span></code>, or none without one.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.inner_builder">
+<span class="sig-name descname"><span class="pre">inner_builder</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">block</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.inner_builder" title="Link to this definition"></a></dt>
+<dd><p>The builder task that <code class="docutils literal notranslate"><span class="pre">block</span></code> names.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.level_settings">
+<span class="sig-name descname"><span class="pre">level_settings</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">levels</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">noun</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">missing</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">own_builders</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.level_settings" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">{name:</span> <span class="pre">{&quot;share&quot;:</span> <span class="pre">s,</span> <span class="pre">&quot;settings&quot;:</span> <span class="pre">{...}}}</span></code>, checked, with the default share 1 and no settings.</p>
+<p><code class="docutils literal notranslate"><span class="pre">noun</span></code> names a level in errors (“recipe”, “factor ‘cell’ level”); <code class="docutils literal notranslate"><span class="pre">missing</span></code> is the error for no levels. With
+<code class="docutils literal notranslate"><span class="pre">own_builders</span></code>, a level can name a builder, whose keys are kept too.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.merged_config">
+<span class="sig-name descname"><span class="pre">merged_config</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">drawn</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">factors</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">master_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.merged_config" title="Link to this definition"></a></dt>
+<dd><p>The configuration of the builder that builds the <code class="docutils literal notranslate"><span class="pre">drawn</span></code> levels (<code class="docutils literal notranslate"><span class="pre">{factor:</span> <span class="pre">level}</span></code>): its file’s settings,
+with each level’s settings replacing its keys.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">master_directory</span></code>, a level’s <code class="docutils literal notranslate"><span class="pre">*dir</span></code> and <code class="docutils literal notranslate"><span class="pre">*path</span></code> keys resolve as a configuration file’s top-level keys
+do. Each level’s are resolved before they replace the file’s, whose <code class="docutils literal notranslate"><span class="pre">*path</span></code> would otherwise win over a level’s
+<code class="docutils literal notranslate"><span class="pre">*dir</span></code>.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.recipe_settings">
+<span class="sig-name descname"><span class="pre">recipe_settings</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.recipe_settings" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">{name:</span> <span class="pre">{&quot;share&quot;:</span> <span class="pre">s,</span> <span class="pre">&quot;settings&quot;:</span> <span class="pre">{...}}}</span></code> from <code class="docutils literal notranslate"><span class="pre">recipes</span></code>, checked, with the builder a recipe names.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.recorded_recipe">
+<span class="sig-name descname"><span class="pre">recorded_recipe</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">drawn</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.recorded_recipe" title="Link to this definition"></a></dt>
+<dd><p>How <code class="docutils literal notranslate"><span class="pre">adaptive_recipe</span></code> records the <code class="docutils literal notranslate"><span class="pre">drawn</span></code> levels: a recipe’s name, or <code class="docutils literal notranslate"><span class="pre">{factor:</span> <span class="pre">level}</span></code>.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.revisiting_recipes">
+<span class="sig-name descname"><span class="pre">revisiting_recipes</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">factors</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.revisiting_recipes" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">{name:</span> <span class="pre">settings}</span></code> of the recipes whose builder starts from sampled frames, so they can’t build before there
+are any.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.starting_shares">
+<span class="sig-name descname"><span class="pre">starting_shares</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">recipes</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">idle</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.starting_shares" title="Link to this definition"></a></dt>
+<dd><p>Each recipe’s (or level’s) fraction of the configured shares. The <code class="docutils literal notranslate"><span class="pre">idle</span></code> ones, which can’t build yet, get 0.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.validate_adaptive_builder_config">
+<span class="sig-name descname"><span class="pre">validate_adaptive_builder_config</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">master_config</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.validate_adaptive_builder_config" title="Link to this definition"></a></dt>
+<dd><p>Check the choices, exclusions and adaptation settings, and that each builder can run with every combination of
+the choices it builds.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="alframework.builders.adaptive_builder.wrapped_settings">
+<span class="sig-name descname"><span class="pre">wrapped_settings</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">builder_config</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#alframework.builders.adaptive_builder.wrapped_settings" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">[(task,</span> <span class="pre">settings)]</span></code>: the builder task of each recipe with the settings it gets, or the builder of all
+factors with every setting that their levels give it.</p>
+</dd></dl>
+
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="alframework.builders.html" class="btn btn-neutral float-left" title="alframework.builders package" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="alframework.builders.builders.html" class="btn btn-neutral float-right" title="alframework.builders.builders module" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023, ALF Team.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

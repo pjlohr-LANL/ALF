@@ -1,0 +1,7 @@
+alframework.ml\_interfaces.hippynn.hessian module
+=================================================
+
+.. automodule:: alframework.ml_interfaces.hippynn.hessian
+   :members:
+   :show-inheritance:
+   :undoc-members:

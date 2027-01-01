@@ -1,0 +1,7 @@
+alframework.tools.qm\_descent module
+====================================
+
+.. automodule:: alframework.tools.qm_descent
+   :members:
+   :show-inheritance:
+   :undoc-members:

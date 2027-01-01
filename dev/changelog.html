@@ -1,0 +1,1212 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ALF Changelog &mdash; ALF 0.2.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/custom.css?v=51f05bf2" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=95e61db4"></script>
+      <script src="_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Simple Water" href="examples/simple_water.html" />
+    <link rel="prev" title="Glossary" href="user_guide/glossary.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            ALF
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Getting Started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="getting_started/what_is_alf.html">What Is ALF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="getting_started/how_active_learning_works.html">How Active Learning Works</a></li>
+<li class="toctree-l1"><a class="reference internal" href="getting_started/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="getting_started/quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="getting_started/first_cluster_run.html">Your First Cluster Run</a></li>
+<li class="toctree-l1"><a class="reference internal" href="getting_started/your_own_system.html">Adapting ALF To Your System</a></li>
+<li class="toctree-l1"><a class="reference internal" href="getting_started/troubleshooting.html">Troubleshooting</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">The Active-Learning Loop</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/configuration.html">Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/builders.html">Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/samplers.html">Samplers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/acquisition.html">Acquisition</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/uncertainty_sources.html">Uncertainty Sources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/ml_interfaces.html">ML Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/qm_interfaces.html">QM Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/monitoring.html">Monitoring A Run</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Extended Workflows</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/excited_states.html">Excited States</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/teacher_student.html">Teacher–Student Labeling (Distillation)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/fine_tuning.html">Fine-Tuning Existing Models With ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Running On Clusters</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/parsl.html">Parsl And HPC Execution</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/batching.html">Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/gpu_sizing.html">Sizing GPU Use</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/running_at_scale.html">Running At Scale</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Adding Your Own Code</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/extending.html">Extending ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="user_guide/units.html">Units And Property Conversion</a></li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide/glossary.html">Glossary</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">ALF Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#unreleased">Unreleased</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#breaking-changes">Breaking Changes</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#python-and-model-dependencies">Python And Model Dependencies</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#existing-labels-and-electronic-states">Existing Labels And Electronic States</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#starting-structures-and-example-settings">Starting Structures And Example Settings</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#hippynn-training">HIPPYNN Training</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#teachers-and-fine-tuning">Teachers And Fine-Tuning</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#ntk-bases-and-force-scores">NTK Bases And Force Scores</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#sampling-and-run-completion">Sampling And Run Completion</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#hessian-labels-and-checkpoints">Hessian Labels And Checkpoints</a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="#upgrading-your-environment">Upgrading Your Environment</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#improvements">Improvements</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#selecting-training-data">Selecting Training Data</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#training-targets-and-periodic-stress">Training Targets And Periodic Stress</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#batched-sampling">Batched Sampling</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#building-and-labeling-structures">Building And Labeling Structures</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#run-diagnostics-and-tests">Run Diagnostics And Tests</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#curvature-scoring-and-hessian-training">Curvature Scoring And Hessian Training</a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="#bug-fixes">Bug Fixes</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#startup-storage-and-restarts">Startup, Storage And Restarts</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#builders-and-reaction-paths">Builders And Reaction Paths</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#pyscf-gpu4pyscf-and-pyseqm">PySCF, GPU4PySCF And PySEQM</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#vasp-and-quantum-espresso">VASP And Quantum ESPRESSO</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#sampling-and-uncertainty">Sampling And Uncertainty</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#lammps">LAMMPS</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#model-training-and-checkpoints">Model Training And Checkpoints</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Ground State</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="examples/simple_water.html">Simple Water</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/simple_water_multi_builder.html">Simple Water With Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/hessian_workflows.html">Curvature Scoring And Hessian Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/periodic_water.html">Periodic Water With PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/periodic_polymer_lammps.html">Periodic Polymer With LAMMPS Dynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/polymer_clusters.html">Polymer Clusters</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/structure_builders.html">Nanotube, Polymer And Metal Complex Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/carbonate_electrolyte.html">Carbonate Electrolyte</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/seeded_active_learning.html">Seeded Active Learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/staged_ase_qm.html">Staged QM Labeling Through ASE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/molten_salt.html">Molten Salts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/il.html">Ionic Liquids</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/uo2.html">Periodic Solids (UO2)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/reactive_sampling.html">Reactive Sampling</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/surface_adsorption.html">Surface Builder</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/atom_resolved_uncertainty.html">Uncertainty Replays</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/large_scale.html">Running On Many Nodes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Fine-Tuning</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="examples/fine_tuning.html">Fine-Tuning A Pretrained HIPPYNN Ensemble</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/mace_fine_tuning.html">Fine-Tuning MACE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/uma_fine_tuning.html">Fine-Tuning UMA</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/surface_training.html">Train On CO/Cu(111) With UMA Or HIPPYNN</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Excited States</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="examples/acac_excited_pyseqm.html">Excited-State Acetylacetone With PySEQM</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/cpp_excited_gpu4pyscf.html">Excited-State Cycloparaphenylene With GPU4PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/molecular_excited_states.html">S₀ And S₁ Surfaces From A SMILES Panel</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">API Documentation</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="api_documentation/modules.html">alframework</a></li>
+<li class="toctree-l1"><a class="reference internal" href="license.html">License</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">ALF</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">ALF Changelog</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/changelog.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul><div class="rst-breadcrumbs-buttons" role="navigation" aria-label="Sequential page navigation">
+        <a href="user_guide/glossary.html" class="btn btn-neutral float-left" title="Glossary" accesskey="p"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="examples/simple_water.html" class="btn btn-neutral float-right" title="Simple Water" accesskey="n">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+  </div>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+<div class="admonition warning alf-development-banner">
+  <p class="admonition-title">Development docs</p>
+  <p>These pages describe the development branch, which may include features that aren't released yet.
+  The docs for the released version are at <a href="https://lanl.github.io/ALF/">https://lanl.github.io/ALF/</a>.</p>
+</div>
+
+           <div itemprop="articleBody">
+             
+  <section id="alf-changelog">
+<h1>ALF Changelog<a class="headerlink" href="#alf-changelog" title="Link to this heading"></a></h1>
+<section id="unreleased">
+<h2>Unreleased<a class="headerlink" href="#unreleased" title="Link to this heading"></a></h2>
+<p>Before resuming a run, check <a class="reference internal" href="#breaking-changes">Breaking Changes</a> and <a class="reference internal" href="#upgrading-your-environment">Upgrading Your Environment</a>.
+For new features and corrections, see <a class="reference internal" href="#improvements">Improvements</a> and <a class="reference internal" href="#bug-fixes">Bug Fixes</a>.</p>
+<section id="breaking-changes">
+<h3>Breaking Changes<a class="headerlink" href="#breaking-changes" title="Link to this heading"></a></h3>
+<section id="python-and-model-dependencies">
+<h4>Python And Model Dependencies<a class="headerlink" href="#python-and-model-dependencies" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Python 3.14 or newer is required</strong> on the coordinator and every worker.
+If you use Python 3.12 or 3.13, create fresh environments and update the
+Python paths in your launch scripts and Parsl configuration. Use the same
+Python minor version and Parsl version throughout a run.</p></li>
+<li><p><strong>HIPPYNN 0.1.3 is unsupported as a runtime.</strong> The <code class="docutils literal notranslate"><span class="pre">full</span></code> extra uses Git
+to install a pinned HIPPYNN development revision that requires PyTorch
+2.15 or newer. If you call HIPPYNN directly, review the
+<a class="reference external" href="https://github.com/lanl/hippynn/blob/cf978aacf4ff2f8e6e10b13c873d20fb7a63110b/CHANGELOG.rst">HIPPYNN API changes</a>.</p></li>
+<li><p><strong>Reinstall HIPPYNN if you followed ALF’s development branch.</strong> The
+revision pinned by <code class="docutils literal notranslate"><span class="pre">full</span></code> moved from <code class="docutils literal notranslate"><span class="pre">8edb99ad</span></code> to <code class="docutils literal notranslate"><span class="pre">cf978aac</span></code>.
+Update the coordinator and every worker together, with
+<code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-e</span> <span class="pre">&quot;.[full]&quot;</span></code>. Existing checkpoints load, predict and
+fine-tune as before. Refit prepared NTK bases of models that predict
+charges. New models with three or more interaction layers start training
+from less strongly reduced readouts of the third and later layers.</p></li>
+<li><p><strong>UMA workers need a separate environment.</strong> FairChem 2.27 requires
+PyTorch 2.13. Install <code class="docutils literal notranslate"><span class="pre">teacher-uma</span></code> in the environment that runs UMA
+and keep <code class="docutils literal notranslate"><span class="pre">full</span></code> in the HIPPYNN environment.</p></li>
+</ul>
+</section>
+<section id="existing-labels-and-electronic-states">
+<h4>Existing Labels And Electronic States<a class="headerlink" href="#existing-labels-and-electronic-states" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Check GPU4PySCF inputs that carry an ASE charge or multiplicity.</strong> For each of
+<code class="docutils literal notranslate"><span class="pre">charge</span></code> and <code class="docutils literal notranslate"><span class="pre">mult</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu4pyscf_excited_state_task</span></code> now reads ALF
+metadata first, then <code class="docutils literal notranslate"><span class="pre">atoms.info</span></code>, then the QM configuration. Earlier
+runs ignored <code class="docutils literal notranslate"><span class="pre">atoms.info</span></code>. To reproduce them, put the previous charge
+and multiplicity in the ALF molecule metadata. If the resolved state
+changes, start a separate label directory. This task supports only
+even-electron singlets.</p></li>
+<li><p><strong>Relabel open-shell PySCF cells with more than one k-point.</strong>
+<code class="docutils literal notranslate"><span class="pre">pyscf_task</span></code> passed the unpaired electron count for one cell to PySCF,
+which expects the count for the full mesh. Calculations could fail or
+use too few unpaired electrons. Keep <code class="docutils literal notranslate"><span class="pre">mult</span></code> at the multiplicity of one
+cell for every <code class="docutils literal notranslate"><span class="pre">periodic.kpts</span></code> mesh and relabel in a separate directory.
+Closed-shell cells, Γ-only calculations and molecules are unaffected.</p></li>
+<li><p><strong>Relabel open-shell PySCF cells with smearing.</strong> With
+<code class="docutils literal notranslate"><span class="pre">periodic.smearing_eV</span></code>, both spin channels shared one Fermi level and the
+calculation could change the number of unpaired electrons. <code class="docutils literal notranslate"><span class="pre">pyscf_task</span></code>
+now uses separate Fermi levels to preserve the requested spin. If the QM
+configuration also sets <code class="docutils literal notranslate"><span class="pre">multiplicity</span></code> above 1, ALF blocks a restart.
+Use a separate label directory even if only the structures specify
+<code class="docutils literal notranslate"><span class="pre">mult</span></code> above 1. Closed-shell cells and unsmeared labels are unaffected.</p></li>
+<li><p><strong>Check forces and moments from the legacy Q-Chem task.</strong> Q-Chem can
+rotate or translate a molecule before computing its properties.
+<code class="docutils literal notranslate"><span class="pre">qchem_dft_calculator_task</span></code> stored those results alongside the original
+coordinates. Compare the “Standard Nuclear Orientation” in <code class="docutils literal notranslate"><span class="pre">qchem.out</span></code>
+with the input. Relabel rotated structures in a separate directory.
+For translations alone, check quadrupoles and the dipoles of charged
+molecules. Energies are unaffected. Both the legacy and ASE tasks reject
+forces when the output shows a rotation. To preserve the input frame,
+use <code class="docutils literal notranslate"><span class="pre">NO_REORIENT</span> <span class="pre">TRUE</span></code> in <code class="docutils literal notranslate"><span class="pre">rem</span></code> or, depending on the Q-Chem version,
+<code class="docutils literal notranslate"><span class="pre">SYM_IGNORE</span> <span class="pre">TRUE</span></code> or <code class="docutils literal notranslate"><span class="pre">POINT_GROUP_SYMMETRY</span> <span class="pre">FALSE</span></code>.</p></li>
+<li><p><strong>Check VASP labels with explicit charge or spin settings.</strong> VASP treats
+<code class="docutils literal notranslate"><span class="pre">nupdown:</span> <span class="pre">-1</span></code> as unset. If <code class="docutils literal notranslate"><span class="pre">input</span></code> specified <code class="docutils literal notranslate"><span class="pre">charge</span></code>, <code class="docutils literal notranslate"><span class="pre">nelect</span></code> or
+a nonnegative <code class="docutils literal notranslate"><span class="pre">nupdown</span></code>, <code class="docutils literal notranslate"><span class="pre">ase_workflow_task</span></code> and
+<code class="docutils literal notranslate"><span class="pre">ase_calculator_task</span></code> didn’t store the charge or multiplicity these set,
+so the shards read as neutral singlets. Energies and forces are unaffected.
+The labels store the state VASP ran. If a model reads charge or spin, or a
+dataset mixes states, relabel these structures in a separate label
+directory. A structure whose own charge or multiplicity differs from the one
+<code class="docutils literal notranslate"><span class="pre">input</span></code> requests fails before VASP starts. Change <code class="docutils literal notranslate"><span class="pre">input</span></code> to match or use
+<code class="docutils literal notranslate"><span class="pre">VASP_ase_calculator_task</span></code>.</p></li>
+<li><p><strong>Extended XYZ geometries keep their charge and multiplicity.</strong>
+<code class="docutils literal notranslate"><span class="pre">external_geometry_builder_task</span></code> read <code class="docutils literal notranslate"><span class="pre">charge</span></code> and <code class="docutils literal notranslate"><span class="pre">mult</span></code> from HDF5
+sources and ignored them in <code class="docutils literal notranslate"><span class="pre">.xyz</span></code> and <code class="docutils literal notranslate"><span class="pre">.extxyz</span></code> files, whose frames
+were labeled with the QM configuration’s values. If your files have
+either in their comment lines, labels change: start a separate label
+directory, or set <code class="docutils literal notranslate"><span class="pre">keep_stored_state:</span> <span class="pre">false</span></code> to reproduce earlier ones.</p></li>
+<li><p><strong>Check units and cells before training on imported labels.</strong> HIPPYNN
+training and HIPPYNN, MACE and UMA fine-tuning reject declared units
+other than eV for energy, eV/Å for forces and eV/Å³ for stress. Older
+shards without unit declarations are still accepted. Check the values
+and convert them if needed. Stress targets require finite, nonsingular
+cells periodic in all three directions. HIPPYNN also requires a
+right-handed cell for stress.</p></li>
+</ul>
+</section>
+<section id="starting-structures-and-example-settings">
+<h4>Starting Structures And Example Settings<a class="headerlink" href="#starting-structures-and-example-settings" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Check RDKit references for extra bonds.</strong> Before generating a seed pool,
+ALF rejects references that fail the sampler’s connectivity check, even
+with <code class="docutils literal notranslate"><span class="pre">vdw_clearance</span></code> off. Inspect the reported nonbonded pair and the
+reference geometry before lowering <code class="docutils literal notranslate"><span class="pre">geometry_screen.connectivity_scale</span></code>.</p></li>
+<li><p><strong>Check adsorbate coverage and binding sites on open facets.</strong> The surface
+builder counted second-layer atoms within <code class="docutils literal notranslate"><span class="pre">surface_depth_A</span></code> as binding
+sites. <code class="docutils literal notranslate"><span class="pre">site_fraction</span></code> then gave twice the requested coverage on
+fcc(100), fcc(110) and bcc(100), and about half of the <code class="docutils literal notranslate"><span class="pre">ontop</span></code>
+molecules there sat over a buried atom. Only atoms an adsorbate can reach
+from above count now. On square and rectangular facets, <code class="docutils literal notranslate"><span class="pre">hollow</span></code> is the
+center of the four atoms; it was off center, and the true hollow was
+labeled <code class="docutils literal notranslate"><span class="pre">bridge</span></code>. A build fails if higher atoms cover every atom of
+<code class="docutils literal notranslate"><span class="pre">surface_elements</span></code>. Finish runs in progress first, or start a separate
+label directory. Existing labels remain valid for their structures, but
+recompute coverages from the atoms rather than <code class="docutils literal notranslate"><span class="pre">site_coverage</span></code>. Sites on
+fcc(111) and bcc(110), and <code class="docutils literal notranslate"><span class="pre">mode:</span> <span class="pre">random</span></code>, are unchanged.</p></li>
+<li><p><strong>Check polar surfaces built from a negative Miller index.</strong> The surface
+builder dropped the overall sign of each <code class="docutils literal notranslate"><span class="pre">miller_indices</span></code> entry, so
+<code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">0,</span> <span class="pre">-1]</span></code> built the (0 0 1) face. The sign now chooses the exposed
+face where the crystal’s two faces differ. This affects entries whose first
+nonzero number is negative, on crystals such as wurtzite and zincblende
+compounds. To rebuild the earlier slabs, reverse the signs. Labels already
+computed are valid for the face that was built, which the metadata names
+correctly.</p></li>
+<li><p><strong>Check nanotubes rolled from a hexagonal sheet with a 120° cell.</strong>
+The builder applied (n, m) to the vectors in <code class="docutils literal notranslate"><span class="pre">sheet_file</span></code>, though the
+indices are defined for vectors 60° apart, so (6, 6) built a zigzag tube
+of a bit over half the armchair tube’s radius. It now follows the
+convention. To build an earlier (n, m) tube again, ask for (n - m, m), or
+for (n, m - n) if m is larger. <code class="docutils literal notranslate"><span class="pre">honeycomb</span></code> sheets, and files with a 60°
+cell, are unaffected. Labels of earlier tubes remain valid.</p></li>
+<li><p><strong>Check custom bond limits before preparing RDKit seeds.</strong> For a single
+molecule or a SMILES collection, <code class="docutils literal notranslate"><span class="pre">geometry_screen</span></code> must allow the
+reference bond lengths. Set <code class="docutils literal notranslate"><span class="pre">0</span> <span class="pre">&lt;</span> <span class="pre">bond_min_scale</span> <span class="pre">&lt;=</span> <span class="pre">1</span> <span class="pre">&lt;=</span> <span class="pre">bond_max_scale</span></code>.
+Earlier preparations could produce limits that the sampler’s
+<code class="docutils literal notranslate"><span class="pre">topology_check</span></code> refused.</p></li>
+<li><p><strong>Check runs that started from the UO2 example.</strong> Its sampler drove the
+density toward 0.9 to 1.1 g/cm³, a tenth of the crystal’s 11.3 g/cm³, so
+trajectories expanded the solid. <code class="docutils literal notranslate"><span class="pre">end_dens</span></code> in
+<code class="docutils literal notranslate"><span class="pre">examples/UO2/mlmd_config.json</span></code> is <code class="docutils literal notranslate"><span class="pre">[10.0,</span> <span class="pre">11.5]</span></code>. If you copied the
+file, set the range for your material and check the structures sampled.</p></li>
+<li><p><strong>Check runs that started from the molten salt example.</strong> Its boxes were
+8.5 to 13 Å long for 100 atoms, about twice the density of the melts, and
+the sampler keeps the box, so runs sampled highly compressed salts.
+<code class="docutils literal notranslate"><span class="pre">box_length_range</span></code> in <code class="docutils literal notranslate"><span class="pre">examples/molten_salt/builder_config.json</span></code> is
+<code class="docutils literal notranslate"><span class="pre">[12.5,</span> <span class="pre">15]</span></code>. The labels are valid, but add structures near your target
+density.</p></li>
+</ul>
+</section>
+<section id="hippynn-training">
+<h4>HIPPYNN Training<a class="headerlink" href="#hippynn-training" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Specify the cell for periodic HIPPYNN training.</strong> Without <code class="docutils literal notranslate"><span class="pre">cell_key</span></code>,
+ground-state training and fine-tuning stop at the first periodic frame.
+They used to fit the labels of a periodic structure to an isolated cluster
+of its atoms. Set <code class="docutils literal notranslate"><span class="pre">cell_key</span></code> to <code class="docutils literal notranslate"><span class="pre">&quot;cell&quot;</span></code> and retrain. To fine-tune on
+periodic data, start from a model trained with <code class="docutils literal notranslate"><span class="pre">cell_key</span></code>. If your labels
+do describe clusters, because the labeler ignored the box, the
+troubleshooting page shows how to mark the frames as nonperiodic.</p></li>
+<li><p><strong>Retrain HIPPYNN models fitted to quadrupoles.</strong> With <code class="docutils literal notranslate"><span class="pre">quadrupole_key</span></code>,
+ALF passed nine tensor components where HIPPYNN expects six in a specific
+order. The loss compared mismatched components. ALF now removes the trace
+and passes the six components in HIPPYNN’s order.</p></li>
+<li><p><strong>Check HIPPYNN models trained with an energy filter on several
+compositions.</strong> <code class="docutils literal notranslate"><span class="pre">remove_high_energy_cut</span></code> and <code class="docutils literal notranslate"><span class="pre">remove_high_energy_std</span></code>
+compared total energies, which grow with the number of atoms. Large
+structures were left out for their size, and wrong labels within the spread
+of sizes were kept. Both settings compare the energy left after a fit of one
+energy per element, also when fine-tuning. That spread is much smaller, so
+review the limits you set, then retrain. Data with a single composition is
+filtered as before.</p></li>
+</ul>
+</section>
+<section id="teachers-and-fine-tuning">
+<h4>Teachers And Fine-Tuning<a class="headerlink" href="#teachers-and-fine-tuning" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Retrain UMA copies fine-tuned for fewer than about 5,000 steps.</strong>
+The sampler loads a running average of each copy’s weights. With
+fairchem’s fixed decay of 0.999, the nearly random output head from the
+first step still contributed 96% of the average after 45 steps, 41% after
+900 and 1% after 4,500. ALF now derives <code class="docutils literal notranslate"><span class="pre">fine_tune.ema_decay</span></code> from the
+number of steps. Set it to <code class="docutils literal notranslate"><span class="pre">0.999</span></code> to reproduce earlier copies.</p></li>
+<li><p><strong>Name the head of a MACE teacher that has several.</strong> Set
+<code class="docutils literal notranslate"><span class="pre">teacher.options.head</span></code> and remove <code class="docutils literal notranslate"><span class="pre">teacher.task</span></code>. Earlier runs that
+omitted the head used the one called “default”, or the first if none had
+that name. <code class="docutils literal notranslate"><span class="pre">teacher.task</span></code> had no effect. If you intended a different
+head, relabel in a separate directory. Otherwise, specify the original
+head. If the coordinator cannot inspect the checkpoint, the worker
+checks the head when it loads the model. A restart can still fail if
+stored labels record a <code class="docutils literal notranslate"><span class="pre">task</span></code> or ALF cannot verify the old head.
+Use <code class="docutils literal notranslate"><span class="pre">teacher.allow_mixed_labels</span></code> only after verifying the source of
+those labels. It permits mixing different reference methods.</p></li>
+<li><p><strong>MACE copies fine-tuned with</strong> <code class="docutils literal notranslate"><span class="pre">swa</span></code> <strong>are sampled from their second
+stage.</strong> ALF loaded the first stage’s <code class="docutils literal notranslate"><span class="pre">mace.model</span></code> and never used
+<code class="docutils literal notranslate"><span class="pre">mace_stagetwo.model</span></code>, the model MACE trains last. This also applies to
+copies you already have. To keep sampling the first stage, move their
+<code class="docutils literal notranslate"><span class="pre">mace_stagetwo.model</span></code> files away. If you use <code class="docutils literal notranslate"><span class="pre">fine_tune.ntk</span></code> with
+<code class="docutils literal notranslate"><span class="pre">swa</span></code>, refit each copy’s basis with
+<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">alframework.ml_interfaces.ntk.mace</span> <span class="pre">&lt;copy's</span> <span class="pre">directory&gt;</span></code>.</p></li>
+<li><p><strong>Retrain copies of MACE models that read charge and spin.</strong> Fine-tuning
+dropped the charge and multiplicity stored with each label, so ions and
+open-shell structures trained as neutral singlets. The batched ensemble
+applies one state to every structure. Set <code class="docutils literal notranslate"><span class="pre">charge</span></code> and <code class="docutils literal notranslate"><span class="pre">spin</span></code>
+(multiplicity) in <code class="docutils literal notranslate"><span class="pre">batched_calculator_options</span></code> to change the defaults
+of 0 and 1. For these models, LAMMPS uses a neutral singlet and MACE
+NTK fitting requires neutral singlets. Models that read neither setting
+reject both options.</p></li>
+<li><p><strong>Rename</strong> <code class="docutils literal notranslate"><span class="pre">fine_tune</span></code> <strong>settings that belong to another model family.</strong>
+A setting the chosen adapter doesn’t read had no effect. With
+<code class="docutils literal notranslate"><span class="pre">learning_rate</span></code> set for UMA, which calls it <code class="docutils literal notranslate"><span class="pre">lr</span></code>, copies trained at the
+default rate. ALF rejects settings specific to another family at startup
+and suggests equivalents when available. Other unrecognized names trigger
+a warning. Remove the ignored setting to keep earlier behavior.</p></li>
+<li><p><strong>Check MACE copies fine-tuned with a</strong> <code class="docutils literal notranslate"><span class="pre">replay_file</span></code>. MACE replaced
+<code class="docutils literal notranslate"><span class="pre">learning_rate</span></code>, <code class="docutils literal notranslate"><span class="pre">mace_options.ema_decay</span></code> and <code class="docutils literal notranslate"><span class="pre">mace_options.loss</span></code> with
+1e-4, 0.99999 and <code class="docutils literal notranslate"><span class="pre">&quot;universal&quot;</span></code>. ALF honors the first two settings and
+defaults the decay to 0.9999. To reproduce earlier copies, remove
+<code class="docutils literal notranslate"><span class="pre">learning_rate</span></code> and <code class="docutils literal notranslate"><span class="pre">mace_options.loss</span></code> and set <code class="docutils literal notranslate"><span class="pre">mace_options.ema_decay</span></code>
+to <code class="docutils literal notranslate"><span class="pre">0.99999</span></code>. Replay requires the <code class="docutils literal notranslate"><span class="pre">&quot;universal&quot;</span></code> loss and rejects
+<code class="docutils literal notranslate"><span class="pre">fine_tune.E0s</span></code> set to <code class="docutils literal notranslate"><span class="pre">&quot;average&quot;</span></code>. Use <code class="docutils literal notranslate"><span class="pre">&quot;estimated&quot;</span></code> or supply
+isolated-atom energies.</p></li>
+</ul>
+</section>
+<section id="ntk-bases-and-force-scores">
+<h4>NTK Bases And Force Scores<a class="headerlink" href="#ntk-bases-and-force-scores" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Refit older HIPPYNN NTK bases.</strong> The model check now includes distance
+cutoffs that were missing from saved model identities. For prepared bases,
+choose a new <code class="docutils literal notranslate"><span class="pre">--basis-file</span></code> and pass that filename as <code class="docutils literal notranslate"><span class="pre">basis_file</span></code> when loading.
+The original model checkpoint can be reused.</p></li>
+<li><p><strong>Check NTK force scores when using probes.</strong> A positive <code class="docutils literal notranslate"><span class="pre">force_probes</span></code>
+count alone selects projected RMS in <code class="docutils literal notranslate"><span class="pre">score</span></code>, <code class="docutils literal notranslate"><span class="pre">predict</span></code>, <code class="docutils literal notranslate"><span class="pre">NTKASECalculator</span></code>
+and the generic <code class="docutils literal notranslate"><span class="pre">NTKPackedEvaluator</span></code>. Pass <code class="docutils literal notranslate"><span class="pre">forces=True</span></code> for the previous
+exact RMS, maximum and per-atom scores. Recheck cutoffs calibrated on exact
+scores if you switch to projections. The prepared ground-state loader uses
+<code class="docutils literal notranslate"><span class="pre">force_score=&quot;exact&quot;</span></code> for exact scores.</p></li>
+<li><p><strong>Check explicit null NTK force scales.</strong> If <code class="docutils literal notranslate"><span class="pre">fine_tune.ntk.rows</span></code> includes
+forces or is omitted, <code class="docutils literal notranslate"><span class="pre">force_scale:</span> <span class="pre">null</span></code> previously produced an energy-only
+basis and now fails validation. Omit <code class="docutils literal notranslate"><span class="pre">force_scale</span></code> to use 0.1 eV/Å or
+supply a finite positive value. To reproduce the energy-only fit, set
+<code class="docutils literal notranslate"><span class="pre">rows</span></code> to <code class="docutils literal notranslate"><span class="pre">[&quot;energy&quot;]</span></code> and omit <code class="docutils literal notranslate"><span class="pre">force_scale</span></code>.</p></li>
+</ul>
+</section>
+<section id="sampling-and-run-completion">
+<h4>Sampling And Run Completion<a class="headerlink" href="#sampling-and-run-completion" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Check saved species confirmations before restarting.</strong> If you use
+<code class="docutils literal notranslate"><span class="pre">species_tracking.confirm</span></code>, run <code class="docutils literal notranslate"><span class="pre">--check_config</span></code> with the original
+charge, multiplicity and <code class="docutils literal notranslate"><span class="pre">max_force_eV_A</span></code>. ALF stops if they differ from
+a saved check or an older check lacks the force limit. To repeat checks, move
+<code class="docutils literal notranslate"><span class="pre">species_checks.json</span></code> and any <code class="docutils literal notranslate"><span class="pre">confirmed_species.xyz</span></code> out of the
+tracking directory. Keep <code class="docutils literal notranslate"><span class="pre">species.json</span></code> and the example files.</p></li>
+<li><p><strong>Check neighbor searches in batched HIPPYNN and MACE runs.</strong>
+<code class="docutils literal notranslate"><span class="pre">batched_calculator_options.neighbor_backend</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code>,
+including for ground-state HIPPYNN NTK. ALF uses ALCHEMI’s cell list
+when available or TorchSim’s linked cell list on the model’s device.
+HIPPYNN falls back to ASE without TorchSim. The order of summation
+can change slightly. To keep the earlier search, set <code class="docutils literal notranslate"><span class="pre">neighbor_backend</span></code>
+to <code class="docutils literal notranslate"><span class="pre">&quot;ase&quot;</span></code> for HIPPYNN or <code class="docutils literal notranslate"><span class="pre">&quot;torchsim&quot;</span></code> for MACE.</p></li>
+<li><p><strong>Check runs that sampled in several threads of one process.</strong> This needs a
+Parsl <code class="docutils literal notranslate"><span class="pre">ThreadPoolExecutor</span></code> with <code class="docutils literal notranslate"><span class="pre">max_threads</span></code> above 1 for the samplers.
+Trajectories sampled side by side by the multi-trajectory sampler shared one
+set of calculators, so some steps used the forces and uncertainties of
+another trajectory. Labels are valid for their structures, but frames may
+have been selected by the wrong uncertainty. Each thread loads its own
+models. <code class="docutils literal notranslate"><span class="pre">HighThroughputExecutor</span></code> workers, and the thread executors of the
+shipped examples, which have one thread, are unaffected.</p></li>
+<li><p><strong>Size GPUs again for runs on periodic cells.</strong>
+<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">alframework.benchmark</span></code> treated every structure as an isolated
+cluster, where atoms have fewer neighbors, so it suggested training batches
+and trajectory counts that can run out of memory in a run on periodic
+cells. It uses the structure’s cell and boundary in both measurements. A
+structure periodic in only one or two directions, or periodic with several
+electronic states, is refused, as in training.</p></li>
+<li><p><strong>Check LAMMPS trajectories of small structures with mixed masses.</strong> With
+<code class="docutils literal notranslate"><span class="pre">driver.engine:</span> <span class="pre">lammps</span></code> and <code class="docutils literal notranslate"><span class="pre">friction_per_fs</span></code> above 0, the thermostat
+took the same share of the net random force from every atom, whatever its
+mass, and held structures without fixed atoms above the scheduled
+temperature. At 300 K, a water molecule ran near 765 K, and 96 atoms of
+water ran about 10 K too hot. ALF removes the center of mass’s velocity
+instead, as the other engines do. <code class="docutils literal notranslate"><span class="pre">kinetic_temperature_K</span></code> of earlier
+trajectories shows their temperature, and their labels remain valid. To
+reproduce them, set <code class="docutils literal notranslate"><span class="pre">friction_per_fs</span></code> to 0 and add <code class="docutils literal notranslate"><span class="pre">fix</span> <span class="pre">langevin</span></code> with
+<code class="docutils literal notranslate"><span class="pre">zero</span> <span class="pre">yes</span></code> to <code class="docutils literal notranslate"><span class="pre">lammps.commands</span></code>.</p></li>
+<li><p><strong>Check the location of UDD settings.</strong> Put <code class="docutils literal notranslate"><span class="pre">udd_bias_weight</span></code>,
+<code class="docutils literal notranslate"><span class="pre">udd_bias_signal</span></code> and <code class="docutils literal notranslate"><span class="pre">udd_bias_eps</span></code> inside <code class="docutils literal notranslate"><span class="pre">MLMD_calculator_options</span></code>.
+ALF rejects them in <code class="docutils literal notranslate"><span class="pre">batched_calculator_options</span></code> or at the top level.
+Only <code class="docutils literal notranslate"><span class="pre">simple_udd_sampling_task</span></code> accepts a top-level weight and it rejects
+conflicting values. Removing previously ignored keys preserves the old
+behavior. An ignored weight could leave the bias off, and an ignored signal
+or threshold could leave the defaults in effect (<code class="docutils literal notranslate"><span class="pre">Es</span></code> and <code class="docutils literal notranslate"><span class="pre">1e-12</span></code>).
+To apply the intended settings, move the keys and check the weight and
+threshold units for the chosen signal.
+With NeuroChem, omit the bias or set the weight to zero. Use
+<code class="docutils literal notranslate"><span class="pre">force_mean</span></code> or <code class="docutils literal notranslate"><span class="pre">force_max</span></code> for acquisition. NeuroChem lacks <code class="docutils literal notranslate"><span class="pre">force_rms</span></code>.</p></li>
+<li><p><strong>Check excited-state HIPPYNN runs biased by the energy spread.</strong>
+With <code class="docutils literal notranslate"><span class="pre">Es</span></code>, including when <code class="docutils literal notranslate"><span class="pre">udd_bias_signal</span></code> is omitted, the bias
+force could disagree with the negative gradient of the added energy.
+ALF checks that each propagated state’s energy and force have matching
+scales and that its force is the negative energy gradient.
+Before restarting, check <code class="docutils literal notranslate"><span class="pre">properties_list</span></code> against the training data
+and the checkpoint’s force outputs. If they disagree, disable the bias
+until you have a compatible model.
+Review affected trajectories before reusing them.</p></li>
+<li><p><strong>Rename custom uncertainties that match a state or gap statistic.</strong> A
+state-aware evaluator of your own could report an uncertainty under a name
+that ALF computes, such as <code class="docutils literal notranslate"><span class="pre">E1_stdev</span></code>, <code class="docutils literal notranslate"><span class="pre">dE01_mean</span></code> or <code class="docutils literal notranslate"><span class="pre">gap_std</span></code>. ALF
+replaced the reported value without a warning, so acquisition read the
+ensemble’s statistic. These runs stop with an error, as they do for
+<code class="docutils literal notranslate"><span class="pre">Es</span></code>. Report the value under another name, and use that name in
+<code class="docutils literal notranslate"><span class="pre">acquisition</span></code> and <code class="docutils literal notranslate"><span class="pre">udd_bias_signal</span></code>.</p></li>
+<li><p><strong>Check the final model when a run reaches its label budget.</strong> ALF used
+to exit with code 0 at <code class="docutils literal notranslate"><span class="pre">maximum_stored_labels</span></code> even if the last training
+failed or was interrupted. Check the status file. If <code class="docutils literal notranslate"><span class="pre">current_model_id</span></code>
+is less than <code class="docutils literal notranslate"><span class="pre">current_training_id</span></code> minus one, run the same command again
+to repeat the training. A failed final training now gives exit code 1.</p></li>
+</ul>
+</section>
+<section id="hessian-labels-and-checkpoints">
+<h4>Hessian Labels And Checkpoints<a class="headerlink" href="#hessian-labels-and-checkpoints" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Check experimental finite-difference labels.</strong> A displacement with a
+different charge or multiplicity fails the frame. The energy check uses
+10% of the harmonic displacement energy, correcting a factor of two,
+and reserves the single-precision rounding allowance for single-precision
+totals. Recheck existing labels if a displaced calculation may have
+switched electronic states. Relabel affected frames in a separate directory.</p></li>
+<li><p><strong>Use finite differences for periodic PySCF Hessians.</strong> With a <code class="docutils literal notranslate"><span class="pre">periodic</span></code>
+block, omitting the Hessian method could pass startup and fail every
+label. Set <code class="docutils literal notranslate"><span class="pre">hessian.method</span></code> to <code class="docutils literal notranslate"><span class="pre">finite_difference</span></code> or <code class="docutils literal notranslate"><span class="pre">auto</span></code> and give
+a positive <code class="docutils literal notranslate"><span class="pre">hessian.finite_difference_step</span></code> in Å.</p></li>
+<li><p><strong>Relabel isolated atoms with nonzero native PySCF Hessians.</strong> For an
+isolated atom, the molecular Hessian and all its products are zero.
+Some methods previously returned nonzero values. ALF checks older
+experimental datasets on restart. Relabel affected frames in a separate
+directory.</p></li>
+<li><p><strong>Check experimental HIPPYNN checkpoints before fine-tuning.</strong> If the
+source Hessian loss lacks recorded weights or used unit-length probes for
+full matrices, retrain on the labels or start from a checkpoint without a
+Hessian loss. Existing checkpoints remain usable for inference.</p></li>
+<li><p><strong>Use consistent Hessian labels within each NTK basis.</strong> When you set
+<code class="docutils literal notranslate"><span class="pre">hessian_scale</span></code>, <code class="docutils literal notranslate"><span class="pre">NTKEstimator</span></code> requires one label form and, for
+projected labels, one probe count. Fit separate bases for incompatible
+labels. Older bases with Hessian rows but no recorded label form still
+work for scoring. Refit them before using adaptive selection.</p></li>
+<li><p><strong>Recheck Hessian cutoffs for some UMA and MACE models.</strong> PyTorch’s
+<code class="docutils literal notranslate"><span class="pre">layer_norm</span></code> has a wrong third derivative, which changed <code class="docutils literal notranslate"><span class="pre">ntk_hessian</span></code>
+and <code class="docutils literal notranslate"><span class="pre">ntk_hvp_rms</span></code>. This affects UMA copies fine-tuned with LoRA, and MACE
+models built from <code class="docutils literal notranslate"><span class="pre">RealAgnosticResidualNonLinearInteractionBlock</span></code> when
+<code class="docutils literal notranslate"><span class="pre">fine_tune.ntk.parameters</span></code> is <code class="docutils literal notranslate"><span class="pre">&quot;trainable&quot;</span></code>. ALF computes the norm from
+basic operations instead. Energy and force scores are unaffected.</p></li>
+</ul>
+</section>
+</section>
+<section id="upgrading-your-environment">
+<h3>Upgrading Your Environment<a class="headerlink" href="#upgrading-your-environment" title="Link to this heading"></a></h3>
+<p>For HIPPYNN training and sampling, run these commands from the ALF checkout.
+Keep the old environment available until you have checked your models.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python3.14<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv-alf
+.venv-alf/bin/python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">".[full]"</span>
+</pre></div>
+</div>
+<p>If you also use UMA as a teacher, create a second environment. The polymer
+teacher example uses <code class="docutils literal notranslate"><span class="pre">ALF_QM_PYTHON</span></code> to select its worker interpreter and
+requires the <code class="docutils literal notranslate"><span class="pre">topology</span></code> extra on the coordinator.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>.venv-alf/bin/python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">".[topology]"</span>
+python3.14<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv-uma
+.venv-uma/bin/python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">".[teacher-uma]"</span><span class="w"> </span>--no-binary<span class="w"> </span>lmdb
+<span class="nb">export</span><span class="w"> </span><span class="nv">ALF_QM_PYTHON</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/.venv-uma/bin/python"</span>
+</pre></div>
+</div>
+<p><strong>Existing checkpoints.</strong> ALF can load trusted HIPPYNN 0.1.3 checkpoints,
+including Coulomb and Wolf models, without converting the files. Before
+resuming a campaign, compare the energy and forces for a known structure
+in the old and new environments.</p>
+<p><strong>Sparse message passing.</strong> Keep <code class="docutils literal notranslate"><span class="pre">hippynn_kernel=&quot;sparse&quot;</span></code> in existing ALF
+configurations. ALF selects sparse message passing within HIPPYNN’s PyTorch
+backend for training, sampling and benchmarks.</p>
+</section>
+<section id="improvements">
+<h3>Improvements<a class="headerlink" href="#improvements" title="Link to this heading"></a></h3>
+<section id="selecting-training-data">
+<h4>Selecting Training Data<a class="headerlink" href="#selecting-training-data" title="Link to this heading"></a></h4>
+<p>Set <code class="docutils literal notranslate"><span class="pre">training_selection</span></code> in the ML configuration to limit each ensemble
+member’s training set after reserving its validation and test frames.
+HIPPYNN training and HIPPYNN, MACE and UMA fine-tuning support selection.
+Every label stays on disk for later rounds. Each member records its selection
+in <code class="docutils literal notranslate"><span class="pre">training_selection.json</span></code>.</p>
+<p>For a built-in method, set either <code class="docutils literal notranslate"><span class="pre">max_structures</span></code> or <code class="docutils literal notranslate"><span class="pre">max_atoms</span></code> and
+choose a <code class="docutils literal notranslate"><span class="pre">training_selection.method</span></code>.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;random&quot;</span></code> samples frames without replacement.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;stratified&quot;</span></code> draws from groups defined by composition, set of elements
+or shard, with proportional or equal shares.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;fps&quot;</span></code> uses farthest-point sampling to select diverse geometries.
+Compare pair distances or radial descriptors, or supply your own feature
+and distance functions.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;environments&quot;</span></code> prioritizes frames that add distinct local environments
+at the specified <code class="docutils literal notranslate"><span class="pre">tolerance</span></code>. If the full split exceeds the budget,
+the selection report shows how many environments the subset covers.</p></li>
+</ul>
+<p>For a custom selector, set <code class="docutils literal notranslate"><span class="pre">method</span></code> to the function’s dotted import path.</p>
+<p>Both <code class="docutils literal notranslate"><span class="pre">&quot;fps&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;environments&quot;</span></code> use a faster neighbor search for periodic
+radial features. Euclidean <code class="docutils literal notranslate"><span class="pre">&quot;fps&quot;</span></code> skips unnecessary distance calculations
+and limits temporary memory for wide feature vectors. Exact ties still
+favor the first eligible frame. When rounding or overflow could change
+the nearest center, <code class="docutils literal notranslate"><span class="pre">&quot;environments&quot;</span></code> checks distances in double precision.
+These improvements require no configuration changes.</p>
+<p>For gap-stratified minibatch sampling in excited-state HIPPYNN, set
+<code class="docutils literal notranslate"><span class="pre">minibatch_sampling.method</span></code> to <code class="docutils literal notranslate"><span class="pre">&quot;gap_stratified&quot;</span></code> and supply <code class="docutils literal notranslate"><span class="pre">pair</span></code>,
+<code class="docutils literal notranslate"><span class="pre">gap_edges_eV</span></code> and <code class="docutils literal notranslate"><span class="pre">gap_weights</span></code> in the same block. The weights set target
+shares for reference gap ranges within the training split. ALF redistributes
+unfilled places among bins with frames left to draw.</p>
+<p>In excited-state HIPPYNN, set <code class="docutils literal notranslate"><span class="pre">gap_filter</span></code> in the ML configuration to
+restrict training, validation and testing to chosen reference gap ranges.
+Set inclusive limits with <code class="docutils literal notranslate"><span class="pre">min_eV</span></code>, <code class="docutils literal notranslate"><span class="pre">max_eV</span></code> or both for specific state
+pairs, adjacent pairs or all pairs. ALF computes absolute gaps from stored
+state energies, so no gap labels are required. Excluded frames stay on disk.</p>
+</section>
+<section id="training-targets-and-periodic-stress">
+<h4>Training Targets And Periodic Stress<a class="headerlink" href="#training-targets-and-periodic-stress" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>If one dataset holds several reference methods, give each method its
+own columns. Map stored column names to methods in <code class="docutils literal notranslate"><span class="pre">label_references</span></code>
+in the master configuration. <code class="docutils literal notranslate"><span class="pre">--check_config</span></code> warns when the mapping
+includes several methods and reports the selected columns. ALF rejects
+training targets from different methods.</p></li>
+<li><p>To store stress from a supported labeler, including a MACE or UMA
+teacher, add <code class="docutils literal notranslate"><span class="pre">&quot;stress&quot;:</span> <span class="pre">[&quot;stress&quot;,</span> <span class="pre">&quot;system&quot;,</span> <span class="pre">1.0]</span></code> to <code class="docutils literal notranslate"><span class="pre">properties_list</span></code>
+for labels in eV/Å³. Use a fully periodic cell and six finite components
+in ASE Voigt order (<code class="docutils literal notranslate"><span class="pre">xx,</span> <span class="pre">yy,</span> <span class="pre">zz,</span> <span class="pre">yz,</span> <span class="pre">xz,</span> <span class="pre">xy</span></code>). For CPU PySCF, set
+<code class="docutils literal notranslate"><span class="pre">periodic.df</span></code> to <code class="docutils literal notranslate"><span class="pre">&quot;fftdf&quot;</span></code>. For VASP, use <code class="docutils literal notranslate"><span class="pre">isif</span></code> of at least 2.</p></li>
+<li><p>To train a ground-state HIPPYNN model on stress, set <code class="docutils literal notranslate"><span class="pre">stress_key</span></code> and
+<code class="docutils literal notranslate"><span class="pre">cell_key</span></code> to the corresponding dataset names. When fine-tuning, set
+<code class="docutils literal notranslate"><span class="pre">fine_tune.stress_key</span></code> only if the source model trained on stress and
+use that model’s key. For MACE or a periodic UMA task, use
+<code class="docutils literal notranslate"><span class="pre">fine_tune.stress_dataset</span></code>. NTK fits omit stress.</p></li>
+</ul>
+</section>
+<section id="batched-sampling">
+<h4>Batched Sampling<a class="headerlink" href="#batched-sampling" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Select frames by ensemble curvature.</strong> For batched ground-state
+HIPPYNN ensembles, set a positive <code class="docutils literal notranslate"><span class="pre">hessian_probes</span></code> count in
+<code class="docutils literal notranslate"><span class="pre">batched_calculator_options</span></code> and use <code class="docutils literal notranslate"><span class="pre">ensemble_hvp_rms</span></code> or
+<code class="docutils literal notranslate"><span class="pre">ensemble_hessian</span></code> as a named acquisition signal in eV/Å².
+Scoring is off by default and needs no Hessian training labels. When
+enabled, it uses orthogonal directions. To reproduce a Gaussian run,
+set <code class="docutils literal notranslate"><span class="pre">&quot;hessian_probe_method&quot;:</span> <span class="pre">&quot;gaussian&quot;</span></code> with the same count and seed.</p></li>
+<li><p><strong>Select frames by excited-state curvature.</strong> Set <code class="docutils literal notranslate"><span class="pre">model_mode</span></code> to
+<code class="docutils literal notranslate"><span class="pre">&quot;excited_state&quot;</span></code> and use <code class="docutils literal notranslate"><span class="pre">load_hippynn_excited_state_ensemble</span></code>. In
+<code class="docutils literal notranslate"><span class="pre">batched_calculator_options</span></code>, set a positive <code class="docutils literal notranslate"><span class="pre">hessian_probes</span></code> count and
+list the <code class="docutils literal notranslate"><span class="pre">hessian_targets</span></code>. Choose energies, gaps or half the squared gap.
+Each target has its own scores, independent of the state driving the
+trajectory. Both scores for half the squared gap use eV²/Å².
+All targets share orthogonal probes by default. Set
+<code class="docutils literal notranslate"><span class="pre">&quot;hessian_probe_method&quot;:</span> <span class="pre">&quot;gaussian&quot;</span></code> for independent Gaussian draws.</p></li>
+<li><p><strong>Reserve QM labels by predicted gap.</strong> In excited-state <code class="docutils literal notranslate"><span class="pre">cohort_top_k</span></code>
+sampling, set <code class="docutils literal notranslate"><span class="pre">selection.selector</span></code> to <code class="docutils literal notranslate"><span class="pre">&quot;gap_stratified&quot;</span></code> and choose one
+<code class="docutils literal notranslate"><span class="pre">gap_uncertainty.pair</span></code>. Set <code class="docutils literal notranslate"><span class="pre">gap_edges_eV</span></code> and <code class="docutils literal notranslate"><span class="pre">gap_quotas</span></code> in <code class="docutils literal notranslate"><span class="pre">selection</span></code>.
+ALF fills unused places from the highest-ranked remaining eligible frames.
+With <code class="docutils literal notranslate"><span class="pre">gap_uncertainty</span></code>, ALF checks the built-in loader and available states at startup.</p></li>
+<li><p><strong>Choose the uncertainty that drives dynamics.</strong> Set <code class="docutils literal notranslate"><span class="pre">udd_bias_signal</span></code>
+beside <code class="docutils literal notranslate"><span class="pre">udd_bias_weight</span></code> in <code class="docutils literal notranslate"><span class="pre">MLMD_calculator_options</span></code>. The default is
+<code class="docutils literal notranslate"><span class="pre">Es</span></code>, the ensemble energy spread. Choose <code class="docutils literal notranslate"><span class="pre">Fsrms</span></code> to follow force
+disagreement. HIPPYNN ensembles with <code class="docutils literal notranslate"><span class="pre">hessian_probes</span></code> also support
+curvature scores. A single HIPPYNN, MACE or UMA model with an NTK basis
+can use its own energy, force or Hessian uncertainty.
+For state and gap signals, set <code class="docutils literal notranslate"><span class="pre">model_mode</span></code> to <code class="docutils literal notranslate"><span class="pre">&quot;excited_state&quot;</span></code>. Use
+the HIPPYNN ensemble loader for <code class="docutils literal notranslate"><span class="pre">dE01_stdev</span></code> or the HIPPYNN NTK loader
+for <code class="docutils literal notranslate"><span class="pre">ntk_dE01</span></code>. State energy and gap spreads require matching energy
+and force scales for each state involved. You can also use
+<code class="docutils literal notranslate"><span class="pre">local_novelty_max</span></code> or supply a custom signal with <code class="docutils literal notranslate"><span class="pre">evaluate_signal</span></code>.
+Ground-state batched loaders need TorchSim or ALCHEMI. ASE accepts
+ASE calculators and excited-state batched loaders. The single-structure
+samplers accept ensemble energy and force spreads and ASE calculator
+scores. LAMMPS accepts only <code class="docutils literal notranslate"><span class="pre">Es</span></code>. Signals other than energy and gap
+spreads add work at every MD step.</p></li>
+<li><p><strong>Limit the uncertainty bias.</strong> Set <code class="docutils literal notranslate"><span class="pre">udd_bias_max</span></code> in
+<code class="docutils literal notranslate"><span class="pre">MLMD_calculator_options</span></code> to the largest bias energy to allow, in eV per
+structure. The bias approaches it smoothly with a matching force, for every
+signal and engine. Without a limit, a negative weight moves atoms toward larger
+uncertainty, which strengthens the bias and can heat the structure. Runs
+that omit it are unchanged. ALF warns at startup if a negative weight for a
+Hessian score has no limit.</p></li>
+<li><p>TorchSim and ALCHEMI compute the ensemble’s force spread once per batch.
+For periodic HIPPYNN models, ensemble members with the same cutoff share
+the selected pairs. Distance checks reuse the neighbor list when it
+covers the batch. Batched HIPPYNN inference uses less memory to compute
+forces from energy gradients and preserves custom force outputs.</p></li>
+<li><p>Optimize several ground-state reaction paths together with
+<code class="docutils literal notranslate"><span class="pre">alframework.samplers.batched_reactive.batched_reactive_task</span></code>. Each path
+proposes at most one image for labeling, the highest-ranked eligible
+image in the first round with a match. The sampler supports HIPPYNN,
+MACE and UMA ensembles. Install the <code class="docutils literal notranslate"><span class="pre">neb</span></code> extra for the required TorchSim
+revision. The existing <code class="docutils literal notranslate"><span class="pre">reactive_sampling</span></code> task remains available.</p></li>
+<li><p>For ground-state HIPPYNN sampling with TorchSim or ALCHEMI, set
+<code class="docutils literal notranslate"><span class="pre">ntk_batch_size</span></code> in <code class="docutils literal notranslate"><span class="pre">batched_calculator_options</span></code> to score several
+structures together at acquisition checks. The default of 1 preserves
+single-structure scoring. This setting is independent of the MD batch size.</p></li>
+<li><p>For batched ground-state HIPPYNN sampling, set <code class="docutils literal notranslate"><span class="pre">compile_networks</span></code> to
+<code class="docutils literal notranslate"><span class="pre">true</span></code> in <code class="docutils literal notranslate"><span class="pre">batched_calculator_options</span></code> to compile each member’s network
+on first use. Compilation is off by default. The optional
+<code class="docutils literal notranslate"><span class="pre">warn_low_distances</span></code> setting controls sensitivity warnings for this
+evaluator independently of compilation.</p></li>
+</ul>
+</section>
+<section id="building-and-labeling-structures">
+<h4>Building And Labeling Structures<a class="headerlink" href="#building-and-labeling-structures" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>Build a nonperiodic coordination complex with <code class="docutils literal notranslate"><span class="pre">metal_complex_builder_task</span></code>.
+Omit <code class="docutils literal notranslate"><span class="pre">parameters.crest_sampling</span></code> or set it to <code class="docutils literal notranslate"><span class="pre">false</span></code> so energies
+match the returned geometries.
+ALF draws a weighted Architector input and selects the lowest-energy
+successful conformer by default. It passes the complex’s charge and
+multiplicity to the labeler. Preview both examples in
+<code class="docutils literal notranslate"><span class="pre">examples/structure_builders</span></code>. Set <code class="docutils literal notranslate"><span class="pre">architector_python</span></code> to run
+Architector and its xTB bindings in a separate environment.</p></li>
+<li><p>Set <code class="docutils literal notranslate"><span class="pre">geometry_screen.vdw_clearance</span></code> during RDKit seed preparation or
+<code class="docutils literal notranslate"><span class="pre">topology_check.vdw_clearance</span></code> during dynamics to reject close contacts
+between atoms three or more bonds apart or in separate molecules. At
+<code class="docutils literal notranslate"><span class="pre">0.5</span></code>, the minimum distance is half the sum of the van der Waals radii
+(1.20 Å for H···H). Both checks default to off. Ligand placement on
+surfaces, quantum dots and nanotubes keeps its default of <code class="docutils literal notranslate"><span class="pre">0.5</span></code>.</p></li>
+<li><p>Use <code class="docutils literal notranslate"><span class="pre">adaptive_builder_task</span></code> to favor recipes that send more frames to
+QM per trial. Recipes can change a builder’s settings or select different
+builders. Use factors to adjust choices independently. ALF records
+the draws on each structure and restores the counts on restart.</p></li>
+<li><p>Start new trajectories with <code class="docutils literal notranslate"><span class="pre">revisit_builder_task</span></code>, a recipe of the
+adaptive builder. It draws recent sampled frames that more than half of
+the ensemble members trained on, after filtering and selection. If an
+older model lacks these records, other recipes handle all draws until a
+new model has eligible frames. Set <code class="docutils literal notranslate"><span class="pre">min_time</span></code> explicitly in the sampler
+configuration. Single-structure and multi-trajectory samplers record
+<code class="docutils literal notranslate"><span class="pre">ranking_score</span></code> for selected frames.</p></li>
+<li><p>Set <code class="docutils literal notranslate"><span class="pre">selection_mode:</span> <span class="pre">&quot;shuffled&quot;</span></code> in the external geometry builder to use
+every frame once before repeating any, across the bootstrap and all later
+models in an uninterrupted run. A restart can skip frames as ALF advances
+past molecule IDs it may have used. <code class="docutils literal notranslate"><span class="pre">--test_builder</span></code> reports how many
+structures repeat a source frame. The default, <code class="docutils literal notranslate"><span class="pre">&quot;deterministic_hash&quot;</span></code>,
+can repeat frames.</p></li>
+<li><p>Set <code class="docutils literal notranslate"><span class="pre">skip_failed_molecules</span></code> to <code class="docutils literal notranslate"><span class="pre">true</span></code> to omit molecules that fail RDKit
+preparation from a SMILES collection. Check <code class="docutils literal notranslate"><span class="pre">skipped_molecules</span></code> in
+<code class="docutils literal notranslate"><span class="pre">panel_manifest.json</span></code> for the split and reason. The bootstrap count
+reflects the training molecules that remain. By default the first failure
+stops preparation.</p></li>
+<li><p>Prepare several molecules at once with <code class="docutils literal notranslate"><span class="pre">processes</span></code> in the collection
+configuration. Each worker uses up to <code class="docutils literal notranslate"><span class="pre">threads</span></code> RDKit embedding threads.
+Both default to 1. For multiple processes, use the command line or an
+importable script with an <code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">__name__</span> <span class="pre">==</span> <span class="pre">&quot;__main__&quot;:</span></code> guard.</p></li>
+<li><p>Use <code class="docutils literal notranslate"><span class="pre">ase_calculator_task</span></code> with the <code class="docutils literal notranslate"><span class="pre">ams</span></code> extra to label molecules with
+ADF or fully periodic cells with BAND, including stress. The PLAMS adapter
+passes each structure’s charge and multiplicity and checks electronic
+convergence. Changing the capitalization of PLAMS keywords alone does
+not block a restart. ALF rejects two spellings of the same keyword in
+one block. QM workers need a licensed AMS installation.</p></li>
+</ul>
+</section>
+<section id="run-diagnostics-and-tests">
+<h4>Run Diagnostics And Tests<a class="headerlink" href="#run-diagnostics-and-tests" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>Set <code class="docutils literal notranslate"><span class="pre">species_tracking.directory</span></code> in the master configuration to count
+how many frames contain each species and save examples of new molecules.
+By default, <code class="docutils literal notranslate"><span class="pre">common_species.xyz</span></code> lists new species seen in at least 1%
+of recorded frames. Adjust <code class="docutils literal notranslate"><span class="pre">species_tracking.common_fraction</span></code> to change
+that threshold. Tracking alone leaves sampling and label selection unchanged.</p></li>
+<li><p>Add <code class="docutils literal notranslate"><span class="pre">&quot;confirm&quot;:</span> <span class="pre">{}</span></code> to <code class="docutils literal notranslate"><span class="pre">species_tracking</span></code> to check common new species
+with QM. ALF relaxes each selected molecule in isolation with the current
+model. If it keeps its bonds, ALF follows the QM forces downhill from there,
+one calculation at a time, until the largest force meets the limit (default
+0.1 eV/Å), the bonds change or the check reaches <code class="docutils literal notranslate"><span class="pre">max_qm_per_check</span></code>.
+Molecules with an odd number of electrons are checked as doublets, and
+singlets that don’t converge in QM as triplets, unless <code class="docutils literal notranslate"><span class="pre">states</span></code> lists them.
+ALF records outcomes in <code class="docutils literal notranslate"><span class="pre">species_checks.json</span></code> and saves confirmed
+geometries in <code class="docutils literal notranslate"><span class="pre">confirmed_species.xyz</span></code>. Accepted labels join the training
+data and count toward the label budget.</p></li>
+<li><p>When retraining produces no model, ALF lists the incomplete members or
+reports the task error and increments <code class="docutils literal notranslate"><span class="pre">lifetime_failed_ML_tasks</span></code>.
+Sampling continues with the previous model while the run is still
+collecting labels.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--check_config</span></code> catches missing arguments and misplaced options for
+built-in batched loaders. Set <code class="docutils literal notranslate"><span class="pre">device</span></code> at the top level of the sampler
+configuration. The worker passes it to built-in and custom loaders.
+For local novelty, put the wrapped loader’s options in <code class="docutils literal notranslate"><span class="pre">base_options</span></code>.</p></li>
+<li><p>Use <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pytest</span> <span class="pre">-m</span> <span class="pre">&quot;not</span> <span class="pre">real_qm</span> <span class="pre">and</span> <span class="pre">not</span> <span class="pre">real_model&quot;</span></code> to check
+ALF without solving a QM problem or running a neural network potential.
+The full suite retains real solver, training and checkpoint tests.</p></li>
+<li><p>Pull requests run shared checks once in the base job and HIPPYNN
+benchmarks in the HIPPYNN job. Tests reuse trained models and render
+training plots as PNG by default.</p></li>
+</ul>
+</section>
+<section id="curvature-scoring-and-hessian-training">
+<h4>Curvature Scoring And Hessian Training<a class="headerlink" href="#curvature-scoring-and-hessian-training" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><strong>Score curvature uncertainty without Hessian labels.</strong> With the ground-state
+NTK loaders for HIPPYNN, MACE and UMA, set
+<code class="docutils literal notranslate"><span class="pre">batched_calculator_options.hessian_probes</span></code> to a positive integer. The
+sampler reports uncertainty per Hessian element (<code class="docutils literal notranslate"><span class="pre">ntk_hessian</span></code>) and per
+Hessian-vector product component (<code class="docutils literal notranslate"><span class="pre">ntk_hvp_rms</span></code>), both in eV/Å².</p></li>
+<li><p><strong>Label ground-state Hessians.</strong> Store full matrices or Hessian-vector
+products and their directions. Set <code class="docutils literal notranslate"><span class="pre">hessian.method</span></code> to choose native
+derivatives or finite differences of forces. Molecular PySCF on CPU and
+compatible ASE calculators can compute products directly. ALF checks
+native PySCF derivatives for translational invariance and displaced
+calculations for changes of electronic state.</p></li>
+<li><p><strong>Train ground-state HIPPYNN on curvature.</strong> Set <code class="docutils literal notranslate"><span class="pre">hessian_key</span></code> for full
+matrices or both <code class="docutils literal notranslate"><span class="pre">hvp_key</span></code> and <code class="docutils literal notranslate"><span class="pre">hvp_probe_key</span></code> for stored products and
+directions. To continue an existing Hessian loss, match the source
+checkpoint’s label form, dataset names, probe count and loss weights.
+Imported derivatives use the training precision. For shards without
+<code class="docutils literal notranslate"><span class="pre">alf_label_properties</span></code>, the configured keys tell ALF how to pad full
+matrices and products across structures of different sizes.</p></li>
+<li><p><strong>Update curvature uncertainty after each adaptive pick.</strong> HIPPYNN can
+include Hessian rows in the NTK basis when training and QM use matching
+Hessian labels. The <code class="docutils literal notranslate"><span class="pre">adaptive_ntk</span></code> selector then accounts for the
+curvature information each chosen frame would add.</p></li>
+</ul>
+</section>
+</section>
+<section id="bug-fixes">
+<h3>Bug Fixes<a class="headerlink" href="#bug-fixes" title="Link to this heading"></a></h3>
+<section id="startup-storage-and-restarts">
+<h4>Startup, Storage And Restarts<a class="headerlink" href="#startup-storage-and-restarts" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>On restart, ALF rebuilds version 1 and 2 revisit indexes from saved
+frames and member training records. Earlier indexes could include
+held-out rows or exclude frames that a strict majority trained on.
+Keep the member records with the model. If any are missing, other
+recipes supply the structures until a later model has eligible frames.</p></li>
+<li><p>ALF checks stored label settings at startup and with <code class="docutils literal notranslate"><span class="pre">--check_config</span></code>.
+If the method or label schema conflicts with the stored one, restore
+the original settings or start a separate label directory.</p></li>
+<li><p>Before Parsl starts, ALF checks for a nonempty <code class="docutils literal notranslate"><span class="pre">status_path</span></code>, numbered
+paths for <code class="docutils literal notranslate"><span class="pre">model_path</span></code> and <code class="docutils literal notranslate"><span class="pre">h5_path</span></code>, and a <code class="docutils literal notranslate"><span class="pre">plotting_utility</span></code> that
+loads if specified. <code class="docutils literal notranslate"><span class="pre">minimum_QM</span></code> must be a number. <code class="docutils literal notranslate"><span class="pre">parallel_samplers</span></code>
+and <code class="docutils literal notranslate"><span class="pre">target_queued_QM</span></code> must start above zero. Setting either to zero
+during active learning still pauses the run.</p></li>
+<li><p>A run starting with neither labels nor a model needs a positive
+<code class="docutils literal notranslate"><span class="pre">bootstrap_set</span></code>. For a finite bootstrap this must be an integer.
+<code class="docutils literal notranslate"><span class="pre">finite_bootstrap</span></code> must be a Boolean. The string <code class="docutils literal notranslate"><span class="pre">&quot;false&quot;</span></code> used to
+turn it on.</p></li>
+<li><p>ALF keeps the previous configuration if an edit removes a required
+setting, gives a nonnumeric limit or fails a task’s validation. Changes
+to startup settings such as <code class="docutils literal notranslate"><span class="pre">h5_path</span></code>, <code class="docutils literal notranslate"><span class="pre">status_path</span></code> and
+<code class="docutils literal notranslate"><span class="pre">maximum_stored_labels</span></code> trigger a warning and leave their values unchanged.</p></li>
+<li><p>A bootstrap whose labels all fail to converge stops before storing
+anything, and a restart labels it again. ALF stored an empty shard, or
+kept the failed results of a finite bootstrap, so every restart failed
+too. To recover a run with an empty <code class="docutils literal notranslate"><span class="pre">data-0000.h5</span></code>, delete that file and
+set <code class="docutils literal notranslate"><span class="pre">current_h5_id</span></code> to 0 in the status file.</p></li>
+<li><p>An ordinary bootstrap stops launching new seeds after <code class="docutils literal notranslate"><span class="pre">bootstrap_set</span></code>
+failures without a converged label. ALF waits for work in progress and
+excludes builders lost with their worker or allocation from this count.
+A finite bootstrap can replace failed seeds with up to <code class="docutils literal notranslate"><span class="pre">bootstrap_spares</span></code>
+extra seeds.</p></li>
+<li><p>A bootstrap with <code class="docutils literal notranslate"><span class="pre">&quot;partial_policy&quot;:</span> <span class="pre">&quot;full_only&quot;</span></code> QM batches no longer
+stalls when periodic and nonperiodic structures wait in separate batches
+that can’t fill. ALF submits them partly filled, as it does in active
+learning.</p></li>
+<li><p>Sequential QM batches and sampled frames passed by reference work with a
+custom labeler that uses a plain <code class="docutils literal notranslate"><span class="pre">&#64;python_app</span></code>. ALF looked for executors
+named after the letters of <code class="docutils literal notranslate"><span class="pre">all</span></code>, and every such task failed.</p></li>
+<li><p>With <code class="docutils literal notranslate"><span class="pre">label_storage_batch_size</span></code>, publishing a shard succeeds even when
+only some labels carry a <code class="docutils literal notranslate"><span class="pre">molecule_id</span></code>. Missing IDs read as empty text.
+This also applies after a restart and when passing labels by reference,
+for example with
+<code class="docutils literal notranslate"><span class="pre">{&quot;label_storage_batch_size&quot;:</span> <span class="pre">10,</span> <span class="pre">&quot;data_by_reference&quot;:</span> <span class="pre">{&quot;labels&quot;:</span> <span class="pre">true}}</span></code>.</p></li>
+<li><p>On Ctrl-C, <code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code> or an error, ALF tries to save labels and training
+results completed since the last poll. It allows about 10 seconds to
+collect finished QM results. Check the shutdown message for the number
+of completed tasks whose results were lost.</p></li>
+<li><p>With <code class="docutils literal notranslate"><span class="pre">retraining.counts</span></code> set to <code class="docutils literal notranslate"><span class="pre">&quot;sampled&quot;</span></code>, a trajectory with several
+selected frames counts once, when the last QM task finishes, even if
+some tasks failed or earlier frames were already stored. After a restart,
+a partially recovered trajectory does not count as complete.</p></li>
+<li><p>Species tracking skips a malformed frame and keeps counts and examples
+from other results. For new species, <code class="docutils literal notranslate"><span class="pre">first_model</span></code> records the sampling
+model’s number, using the number in the molecule ID only as a fallback.
+Lowering <code class="docutils literal notranslate"><span class="pre">species_tracking.common_fraction</span></code> on restart updates
+<code class="docutils literal notranslate"><span class="pre">common_species.xyz</span></code> from saved examples.</p></li>
+</ul>
+</section>
+<section id="builders-and-reaction-paths">
+<h4>Builders And Reaction Paths<a class="headerlink" href="#builders-and-reaction-paths" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>The polymer builder keeps stereocenters and double-bond geometries written
+next to an attachment point. It inverted some of these stereocenters, so a
+cellulose repeat unit built amylose, and a double bond written there, as in
+<code class="docutils literal notranslate"><span class="pre">[*]/C=C/[*]</span></code>, ended the builder process without a message. Labels of
+such chains are right for the structures that were built. Units without
+this stereochemistry build the same boxes.</p></li>
+<li><p>RDKit seed preparation could stop when the reference angles conflicted
+with RDKit’s distance bounds. If triangle smoothing fails, ALF expands
+the bounds to include the reference distances and retries. A distortion
+level with accepted frames can continue after an empty round, up to
+<code class="docutils literal notranslate"><span class="pre">max_embedding_rounds</span></code>. For SMILES collections, ALF also retries once
+with random starting coordinates if RDKit embeds no reference. Ctrl-C
+stops preparation before a retry, though the current embedding call
+may finish first on POSIX.</p></li>
+<li><p>The reactive builder displaces every structure differently. It applied one
+fixed set of displacements, so each reaction gave the same few structures
+however often it was built. <code class="docutils literal notranslate"><span class="pre">rattle_stdev_A</span></code> sets their size, 0.001 Å by
+default as before. <code class="docutils literal notranslate"><span class="pre">seed</span></code> and the molecule ID set each random choice.</p></li>
+<li><p>The reactive and defect-crystal builders run on Parsl workers again. They
+relied on another module to load <code class="docutils literal notranslate"><span class="pre">ase.io</span></code> and <code class="docutils literal notranslate"><span class="pre">ase.build</span></code>, so every
+task failed in a fresh worker while <code class="docutils literal notranslate"><span class="pre">--test_builder</span></code> passed.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">reactive_sampling</span></code> starts its NEB band across a periodic boundary when
+that is the shorter way. An atom that crossed one was moved back through
+the whole cell. NEB also checks the reactant, not just the product and the
+images between them. Reactions without periodic boundaries keep their paths.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">batched_reactive_task</span></code> names the end of a reaction whose atom positions
+are not finite. With some neighbor searches, the path failed with an
+unrelated indexing error.</p></li>
+<li><p>The defect-crystal builder searches the whole cell for interstitial sites.
+Its old grid used only the diagonal entries of the cell matrix, so it
+could miss sites in skewed or rotated cells. In a primitive fcc cell it
+put the interstitial on an atom. Discard such structures. The grid is
+unchanged for cells aligned with the coordinate axes.</p></li>
+</ul>
+</section>
+<section id="pyscf-gpu4pyscf-and-pyseqm">
+<h4>PySCF, GPU4PySCF And PySEQM<a class="headerlink" href="#pyscf-gpu4pyscf-and-pyseqm" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">pyscf_task</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu4pyscf_excited_state_task</span></code> and the coupled cluster
+calculator accept <code class="docutils literal notranslate"><span class="pre">ecp</span></code>, PySCF’s effective core potential, for
+molecules. ALF had no way to set one, so basis sets made for a potential,
+such as def2 from Rb on, ran without it. Check earlier labels of molecules
+with these elements. Runs that leave <code class="docutils literal notranslate"><span class="pre">ecp</span></code> out are unchanged.</p></li>
+<li><p>Excited states from <code class="docutils literal notranslate"><span class="pre">pyscf_task</span></code> on the CPU converge more reliably.
+<code class="docutils literal notranslate"><span class="pre">tda_lindep</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">1e-14</span></code> there instead of <code class="docutils literal notranslate"><span class="pre">1e-20</span></code>, which let
+rounding noise into PySCF’s solver, so valid structures could run through
+every cycle and fail. The GPU default stays <code class="docutils literal notranslate"><span class="pre">1e-20</span></code>.</p></li>
+<li><p>When reusing a PySCF or coupled-cluster ASE calculator at fixed geometry,
+changing the charge or spin multiplicity triggers a fresh calculation.
+Check labels from earlier runs that changed only the electronic state
+while reusing a calculator. The PySCF tasks reject malformed gradients
+and stress tensors. GPU4PySCF reports a preloaded multi-GPU backend as
+a device configuration error.</p></li>
+<li><p>On Apple Silicon, the <code class="docutils literal notranslate"><span class="pre">pyscf</span></code> and <code class="docutils literal notranslate"><span class="pre">full</span></code> extras exclude PySCF 2.15.1
+because its source distribution lacks a file required for the build.</p></li>
+<li><p>PySEQM checks each molecule’s <code class="docutils literal notranslate"><span class="pre">charge</span></code> and <code class="docutils literal notranslate"><span class="pre">mult</span></code> before labeling.
+Use an integer charge and a positive integer multiplicity consistent
+with the electron count. Invalid metadata fails only that molecule,
+so the rest of the batch can proceed.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">pyseqm_task</span></code> labels open-shell molecules with its default settings.
+ALF asked for Pulay DIIS, which PySEQM refuses for unrestricted solves, so
+every such label failed. ALF leaves the converger of these solves to
+PySEQM unless the configuration sets <code class="docutils literal notranslate"><span class="pre">scf_converger</span></code>. Singlets are
+unchanged.</p></li>
+</ul>
+</section>
+<section id="vasp-and-quantum-espresso">
+<h4>VASP And Quantum ESPRESSO<a class="headerlink" href="#vasp-and-quantum-espresso" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>ALF installs ASE below 3.30. With ASE 3.30.0, VASP labels fail for
+structures with a charge, even 0, or a multiplicity, and <code class="docutils literal notranslate"><span class="pre">ispin:</span> <span class="pre">2</span></code>
+without moments starts nonmagnetic. If you have 3.30.0, install 3.29.0
+and check spin-polarized VASP labels made with it.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">VASP_ase_calculator_task</span></code> applies <code class="docutils literal notranslate"><span class="pre">initial_magnetic_moments</span></code>. It
+ignored the setting without a warning, so magnetic structures started from
+VASP’s defaults. A run whose configuration has it stops at a restart,
+because its stored labels were made without it. Remove the setting to
+continue the same way, or start a separate label directory to use it.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">VASP_ase_calculator_task</span></code> starts each calculation in an empty directory
+and moves an earlier attempt to <code class="docutils literal notranslate"><span class="pre">&lt;molecule&gt;.previous-N</span></code>. If VASP failed
+without an error status, the earlier attempt’s <code class="docutils literal notranslate"><span class="pre">OUTCAR</span></code> was stored as the
+new label, even for another geometry with the same ID.</p></li>
+<li><p>With <code class="docutils literal notranslate"><span class="pre">kpoint_spacing_A_inv</span></code>, <code class="docutils literal notranslate"><span class="pre">VASP_ase_calculator_task</span></code> labels molecules
+in a box at the Γ point, so one run can label them beside crystals and
+slabs. These structures failed.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">VASP_ase_calculator_task</span></code> checks charged structures before starting
+VASP. A charged molecule needs a cubic box when <code class="docutils literal notranslate"><span class="pre">ldipol</span></code> is enabled.
+To disable the automatic correction, set <code class="docutils literal notranslate"><span class="pre">molecule_dipole_correction</span></code>
+to <code class="docutils literal notranslate"><span class="pre">false</span></code> and omit <code class="docutils literal notranslate"><span class="pre">ldipol</span></code> from <code class="docutils literal notranslate"><span class="pre">input</span></code>. For charged slabs from the
+surface builder, use a separate run with <code class="docutils literal notranslate"><span class="pre">slab_dipole_correction</span></code> set
+to <code class="docutils literal notranslate"><span class="pre">false</span></code>.</p></li>
+<li><p>With Quantum ESPRESSO, a structure whose <code class="docutils literal notranslate"><span class="pre">mult</span></code> is 1 fails if
+<code class="docutils literal notranslate"><span class="pre">input_data</span></code> sets a nonzero <code class="docutils literal notranslate"><span class="pre">tot_magnetization</span></code>, as other conflicts
+between a structure’s state and <code class="docutils literal notranslate"><span class="pre">input_data</span></code> do. It ran with the
+configured magnetization, and its label was stored as a singlet. Relabel
+such structures.</p></li>
+<li><p>ASE cannot read the final energy of a Quantum ESPRESSO hybrid calculation.
+ALF rejects recognized hybrids such as <code class="docutils literal notranslate"><span class="pre">&quot;hse&quot;</span></code> in <code class="docutils literal notranslate"><span class="pre">input_dft</span></code> at startup.
+If only the output identifies the hybrid, the label fails after <code class="docutils literal notranslate"><span class="pre">pw.x</span></code>
+runs. Use a functional without exact exchange.</p></li>
+<li><p>Quantum ESPRESSO’s <code class="docutils literal notranslate"><span class="pre">CONTROL</span></code> and <code class="docutils literal notranslate"><span class="pre">SYSTEM</span></code> sections in <code class="docutils literal notranslate"><span class="pre">input_data</span></code>
+work in any letter case. ALF dropped them unless they were lower case,
+without a warning, so settings such as <code class="docutils literal notranslate"><span class="pre">tefield</span></code> never reached <code class="docutils literal notranslate"><span class="pre">pw.x</span></code>.
+A run whose configuration has an upper-case section stops at a restart,
+because its stored labels were made without it. Use a separate label
+directory.</p></li>
+</ul>
+</section>
+<section id="sampling-and-uncertainty">
+<h4>Sampling And Uncertainty<a class="headerlink" href="#sampling-and-uncertainty" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>Periodic sampling with TorchSim runs on AMD GPUs when ALCHEMI’s kernels are
+installed, as recent TorchSim releases do on every machine. With
+<code class="docutils literal notranslate"><span class="pre">neighbor_backend</span></code> at <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code>, ALF chose ALCHEMI’s search, which needs
+an NVIDIA GPU, and stopped with <code class="docutils literal notranslate"><span class="pre">Invalid</span> <span class="pre">device</span> <span class="pre">identifier</span></code>. MACE
+teachers, and MACE sampling with <code class="docutils literal notranslate"><span class="pre">&quot;torchsim&quot;</span></code>, avoid it too. PyTorch builds
+for AMD GPUs refuse <code class="docutils literal notranslate"><span class="pre">&quot;alchemiops&quot;</span></code> when the model loads.</p></li>
+<li><p>Packed <code class="docutils literal notranslate"><span class="pre">local_novelty_max</span></code> could apply a bias force to a structure
+identical to a reference. ALF sums the radial descriptors in double
+precision. Tied nearest references share the gradient equally, independent
+of reference order and <code class="docutils literal notranslate"><span class="pre">distance_block_size</span></code>. Scores near a cutoff can
+differ slightly from earlier runs.</p></li>
+<li><p>ASE discards incomplete results after a failed bias calculation. A retry
+at the same geometry recomputes the bias. A score at or below <code class="docutils literal notranslate"><span class="pre">udd_bias_eps</span></code>
+adds zero force even when its gradient is undefined. Selected-state ASE
+rejects a single gradient vector supplied for a multi-atom structure.</p></li>
+<li><p>ALF checks ground-state NTK <code class="docutils literal notranslate"><span class="pre">force_score</span></code>, <code class="docutils literal notranslate"><span class="pre">force_probes</span></code> and
+<code class="docutils literal notranslate"><span class="pre">energy_score</span></code> before launching workers. Use a positive probe count
+for projected forces. Excited-state HIPPYNN NTK checks the energy and
+force scales of all states at startup.</p></li>
+<li><p>The multi-trajectory sampler checks the fixed state or the full
+<code class="docutils literal notranslate"><span class="pre">state_selection</span></code> cycle against the built-in excited-state loader’s
+<code class="docutils literal notranslate"><span class="pre">properties_list</span></code> at startup. This also works when the configuration
+names <code class="docutils literal notranslate"><span class="pre">HippynnExcitedStateEnsemble</span></code> directly.</p></li>
+<li><p>ALF rejects misplaced probe settings in <code class="docutils literal notranslate"><span class="pre">MLMD_calculator_options</span></code>,
+including sampling window overrides. Move them to
+<code class="docutils literal notranslate"><span class="pre">batched_calculator_options</span></code> on a compatible loader.</p></li>
+<li><p>The single-structure MLMD and UDD tasks reject probe settings they would
+otherwise ignore. To score ensemble curvature, use <code class="docutils literal notranslate"><span class="pre">mlmd_trajectories_task</span></code>
+with a compatible batched loader. ALF’s ASE loaders and NeuroChem reject
+curvature terms at startup. Custom calculators can supply their own scores.</p></li>
+<li><p>The ensemble curvature helper requires a positive probe count and handles
+constant and linear energy terms with trainable parameters. A sampler
+probe count of zero still disables scoring.</p></li>
+<li><p>A custom uncertainty score can share a prefix with an ensemble curvature
+signal without requiring a second model. ALF still checks the member
+count for its own state and gap scores.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">check_evaluator</span></code> returns packed observer scores alongside the signals
+from <code class="docutils literal notranslate"><span class="pre">predict</span></code>, including state energies and gap spreads.</p></li>
+<li><p>Frame metadata reports each of <code class="docutils literal notranslate"><span class="pre">Ecrit</span></code>, <code class="docutils literal notranslate"><span class="pre">Fcrit</span></code> and <code class="docutils literal notranslate"><span class="pre">Fmcrit</span></code> when
+its signal and cutoff are available. Omitting <code class="docutils literal notranslate"><span class="pre">Escut</span></code> used to clear both
+force flags, and omitting <code class="docutils literal notranslate"><span class="pre">Fscut</span></code> cleared the energy flag. Eligibility
+and ranking are unchanged.</p></li>
+<li><p>HIPPYNN NTK rejects unrecognized elements before they can be treated as
+padding. Prepared bases verify both checkpoint files on load, and models
+trained without force labels can supply forces for packed dynamics.</p></li>
+<li><p>A single-state energy-only <code class="docutils literal notranslate"><span class="pre">NTKPackedEvaluator</span></code> honors explicit force
+requests and preserves the adaptive energy row. Without a request or
+separate force diagnostics it continues to score energy only. ALF checks
+for these scores before starting a force-biased trajectory.</p></li>
+<li><p>Acquisition and UDD compute energy spreads from differences between
+members. When total energies nearly coincide on a large common offset,
+rounding their mean could push the spread above <code class="docutils literal notranslate"><span class="pre">udd_bias_eps</span></code> and
+apply a spurious bias force. To reproduce earlier trajectories affected
+by this rounding, use the ALF revision that generated them.</p></li>
+<li><p>Prepared packed HIPPYNN inference checks atomic numbers and periodicity
+together once per evaluation. The single-structure MLMD sampler accepts
+missing or null calculator options as an empty dictionary.</p></li>
+<li><p>Ensemble UDD keeps its signed weight convention. Use a negative
+<code class="docutils literal notranslate"><span class="pre">udd_bias_weight</span></code> for exploration. Earlier examples used a positive
+weight, which favors agreement.</p></li>
+<li><p>ALF rejects invalid UDD settings and checks for at least two members
+when using ensemble disagreement for acquisition or a nonzero bias.
+A zero weight also disables the bias when using gap-seeking.</p></li>
+<li><p>ALF stops at startup if <code class="docutils literal notranslate"><span class="pre">topology_check</span></code> has an option it doesn’t know
+or an <code class="docutils literal notranslate"><span class="pre">enabled</span></code> other than <code class="docutils literal notranslate"><span class="pre">true</span></code> or <code class="docutils literal notranslate"><span class="pre">false</span></code>. A misspelled
+<code class="docutils literal notranslate"><span class="pre">enabled</span></code> left the bond check off without a message, and <code class="docutils literal notranslate"><span class="pre">&quot;false&quot;</span></code>
+turned it on. Runs with either mistake may have labeled broken molecules
+or skipped valid ones. <code class="docutils literal notranslate"><span class="pre">topology_check</span></code> limits and <code class="docutils literal notranslate"><span class="pre">anomaly_check</span></code>
+settings are also checked at startup, not by each sampler task.</p></li>
+<li><p>With <code class="docutils literal notranslate"><span class="pre">acquisition.strategy:</span> <span class="pre">&quot;random&quot;</span></code>, a trajectory whose predictions
+become infinite or NaN fails. The ASE engine and the single-structure
+sampler could send its broken geometry to QM. The other strategies and
+engines already stopped such trajectories.</p></li>
+<li><p>The single-structure sampler supports <code class="docutils literal notranslate"><span class="pre">force_rms</span></code> with ASE. ASE computes
+spreads and UDD in double precision to avoid spurious disagreement
+between identical single-precision predictions. ALF keeps the confining
+well separate from the list of ASE calculators so reusing the list
+cannot add the well as an ensemble member.</p></li>
+<li><p>HIPPYNN ensembles reject elements missing from a member’s one-hot
+encoder. A zero-radius well now gives zero force at its origin.</p></li>
+<li><p>Frames chosen by <code class="docutils literal notranslate"><span class="pre">cohort_top_k</span></code> and by <code class="docutils literal notranslate"><span class="pre">reactive_sampling</span></code> keep a
+<code class="docutils literal notranslate"><span class="pre">charge</span></code> and <code class="docutils literal notranslate"><span class="pre">mult</span></code> set in <code class="docutils literal notranslate"><span class="pre">atoms.info</span></code>. ALF dropped them, so a
+labeler that reads them there used its configured state instead: triplet
+O2 was labeled as a singlet. Check labels of charged or open-shell
+structures from builders or reaction files that set the state this way.
+States in ALF’s metadata, where its own builders put them, were kept.</p></li>
+</ul>
+</section>
+<section id="lammps">
+<h4>LAMMPS<a class="headerlink" href="#lammps" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>LAMMPS runs with KOKKOS on several MPI ranks finish when a rank owns no
+atoms, as in a slab with vacuum. With HIPPYNN models of more than one
+interaction layer, that rank skipped an exchange the others waited for,
+and the run hung. This needs the HIPPYNN revision pinned by <code class="docutils literal notranslate"><span class="pre">full</span></code>.</p></li>
+<li><p>LAMMPS ensembles count forces from pairs centered on ghost atoms once,
+including during uncertainty-driven dynamics. HIPPYNN versions that add
+these forces directly to <code class="docutils literal notranslate"><span class="pre">data.f</span></code> could cause a startup force mismatch
+or incorrect dynamics on CPUs without KOKKOS. HIPPYNN <code class="docutils literal notranslate"><span class="pre">8edb99ad</span></code> and
+earlier are unaffected. Rerun affected periodic or multi-rank
+trajectories with the updated ALF. LAMMPS’s per-atom
+stress leaves these pairs out with every LAMMPS release; the global
+pressure includes them.</p></li>
+<li><p>The density schedule (<code class="docutils literal notranslate"><span class="pre">end_dens</span></code>) works with <code class="docutils literal notranslate"><span class="pre">driver.engine:</span> <span class="pre">lammps</span></code>.
+Most trajectories stopped at the first check after the cell changed. The
+few that continued through a large compression used incomplete periodic
+images, so their forces were wrong. Rerun those.</p></li>
+<li><p>HIPPYNN models trained with <code class="docutils literal notranslate"><span class="pre">electrostatics_flag</span></code> run in periodic cells
+and on several MPI ranks with <code class="docutils literal notranslate"><span class="pre">driver.engine:</span> <span class="pre">lammps</span></code>, without KOKKOS.
+ALF kept too few ghost atoms for their charges. The check at the start of
+each trajectory usually stopped these runs. Forces of trajectories that
+passed it were off by less than 1e-3 eV/Å on the starting structure.
+KOKKOS, which every GPU uses, can’t run these models where there are ghost
+atoms. ALF says so, at startup if the configuration shows it, instead of
+reporting that LAMMPS and the evaluator load different models. A finite
+molecule on one rank still runs.</p></li>
+<li><p>When the standard deviation of member energies is at or below
+<code class="docutils literal notranslate"><span class="pre">udd_bias_eps</span></code> (default 1e-12 eV), LAMMPS sets the UDD force to zero
+and retains the bias energy. The initial model consistency check rejects
+nonfinite values.</p></li>
+<li><p>LAMMPS can load the <code class="docutils literal notranslate"><span class="pre">lammps_model.pt</span></code> that <code class="docutils literal notranslate"><span class="pre">build_lammps_pickle</span></code>
+saves. Every load failed, and for models trained with
+<code class="docutils literal notranslate"><span class="pre">electrostatics_flag</span></code> the file left out the Coulomb energy. Rebuild the
+file for a trained member with <code class="docutils literal notranslate"><span class="pre">hippynn_mliap_member</span></code> from
+<code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.hippynn.mliap</span></code> and <code class="docutils literal notranslate"><span class="pre">torch.save</span></code>; the
+members themselves are unaffected. If LAMMPS’s Python ML-IAP package is
+missing, training stops at the start rather than at the end.</p></li>
+</ul>
+</section>
+<section id="model-training-and-checkpoints">
+<h4>Model Training And Checkpoints<a class="headerlink" href="#model-training-and-checkpoints" title="Link to this heading"></a></h4>
+<ul class="simple">
+<li><p>Excited-state HIPPYNN computes gaps for <code class="docutils literal notranslate"><span class="pre">&quot;gap_stratified&quot;</span></code> splits before
+rounding stored energies to model precision. Rounding first could make
+distinct gaps tie and skew the validation and test sets. A new split can
+differ even with the same seed. Restore the checkpoint to reuse the saved
+split. Random splitting is unchanged.</p></li>
+<li><p>ALF loads HIPPYNN models that predict charges, including those trained with
+<code class="docutils literal notranslate"><span class="pre">electrostatics_flag</span></code>, when a newer HIPPYNN than the one that saved them
+is installed. HIPPYNN’s charge layer has since gained inputs, and it can’t
+run the older models by itself. ALF adds the inputs on loading and keeps
+the weights and predictions. Refit prepared NTK bases for these models. To
+load a checkpoint in your own scripts, use <code class="docutils literal notranslate"><span class="pre">load_checkpoint</span></code> from
+<code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.hippynn.compat</span></code>.</p></li>
+<li><p>Ground-state HIPPYNN training reads shards where only some groups have
+<code class="docutils literal notranslate"><span class="pre">topology_atom_ids</span></code>.</p></li>
+<li><p>When fine-tuning a ground-state HIPPYNN checkpoint, ALF uses the
+<code class="docutils literal notranslate"><span class="pre">energy_key</span></code> and <code class="docutils literal notranslate"><span class="pre">force_key</span></code> columns chosen in <code class="docutils literal notranslate"><span class="pre">fine_tune</span></code> even when
+the original model’s columns are also present. Check which targets
+earlier copies used and retrain any that used the wrong reference method.</p></li>
+<li><p>HIPPYNN training and HIPPYNN, MACE and UMA fine-tuning try to keep every
+element in each copy’s training set. If a rare element appears only in
+held-out frames, ALF moves or swaps a frame into training. If this
+would empty a split or leave another element uncovered, ALF warns and
+continues. The missing atomic energy can cause large disagreements
+between copies. Label more structures containing that element and retrain.</p></li>
+<li><p>HIPPYNN members trained with <code class="docutils literal notranslate"><span class="pre">gpus_per_member</span></code> above 1 train until
+<code class="docutils literal notranslate"><span class="pre">max_epochs</span></code> or until they stop improving, as on one GPU. They stopped
+after <code class="docutils literal notranslate"><span class="pre">termination_patience</span></code> + 1 epochs even while still improving, or
+56 epochs with the defaults. Retrain members whose
+<code class="docutils literal notranslate"><span class="pre">training_summary.json</span></code> shows that number of epochs.</p></li>
+<li><p>A batch that a HIPPYNN model already fits exactly no longer makes its
+parameters NaN. The derivative of a root mean square error is infinite at
+zero. This happened most easily with one structure in the last batch and
+large total energies, which single precision rounds to steps of about
+1e-3 eV, and ALF kept the best model from before it. Other losses are
+unchanged. A fine-tuned copy keeps the loss its source model was saved
+with, so sources trained by an earlier ALF can still show this.</p></li>
+<li><p>With <code class="docutils literal notranslate"><span class="pre">compile_networks</span></code>, a new batch size no longer compiles HIPPYNN
+networks again. HIPPYNN can time two orders of summation for each batch
+size, and switching between them could trigger another compilation.
+Predictions are unaffected.</p></li>
+<li><p>MACE arguments in <code class="docutils literal notranslate"><span class="pre">fine_tune.mace_options</span></code> that need a value of true or
+false, such as <code class="docutils literal notranslate"><span class="pre">foundation_model_elements</span></code> and <code class="docutils literal notranslate"><span class="pre">pin_memory</span></code>, accept
+JSON <code class="docutils literal notranslate"><span class="pre">true</span></code> and <code class="docutils literal notranslate"><span class="pre">false</span></code>. <code class="docutils literal notranslate"><span class="pre">true</span></code> stopped training, and <code class="docutils literal notranslate"><span class="pre">false</span></code> was
+ignored. <code class="docutils literal notranslate"><span class="pre">amsgrad:</span> <span class="pre">false</span></code>, which MACE can’t do, is refused. At startup,
+ALF also checks the labels of a <code class="docutils literal notranslate"><span class="pre">replay_file</span></code> and, where MACE is
+installed, the names and values in <code class="docutils literal notranslate"><span class="pre">mace_options</span></code>.</p></li>
+<li><p>A HIPPYNN copy whose fine-tuning diverged to NaN parameters counts as
+failed. It counted as complete, and its round’s model was used.</p></li>
+<li><p>Fine-tuning a HIPPYNN model trained with <code class="docutils literal notranslate"><span class="pre">electrostatics_flag</span></code> accepts
+<code class="docutils literal notranslate"><span class="pre">&quot;E0s&quot;:</span> <span class="pre">&quot;average&quot;</span></code>, which previously stopped with a <code class="docutils literal notranslate"><span class="pre">KeyError</span></code>. The
+fit compares the labels with the model’s total energy, including its
+Coulomb energy.</p></li>
+<li><p>Prepared NTK bases for these models load reliably. ALF could refuse a
+matching basis because the order of the model’s two networks varied
+between loads. If ALF still refuses one, prepare it again with a new
+<code class="docutils literal notranslate"><span class="pre">--basis-file</span></code>. Scores from bases that loaded are unaffected.</p></li>
+</ul>
+</section>
+</section>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="user_guide/glossary.html" class="btn btn-neutral float-left" title="Glossary" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="examples/simple_water.html" class="btn btn-neutral float-right" title="Simple Water" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023, ALF Team.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

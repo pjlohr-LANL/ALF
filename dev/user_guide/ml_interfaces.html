@@ -1,0 +1,1033 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ML Interfaces &mdash; ALF 0.2.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=51f05bf2" />
+
+  
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=95e61db4"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="QM Interfaces" href="qm_interfaces.html" />
+    <link rel="prev" title="Uncertainty Sources" href="uncertainty_sources.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html" class="icon icon-home">
+            ALF
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Getting Started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/what_is_alf.html">What Is ALF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/how_active_learning_works.html">How Active Learning Works</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/first_cluster_run.html">Your First Cluster Run</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/your_own_system.html">Adapting ALF To Your System</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started/troubleshooting.html">Troubleshooting</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">The Active-Learning Loop</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="configuration.html">Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="builders.html">Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="samplers.html">Samplers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="acquisition.html">Acquisition</a></li>
+<li class="toctree-l1"><a class="reference internal" href="uncertainty_sources.html">Uncertainty Sources</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">ML Interfaces</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#supported-mlip-packages">Supported MLIP Packages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#how-alf-uses-ml-interfaces">How ALF Uses ML Interfaces</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#common-configuration-fields">Common Configuration Fields</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#selecting-training-data">Selecting Training Data</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#choosing-a-method-and-limit">Choosing A Method And Limit</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#farthest-point-sampling">Farthest-Point Sampling</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#covering-local-environments">Covering Local Environments</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#hippynn-interface">HIPPYNN Interface</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#training-hippynn-on-hessians">Training HIPPYNN On Hessians</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#loading-hippynn-models-for-sampling">Loading HIPPYNN Models For Sampling</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#ensemble-size">Ensemble Size</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#adding-new-ml-architectures">Adding New ML Architectures</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#ml-interface-api-links">ML Interface API Links</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#related-examples">Related Examples</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="qm_interfaces.html">QM Interfaces</a></li>
+<li class="toctree-l1"><a class="reference internal" href="monitoring.html">Monitoring A Run</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Extended Workflows</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="excited_states.html">Excited States</a></li>
+<li class="toctree-l1"><a class="reference internal" href="teacher_student.html">Teacher–Student Labeling (Distillation)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="fine_tuning.html">Fine-Tuning Existing Models With ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Running On Clusters</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="parsl.html">Parsl And HPC Execution</a></li>
+<li class="toctree-l1"><a class="reference internal" href="batching.html">Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="gpu_sizing.html">Sizing GPU Use</a></li>
+<li class="toctree-l1"><a class="reference internal" href="running_at_scale.html">Running At Scale</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Adding Your Own Code</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="extending.html">Extending ALF</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="units.html">Units And Property Conversion</a></li>
+<li class="toctree-l1"><a class="reference internal" href="glossary.html">Glossary</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../changelog.html">ALF Changelog</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Ground State</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/simple_water.html">Simple Water</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/simple_water_multi_builder.html">Simple Water With Batching</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/hessian_workflows.html">Curvature Scoring And Hessian Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/periodic_water.html">Periodic Water With PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/periodic_polymer_lammps.html">Periodic Polymer With LAMMPS Dynamics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/polymer_clusters.html">Polymer Clusters</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/structure_builders.html">Nanotube, Polymer And Metal Complex Builders</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/carbonate_electrolyte.html">Carbonate Electrolyte</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/seeded_active_learning.html">Seeded Active Learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/staged_ase_qm.html">Staged QM Labeling Through ASE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/molten_salt.html">Molten Salts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/il.html">Ionic Liquids</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/uo2.html">Periodic Solids (UO2)</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/reactive_sampling.html">Reactive Sampling</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/surface_adsorption.html">Surface Builder</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/atom_resolved_uncertainty.html">Uncertainty Replays</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/large_scale.html">Running On Many Nodes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Fine-Tuning</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/fine_tuning.html">Fine-Tuning A Pretrained HIPPYNN Ensemble</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/mace_fine_tuning.html">Fine-Tuning MACE</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/uma_fine_tuning.html">Fine-Tuning UMA</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/surface_training.html">Train On CO/Cu(111) With UMA Or HIPPYNN</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples: Excited States</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/acac_excited_pyseqm.html">Excited-State Acetylacetone With PySEQM</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/cpp_excited_gpu4pyscf.html">Excited-State Cycloparaphenylene With GPU4PySCF</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/molecular_excited_states.html">S₀ And S₁ Surfaces From A SMILES Panel</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">API Documentation</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../api_documentation/modules.html">alframework</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../license.html">License</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">ALF</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">ML Interfaces</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/user_guide/ml_interfaces.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul><div class="rst-breadcrumbs-buttons" role="navigation" aria-label="Sequential page navigation">
+        <a href="uncertainty_sources.html" class="btn btn-neutral float-left" title="Uncertainty Sources" accesskey="p"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="qm_interfaces.html" class="btn btn-neutral float-right" title="QM Interfaces" accesskey="n">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+  </div>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+<div class="admonition warning alf-development-banner">
+  <p class="admonition-title">Development docs</p>
+  <p>These pages describe the development branch, which may include features that aren't released yet.
+  The docs for the released version are at <a href="https://lanl.github.io/ALF/">https://lanl.github.io/ALF/</a>.</p>
+</div>
+
+           <div itemprop="articleBody">
+             
+  <section id="ml-interfaces">
+<h1>ML Interfaces<a class="headerlink" href="#ml-interfaces" title="Link to this heading"></a></h1>
+<p>ML interfaces connect ALF’s active-learning loop to machine-learned interatomic
+potential (MLIP) packages. They train or fine-tune models on ALF’s HDF5 labels, and
+load the trained models for sampling, as ASE calculators or as batched evaluators
+for the TorchSim and ALCHEMI engines.</p>
+<section id="supported-mlip-packages">
+<h2>Supported MLIP Packages<a class="headerlink" href="#supported-mlip-packages" title="Link to this heading"></a></h2>
+<p>HIPPYNN models can be trained from scratch or fine-tuned. MACE and UMA models are
+fine-tuned from pretrained checkpoints.</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 24.0%" />
+<col style="width: 76.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Package</p></th>
+<th class="head"><p>Associated training task</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>HIPPYNN</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.hippynn.train_HIPPYNN_ensemble_task</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>HIPPYNN, several electronic states</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.hippynn.train_excited_state_HIPPYNN_ensemble_task</span></code>.
+See <a class="reference internal" href="excited_states.html"><span class="doc">Excited States</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p>HIPPYNN, across several nodes</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">train_HIPPYNN_ensemble_multinode_task</span></code> and
+<code class="docutils literal notranslate"><span class="pre">train_excited_state_HIPPYNN_ensemble_multinode_task</span></code>, in the same module. See
+<a class="reference internal" href="running_at_scale.html#ml-multinode-training"><span class="std std-ref">Training Across Several Nodes</span></a>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>NeuroChem/ANI</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.neurochem_interface.train_ANI_model_task</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Fine-tuning a pretrained HIPPYNN, MACE, or UMA model</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.fine_tuning.fine_tune_ensemble_task</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">fine_tune_ensemble_multinode_task</span></code> across nodes. See <a class="reference internal" href="fine_tuning.html"><span class="doc">Fine-Tuning Existing Models With ALF</span></a>.</p></td>
+</tr>
+</tbody>
+</table>
+<p>The sampler loads the trained models with one of these loaders:</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 22.0%" />
+<col style="width: 39.0%" />
+<col style="width: 39.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Model</p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">ase_calculator</span></code></p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">batched_calculator</span></code></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>HIPPYNN</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.hippynn.HIPNN_ASE_load_ensemble</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>HIPPYNN, several electronic states</p></td>
+<td><p>—</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.hippynn.load_hippynn_excited_state_ensemble</span></code>; see
+<a class="reference internal" href="excited_states.html"><span class="doc">Excited States</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p>MACE fine-tuned by ALF</p></td>
+<td><p>—</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.fine_tuning.mace.load_mace_batched_ensemble</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>UMA fine-tuned by ALF</p></td>
+<td><p>—</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.fine_tuning.uma.load_uma_batched_ensemble</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>NeuroChem/ANI</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">alframework.ml_interfaces.neurochem_interface.NeuroChemCalculator</span></code></p></td>
+<td><p>—</p></td>
+</tr>
+</tbody>
+</table>
+<p>Loaders that score one model’s uncertainty with a neural tangent kernel are listed in
+<a class="reference internal" href="uncertainty_sources.html"><span class="doc">Uncertainty Sources</span></a>.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>NeuroChem is a legacy path. ALF’s automated tests run it against a stand-in for
+its backend, and <code class="docutils literal notranslate"><span class="pre">mlmd_trajectories_task</span></code> doesn’t support it.</p>
+</div>
+<p>Training tasks run on <code class="docutils literal notranslate"><span class="pre">alf_ML_executor</span></code>. The number of GPUs available to the
+task is passed from the master configuration through <code class="docutils literal notranslate"><span class="pre">gpus_per_node</span></code>. The
+actual cluster resources are controlled by the Parsl configuration; see
+<a class="reference internal" href="parsl.html"><span class="doc">Parsl And HPC Execution</span></a>.</p>
+</section>
+<section id="how-alf-uses-ml-interfaces">
+<span id="ml-interface-extension-points"></span><h2>How ALF Uses ML Interfaces<a class="headerlink" href="#how-alf-uses-ml-interfaces" title="Link to this heading"></a></h2>
+<p>ALF uses ML code through three configuration hooks.</p>
+<dl class="simple">
+<dt>Training task</dt><dd><p>The <code class="docutils literal notranslate"><span class="pre">ML_task</span></code> field in <code class="docutils literal notranslate"><span class="pre">master_config.json</span></code> is an import string for a
+Python function that trains or updates a model ensemble. ALF submits this
+task through Parsl on the <code class="docutils literal notranslate"><span class="pre">alf_ML_executor</span></code> executor. The multi-node tasks
+instead run one app per ensemble member on it; see <a class="reference internal" href="running_at_scale.html#ml-multinode-training"><span class="std std-ref">Training Across Several Nodes</span></a>.</p>
+</dd>
+<dt>Sampler calculator</dt><dd><p>The <code class="docutils literal notranslate"><span class="pre">ase_calculator</span></code> field in sampler configuration files is an import
+string for a function or class that loads trained models for ML-driven
+sampling. For the default MLMD sampler, the loader usually returns a list of
+ASE calculators that ALF wraps with
+<code class="docutils literal notranslate"><span class="pre">alframework.samplers.ASE_ensemble_constructor.MLMD_calculator</span></code>.</p>
+</dd>
+<dt>Batched evaluator</dt><dd><p>The <code class="docutils literal notranslate"><span class="pre">batched_calculator</span></code> field in sampler configuration files is an import
+string for a loader that evaluates every member on a whole batch of structures
+at once, for the <code class="docutils literal notranslate"><span class="pre">torchsim</span></code> and <code class="docutils literal notranslate"><span class="pre">alchemi</span></code> engines. See <a class="reference internal" href="extending.html#extending-models"><span class="std std-ref">ML Architectures</span></a>
+for what it returns.</p>
+</dd>
+</dl>
+<p>These hooks are separate. A new ML architecture can use ALF’s standard training
+loop, its samplers, or both, as long as it follows the expected function signatures
+and calculator or evaluator behavior.</p>
+</section>
+<section id="common-configuration-fields">
+<span id="ml-interface-common-configuration"></span><h2>Common Configuration Fields<a class="headerlink" href="#common-configuration-fields" title="Link to this heading"></a></h2>
+<dl>
+<dt>Master configuration</dt><dd><p>These fields connect ALF’s active-learning loop to the ML task.</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 30.0%" />
+<col style="width: 70.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">ML_task</span></code></p></td>
+<td><p>Import string for the model-training task.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">ML_config_path</span></code></p></td>
+<td><p>JSON file containing backend-specific training options.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
+<td><p>Output pattern for model directories, commonly
+<code class="docutils literal notranslate"><span class="pre">models/model-{:04d}</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">h5_path</span></code></p></td>
+<td><p>Output pattern for ALF HDF5 training data, commonly
+<code class="docutils literal notranslate"><span class="pre">h5store/data-{:04d}.h5</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">gpus_per_node</span></code></p></td>
+<td><p>Number of GPUs on each ML or sampler node. The two share this value, and a
+GPU mask on the worker takes precedence over it.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">retraining</span></code></p></td>
+<td><p>ALF writes a new HDF5 batch and starts another ML training cycle once
+<code class="docutils literal notranslate"><span class="pre">after</span></code> new converged labels are held, for example <code class="docutils literal notranslate"><span class="pre">{&quot;after&quot;:</span> <span class="pre">500}</span></code>.
+Failed and unconverged QM results do not count. See <a class="reference internal" href="batching.html#batching-retraining"><span class="std std-ref">When To Retrain</span></a>.</p></td>
+</tr>
+</tbody>
+</table>
+</dd>
+<dt>Data and property expectations</dt><dd><p>The ML task reads ALF’s HDF5 data. Dataset names in the ML configuration
+must match the names written by <code class="docutils literal notranslate"><span class="pre">properties_list</span></code> and ALF’s HDF5 storage.
+Common keys are <code class="docutils literal notranslate"><span class="pre">energy</span></code>, <code class="docutils literal notranslate"><span class="pre">forces</span></code>, <code class="docutils literal notranslate"><span class="pre">species</span></code>, and <code class="docutils literal notranslate"><span class="pre">coordinates</span></code>.
+Periodic, electrostatic, or multipole training may also require keys such as
+<code class="docutils literal notranslate"><span class="pre">cell</span></code>, <code class="docutils literal notranslate"><span class="pre">charges</span></code>, <code class="docutils literal notranslate"><span class="pre">dipole</span></code>, or <code class="docutils literal notranslate"><span class="pre">quadrupole</span></code> depending on the ML
+backend. See <a class="reference internal" href="units.html"><span class="doc">Units And Property Conversion</span></a> for how QM results are converted before they reach
+the HDF5 training data.</p>
+</dd>
+<dt>Electrostatics</dt><dd><p>With <code class="docutils literal notranslate"><span class="pre">electrostatics_flag</span></code>, a HIPPYNN model predicts atomic charges and
+adds their screened Coulomb energy, summed over pairs within
+<code class="docutils literal notranslate"><span class="pre">aca_params.r_coulomb_cut</span></code>. For periodic data (<code class="docutils literal notranslate"><span class="pre">cell_key</span></code> set), the pairs
+include periodic images, as they do when HIPPYNN’s ASE and LAMMPS interfaces
+run the model. The sum is in real space only, with no reciprocal-space
+(Ewald) part, so use <code class="docutils literal notranslate"><span class="pre">screening_type:</span> <span class="pre">&quot;Wolf&quot;</span></code> for periodic cells and keep
+<code class="docutils literal notranslate"><span class="pre">r_coulomb_cut</span></code> well below the shortest periodic repeat.</p>
+<p><code class="docutils literal notranslate"><span class="pre">screening_type:</span> <span class="pre">null</span></code> adds the full Coulomb energy of each pair up to
+<code class="docutils literal notranslate"><span class="pre">r_coulomb_cut</span></code> and nothing beyond, so the energy jumps when a pair crosses that
+distance, and MD doesn’t conserve energy there. Use it only for molecules and clusters
+that stay smaller than <code class="docutils literal notranslate"><span class="pre">r_coulomb_cut</span></code>. With <code class="docutils literal notranslate"><span class="pre">&quot;Wolf&quot;</span></code>, the energy goes to zero at
+the cutoff.</p>
+<p><code class="docutils literal notranslate"><span class="pre">charges_key</span></code>, <code class="docutils literal notranslate"><span class="pre">dipole_key</span></code> and <code class="docutils literal notranslate"><span class="pre">quadrupole_key</span></code> name the HDF5 datasets the charges are fitted to, in e,
+e·Å and e·Å². HIPPYNN computes both moments about the coordinate origin, so labels need the same origin. Store
+the quadrupole as <code class="docutils literal notranslate"><span class="pre">(frames,</span> <span class="pre">3,</span> <span class="pre">3)</span></code> or as those nine components in a row. The model fits its traceless part,
+the sum of <code class="docutils literal notranslate"><span class="pre">q</span> <span class="pre">(r</span> <span class="pre">r</span> <span class="pre">-</span> <span class="pre">r²/3)</span></code> over the atoms, so a tensor stored with its trace, the sum of <code class="docutils literal notranslate"><span class="pre">q</span> <span class="pre">r</span> <span class="pre">r</span></code>, gives the
+same training. A tensor in the Buckingham convention is 3/2 as large; give it a multiplier of 2/3 in
+<code class="docutils literal notranslate"><span class="pre">properties_list</span></code>, along with any change of units.</p>
+</dd>
+<dt>Waiting for shards</dt><dd><p>Before training, the HIPPYNN tasks wait until every shard ALF has stored
+appears in <code class="docutils literal notranslate"><span class="pre">h5_dir</span></code> on the ML node. Those are the <code class="docutils literal notranslate"><span class="pre">h5_path</span></code> names
+numbered below <code class="docutils literal notranslate"><span class="pre">current_h5_id</span></code>. On shared filesystems, another node can
+briefly see an out-of-date directory listing, and training would otherwise
+leave out the newest shard without an error. After 120 s, training stops with
+an error naming the missing shard. Other files in <code class="docutils literal notranslate"><span class="pre">h5_dir</span></code>, such as seed
+shards, are still used. Deleting a stored shard therefore stops
+training rather than leaving it out.</p>
+</dd>
+<dt>Training inventory</dt><dd><p>Once the shards are visible, the round fixes its list of <code class="docutils literal notranslate"><span class="pre">.h5</span></code> and <code class="docutils literal notranslate"><span class="pre">.hdf5</span></code>
+files in <code class="docutils literal notranslate"><span class="pre">h5_dir</span></code>, in name order. Every member, every retry and the
+<code class="docutils literal notranslate"><span class="pre">training_shards</span></code> entry of the ensemble’s <code class="docutils literal notranslate"><span class="pre">label_sources.json</span></code> use that list,
+so a shard that appears during the round is left for the next one. Fine-tuning
+does the same.</p>
+</dd>
+</dl>
+</section>
+<section id="selecting-training-data">
+<span id="training-selection"></span><h2>Selecting Training Data<a class="headerlink" href="#selecting-training-data" title="Link to this heading"></a></h2>
+<p>To limit the work per epoch as labels accumulate, add <code class="docutils literal notranslate"><span class="pre">training_selection</span></code> to the
+ML configuration. This example keeps up to 10,000 structures per ensemble member,
+roughly in proportion to how often each composition occurs in its training split.</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"training_selection"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"stratified"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"group_by"</span><span class="p">:</span><span class="w"> </span><span class="s2">"composition"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"max_structures"</span><span class="p">:</span><span class="w"> </span><span class="mi">10000</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"seed"</span><span class="p">:</span><span class="w"> </span><span class="mi">42</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>Ground- and excited-state HIPPYNN training and <a class="reference internal" href="fine_tuning.html"><span class="doc">Fine-Tuning Existing Models With ALF</span></a> with HIPPYNN, MACE
+or UMA support selection on one or several nodes. For fine-tuning, put the block
+alongside <code class="docutils literal notranslate"><span class="pre">fine_tune</span></code>. Omit <code class="docutils literal notranslate"><span class="pre">training_selection</span></code> to use the full training split.
+NeuroChem does not support selection.</p>
+<p>Each member reads the full set of shards, applies its filters and sets aside
+validation and test frames before selection. The selector sees only the training
+split. Holdouts can still differ between members and rounds. ALF keeps every
+stored label, so the next round can use a frame skipped this time. Skipped
+labels still count toward <code class="docutils literal notranslate"><span class="pre">maximum_stored_labels</span></code>. Selection leaves the
+<a class="reference internal" href="batching.html#batching-retraining"><span class="std std-ref">retraining trigger</span></a> and any MACE <code class="docutils literal notranslate"><span class="pre">fine_tune.replay_file</span></code>
+unchanged.</p>
+<p>For excited-state HIPPYNN, <a class="reference internal" href="excited_states.html#gap-filter"><span class="std std-ref">gap_filter</span></a> limits the reference
+gaps in all three sets before selection. Use <a class="reference internal" href="excited_states.html#gap-stratified-training"><span class="std std-ref">Gap-Stratified Minibatch Sampling</span></a>
+to adjust how often the optimizer sees each gap range in the training subset.</p>
+<section id="choosing-a-method-and-limit">
+<h3>Choosing A Method And Limit<a class="headerlink" href="#choosing-a-method-and-limit" title="Link to this heading"></a></h3>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;method&quot;:</span> <span class="pre">&quot;random&quot;</span></code> draws frames without replacement.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;method&quot;:</span> <span class="pre">&quot;stratified&quot;</span></code> balances draws across groups of frames.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;method&quot;:</span> <span class="pre">&quot;fps&quot;</span></code> uses <a class="reference internal" href="#training-fps"><span class="std std-ref">farthest-point sampling</span></a> (FPS)
+to cover a range of geometries.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;method&quot;:</span> <span class="pre">&quot;environments&quot;</span></code> prioritizes frames that add distinct
+<a class="reference internal" href="#training-environments"><span class="std std-ref">local environments</span></a>.</p></li>
+<li><p>For a rule of your own, set <code class="docutils literal notranslate"><span class="pre">method</span></code> to a Python function’s import path.
+See <a class="reference internal" href="extending.html#extending-training-selectors"><span class="std std-ref">Training Selectors</span></a>.</p></li>
+</ul>
+<p>Radial features sum contributions from neighbors. Dense cells can have
+larger differences between these sums, so Euclidean FPS and
+<code class="docutils literal notranslate"><span class="pre">&quot;environments&quot;</span></code> can favor them over low-density cells. If densities vary,
+compare errors at each density with a model trained on a <code class="docutils literal notranslate"><span class="pre">&quot;random&quot;</span></code> subset.
+Use the same budget and validation frames for both models.</p>
+<p>Set one positive integer limit for a built-in method. <code class="docutils literal notranslate"><span class="pre">max_structures</span></code> caps the
+number of frames per member. <code class="docutils literal notranslate"><span class="pre">max_atoms</span></code> caps the total number of atoms across
+those frames. ALF skips whole frames that do not fit, so some of the atom budget
+can go unused. Every built-in method keeps the full training split if it fits.</p>
+<p>For <code class="docutils literal notranslate"><span class="pre">stratified</span></code>, ALF shuffles the frames within each group. Two settings
+control how it draws from the groups.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">group_by</span></code> takes <code class="docutils literal notranslate"><span class="pre">&quot;composition&quot;</span></code> (default, the count of each element),
+<code class="docutils literal notranslate"><span class="pre">&quot;elements&quot;</span></code> (the set of elements present, regardless of their counts) or
+<code class="docutils literal notranslate"><span class="pre">&quot;shard&quot;</span></code> (the source HDF5 file).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">share</span></code> sets the target number of frames per group, even with <code class="docutils literal notranslate"><span class="pre">max_atoms</span></code>.
+<code class="docutils literal notranslate"><span class="pre">&quot;proportional&quot;</span></code> (default) draws in proportion to group size, so a small
+group may go unrepresented. <code class="docutils literal notranslate"><span class="pre">&quot;equal&quot;</span></code> draws from each group in turn until
+the group runs out of frames. The remaining groups divide the rest.</p></li>
+</ul>
+<p>When mixture ratios vary, grouping by composition can put every frame in its
+own group. Use <code class="docutils literal notranslate"><span class="pre">&quot;group_by&quot;:</span> <span class="pre">&quot;elements&quot;</span></code> to keep different ratios of the same
+elements together. For groups of 1,000, 6,000 and 8,000 frames, the following
+settings select 1,000, 4,500 and 4,500 frames respectively.</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"training_selection"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"stratified"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"group_by"</span><span class="p">:</span><span class="w"> </span><span class="s2">"elements"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"share"</span><span class="p">:</span><span class="w"> </span><span class="s2">"equal"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"max_structures"</span><span class="p">:</span><span class="w"> </span><span class="mi">10000</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>Every subset must include every element in the training split. If a built-in
+method misses an element, ALF reserves frames for the elements, rarest first.
+FPS restarts from those frames. Other built-in methods fill the remaining
+space in the original draw order. This can change the group shares or miss a
+feasible combination. If ALF cannot fit all elements, increase the limit or
+supply a custom selector. For a small HIPPYNN subset, also check
+<code class="docutils literal notranslate"><span class="pre">controller_options.fraction_train_eval</span></code> below.</p>
+<p>ALF combines <code class="docutils literal notranslate"><span class="pre">training_selection.seed</span></code> (a nonnegative integer, default 0) with
+the member’s split seed. With selection enabled, ground-state HIPPYNN training
+from scratch uses a repeatable split seed for each member. For methods that draw
+randomly, change the selection seed to redraw from the same split for the same data.</p>
+<p>Each member’s <code class="docutils literal notranslate"><span class="pre">training_selection.json</span></code> records the settings, split seed,
+eligible and selected frame counts, selected atom count, source file fingerprints
+and selected HDF5 groups and rows. A member retry checks the settings and inputs
+before reusing a saved selection. A new training round makes a new selection.</p>
+<p>For HIPPYNN with <a class="reference internal" href="qm_interfaces.html#qm-hessian-labels"><span class="std std-ref">Hessian labels</span></a>, each selected frame keeps its full
+matrix or all of its products and probe directions. Reloading the checkpoint reconstructs those
+targets for the training and held-out frames, including an external test set. An NTK training
+manifest records only the frames that contributed to training.</p>
+</section>
+<section id="farthest-point-sampling">
+<span id="training-fps"></span><h3>Farthest-Point Sampling<a class="headerlink" href="#farthest-point-sampling" title="Link to this heading"></a></h3>
+<p>Use FPS when many training frames look alike and you want to retain distinct
+geometries. ALF represents each training frame by a vector. Among frames that
+fit the remaining budget, it picks the one farthest from its <strong>nearest</strong> selected
+neighbor. This can favor outliers, so apply any quality filters before selection.</p>
+<p>This ML configuration uses local environments to compare frames of different
+sizes, including periodic cells. The atom budget counts all atoms in the subset.</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"training_selection"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"fps"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"max_atoms"</span><span class="p">:</span><span class="w"> </span><span class="mi">50000</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"features"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"radial"</span><span class="p">,</span><span class="w"> </span><span class="nt">"cutoff"</span><span class="p">:</span><span class="w"> </span><span class="mf">5.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"radial_bins"</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="p">},</span>
+<span class="w">    </span><span class="nt">"metric"</span><span class="p">:</span><span class="w"> </span><span class="s2">"euclidean"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="s2">"centroid"</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>Choose a representation in <code class="docutils literal notranslate"><span class="pre">features</span></code> (required). Both built-ins use geometry
+alone and need no extra packages.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">{&quot;method&quot;:</span> <span class="pre">&quot;radial&quot;}</span></code> works across compositions. For each atom, ALF sums
+contributions by element and distance from all neighbors closer than
+<code class="docutils literal notranslate"><span class="pre">cutoff</span></code> (positive, default 5 Å). This includes every periodic image
+within range, even images of the atom itself. ALF shifts Cartesian
+positions by whole cell vectors along periodic axes only. For nonperiodic
+structures it ignores the cell. The descriptor uses <code class="docutils literal notranslate"><span class="pre">radial_bins</span></code> Gaussian
+functions (default 12, minimum 2) evenly spaced from zero through the
+cutoff, with a smooth cosine taper. With <code class="docutils literal notranslate"><span class="pre">pooling</span></code> fixed at
+<code class="docutils literal notranslate"><span class="pre">&quot;element_mean&quot;</span></code>, ALF averages the vectors separately for centers of each
+element, using zeros for missing elements. For <em>S</em> elements in the training
+split, each vector has <em>S</em> × <em>S</em> × <code class="docutils literal notranslate"><span class="pre">radial_bins</span></code> entries. Averaging can
+hide a rare local environment. To compare individual atoms instead, see
+<a class="reference internal" href="#training-environments"><span class="std std-ref">Covering Local Environments</span></a>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">{&quot;method&quot;:</span> <span class="pre">&quot;pair_distances&quot;}</span></code> requires nonperiodic structures of the same
+composition with at least two atoms. ALF sorts distances in Å within each
+element pair, so reordering atoms leaves the vector unchanged. Its length
+grows quadratically with the number of atoms.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">metric</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">&quot;euclidean&quot;</span></code>. If densities vary, try <code class="docutils literal notranslate"><span class="pre">&quot;cosine&quot;</span></code> to
+compare directions independently of vector length. Cosine distance requires
+nonzero vectors. For example, a radial vector is zero if no atom has a
+neighbor within the cutoff.
+For other representations or distances, see <a class="reference internal" href="extending.html#extending-training-fps"><span class="std std-ref">Features And Distances For Farthest-Point Sampling</span></a>.</p>
+<p><code class="docutils literal notranslate"><span class="pre">start</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">&quot;centroid&quot;</span></code>. ALF chooses the frame that fits the budget
+and lies closest to the arithmetic mean of all training vectors. With cosine
+distance and a zero mean, ALF starts with the first eligible frame.
+Only <code class="docutils literal notranslate"><span class="pre">&quot;start&quot;:</span> <span class="pre">&quot;random&quot;</span></code> uses the selection seed, combining it with the split
+seed to draw the first frame. Exact distance ties go to the first eligible
+frame in training order. Training receives the selected frames in their
+original order.</p>
+<p>For each new selection, ALF computes the <em>N</em> × <em>D</em> feature matrix in memory
+for all <em>N</em> training frames with <em>D</em> features each. If all frames fit, ALF
+skips the search. Otherwise it keeps one nearest distance per frame.
+Euclidean FPS skips distance calculations for frames that cannot be closer
+to the new center. It processes the rest in blocks to limit temporary memory
+without storing all pairwise distances. For the built-in metrics, the search
+cost scales as <em>N</em> × <em>K</em> × <em>D</em> for <em>K</em> selected frames.</p>
+</section>
+<section id="covering-local-environments">
+<span id="training-environments"></span><h3>Covering Local Environments<a class="headerlink" href="#covering-local-environments" title="Link to this heading"></a></h3>
+<p>Use <code class="docutils literal notranslate"><span class="pre">&quot;method&quot;:</span> <span class="pre">&quot;environments&quot;</span></code> to capture local features such as a defect in a
+large cell or an uncommon neighbor in a mixture. ALF describes each atom by a
+vector and groups atoms of the same element whose vectors are close. Each group
+represents one local environment.</p>
+<p>ALF ranks frames one at a time. At each step, it picks the frame that adds
+the most new environments, or the most per atom with <code class="docutils literal notranslate"><span class="pre">max_atoms</span></code>. A seeded
+shuffle breaks ties between frames and orders any frames left after the list
+covers all environments. ALF then works down the list, skipping frames that
+exceed the remaining budget. <strong>The selected frames may cover only some of
+the environments.</strong></p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"training_selection"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"environments"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"max_structures"</span><span class="p">:</span><span class="w"> </span><span class="mi">10000</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"features"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"radial"</span><span class="p">,</span><span class="w"> </span><span class="nt">"cutoff"</span><span class="p">:</span><span class="w"> </span><span class="mf">5.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"radial_bins"</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="p">},</span>
+<span class="w">    </span><span class="nt">"tolerance"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.4</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">features</span></code> (required) takes <code class="docutils literal notranslate"><span class="pre">{&quot;method&quot;:</span> <span class="pre">&quot;radial&quot;}</span></code>, with the <code class="docutils literal notranslate"><span class="pre">cutoff</span></code> and
+<code class="docutils literal notranslate"><span class="pre">radial_bins</span></code> of <a class="reference internal" href="#training-fps"><span class="std std-ref">Farthest-Point Sampling</span></a> but no <code class="docutils literal notranslate"><span class="pre">pooling</span></code>, or
+<a class="reference internal" href="extending.html#extending-training-environments"><span class="std std-ref">a function of your own</span></a>. The radial vector
+summarizes neighbor distances by element and contains no angles. A <code class="docutils literal notranslate"><span class="pre">cutoff</span></code> just
+beyond the bonded neighbors emphasizes local bonding. A larger cutoff also
+captures differences in conformation and packing.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">tolerance</span></code> (positive, required) is the largest Euclidean distance from an atom’s
+vector to the center of its group, in the units of the vector. Radial vectors have no
+units.</p></li>
+<li><p>By default, ALF ranks all training frames together. Set <code class="docutils literal notranslate"><span class="pre">group_by</span></code> to rank
+frames separately within each group. With <code class="docutils literal notranslate"><span class="pre">group_by</span></code> set, <code class="docutils literal notranslate"><span class="pre">share</span></code> works
+as for <code class="docutils literal notranslate"><span class="pre">stratified</span></code>.</p></li>
+</ul>
+<p>Two vectors in the same group can be up to <strong>twice</strong> the tolerance apart
+because both are within the tolerance of the same center. For example, adding
+one neighbor at half the cutoff changes a radial vector by about 0.67 with
+the default 12 bins. At a tolerance of 0.4, both vectors can share a group
+if its center lies near their midpoint. A tolerance of 0.3 guarantees
+separate groups. Smaller tolerances can also separate thermal fluctuations
+and increase the number of frames needed for full coverage.</p>
+<p>Tune <code class="docutils literal notranslate"><span class="pre">tolerance</span></code> on your data. Dense mixtures can need values above 1.
+Check <code class="docutils literal notranslate"><span class="pre">environments</span></code> in each member’s <code class="docutils literal notranslate"><span class="pre">training_selection.json</span></code> as labels
+accumulate.</p>
+<ul class="simple">
+<li><p>Compare the number of environments the subset covers (<code class="docutils literal notranslate"><span class="pre">selected</span></code>) with
+the total in the training split (<code class="docutils literal notranslate"><span class="pre">found</span></code>). If the subset misses
+environments, increase the budget to cover more of them or increase
+<code class="docutils literal notranslate"><span class="pre">tolerance</span></code> to group similar atoms together.</p></li>
+<li><p>Check <code class="docutils literal notranslate"><span class="pre">element_sets</span></code> for the same counts by set of elements.
+<code class="docutils literal notranslate"><span class="pre">found_only_here</span></code> counts environments unique to that set.</p></li>
+<li><p>If <code class="docutils literal notranslate"><span class="pre">found</span></code> approaches 50,000, consider increasing <code class="docutils literal notranslate"><span class="pre">tolerance</span></code>. ALF
+stops if it finds more than 50,000 environments across the training
+split, even when <code class="docutils literal notranslate"><span class="pre">group_by</span></code> ranks frames separately.</p></li>
+</ul>
+<p>If all frames fit the budget, ALF checks the descriptor on the first frame
+only and skips grouping and the coverage report.</p>
+<p>For mixtures, this block gives each set of elements an equal share of the
+frame budget and prioritizes new environments within each set.</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"training_selection"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"environments"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"group_by"</span><span class="p">:</span><span class="w"> </span><span class="s2">"elements"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"share"</span><span class="p">:</span><span class="w"> </span><span class="s2">"equal"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"max_structures"</span><span class="p">:</span><span class="w"> </span><span class="mi">10000</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"features"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"method"</span><span class="p">:</span><span class="w"> </span><span class="s2">"radial"</span><span class="p">},</span>
+<span class="w">    </span><span class="nt">"tolerance"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.4</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>Each member computes descriptors in one CPU process. The cost of comparing
+vectors grows with the number of atoms times the number of environments.
+ALF processes atoms in blocks and retains one vector per environment.
+When matching atoms to centers from earlier blocks, ALF screens the centers
+in single precision. If rounding or overflow could change which center is
+nearest, it recomputes distances directly in double precision. Exact ties
+between existing centers go to the first center created.</p>
+</section>
+</section>
+<section id="hippynn-interface">
+<h2>HIPPYNN Interface<a class="headerlink" href="#hippynn-interface" title="Link to this heading"></a></h2>
+<p>Use the HIPPYNN interface when the workflow should train HIPPYNN model
+ensembles during the ALF loop. A typical master configuration uses:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"ML_task"</span><span class="p">:</span><span class="w"> </span><span class="s2">"alframework.ml_interfaces.hippynn.train_HIPPYNN_ensemble_task"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"ML_config_path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"hippynn_config.json"</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">train_HIPPYNN_ensemble_task</span></code> trains each ground-state member in its own new process,
+one member at a time on each visible GPU (one at a time in all on CPU). A member whose
+process raises an error or dies is reported failed, and ALF doesn’t promote an ensemble
+with a failed member. So is a member whose trained parameters aren’t all finite: HIPPYNN
+keeps a first epoch whose loss is NaN as the best one and still reports training complete. A <code class="docutils literal notranslate"><span class="pre">device_string</span></code> listing GPUs numbers them within the devices the
+scheduler made visible to the worker; ALF doesn’t change those masks. The task’s
+<code class="docutils literal notranslate"><span class="pre">h5_test_dir</span></code> reaches every member, and an <code class="docutils literal notranslate"><span class="pre">h5_test_dir</span></code> in <code class="docutils literal notranslate"><span class="pre">ML_config</span></code> that differs
+from it is an error, as is an <code class="docutils literal notranslate"><span class="pre">h5_test_dir</span></code> that doesn’t exist when ALF starts. The test set must hold
+data training never reads: ALF refuses, at startup and
+again before training, an <code class="docutils literal notranslate"><span class="pre">h5_test_dir</span></code> that is, contains or lies inside <code class="docutils literal notranslate"><span class="pre">h5_dir</span></code>, or that holds
+a link to a training shard or a training frame, one with a training frame’s <code class="docutils literal notranslate"><span class="pre">_id</span></code> and coordinates,
+as a copied shard does. Comparing frames reads every shard’s <code class="docutils literal notranslate"><span class="pre">_id</span></code> column, so its cost grows with
+the number of frames. A structure built from a test shard and labeled again gets a new <code class="docutils literal notranslate"><span class="pre">_id</span></code>,
+so don’t list test shards among a builder’s <code class="docutils literal notranslate"><span class="pre">sources</span></code>. <code class="docutils literal notranslate"><span class="pre">remove_existing=True</span></code> isn’t supported for ensemble training: give
+each training a new model directory.</p>
+<p>The sampler usually loads the trained ensemble with:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"ase_calculator"</span><span class="p">:</span><span class="w"> </span><span class="s2">"alframework.ml_interfaces.hippynn.HIPNN_ASE_load_ensemble"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"MLMD_calculator_options"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"well_params"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>Important HIPPYNN configuration fields include:</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 30.0%" />
+<col style="width: 70.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">n_models</span></code></p></td>
+<td><p>Number of HIPPYNN models in the ensemble.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">hipnn_order</span></code></p></td>
+<td><p>The network: <code class="docutils literal notranslate"><span class="pre">&quot;scalar&quot;</span></code> (HIP-NN, the default), <code class="docutils literal notranslate"><span class="pre">&quot;vector&quot;</span></code> (HIP-NN-TS), <code class="docutils literal notranslate"><span class="pre">&quot;quadradic&quot;</span></code>
+(HIP-NN-TS with second-order tensors), or <code class="docutils literal notranslate"><span class="pre">&quot;hiphop&quot;</span></code> (HIP-HOP-NN, which also takes <code class="docutils literal notranslate"><span class="pre">l_max</span></code>,
+<code class="docutils literal notranslate"><span class="pre">n_max</span></code> and <code class="docutils literal notranslate"><span class="pre">group_norm</span></code> in <code class="docutils literal notranslate"><span class="pre">network_params</span></code>; HIPPYNN marks it beta).</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">energy_key</span></code>, <code class="docutils literal notranslate"><span class="pre">force_key</span></code>, <code class="docutils literal notranslate"><span class="pre">coordinates_key</span></code>, <code class="docutils literal notranslate"><span class="pre">species_key</span></code></p></td>
+<td><p>HDF5 dataset names used for training.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">network_params</span></code></p></td>
+<td><p>HIPPYNN architecture settings, including <code class="docutils literal notranslate"><span class="pre">possible_species</span></code>, feature
+counts, distance cutoffs, layer counts, sensitivity type, and residual
+options.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">cell_key</span></code></p></td>
+<td><p>HDF5 cell key for periodic training. Use <code class="docutils literal notranslate"><span class="pre">null</span></code> for nonperiodic data. With <code class="docutils literal notranslate"><span class="pre">null</span></code>, training stops if a
+frame is periodic, since the model would fit its labels to an isolated cluster of the same atoms. ALF’s shards
+mark a periodic frame by its <code class="docutils literal notranslate"><span class="pre">cell</span></code>; a <code class="docutils literal notranslate"><span class="pre">pbc</span></code> dataset, where a shard has one, decides instead.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stress_key</span></code></p></td>
+<td><p>The HDF5 dataset holding stress in eV/Å³ (see <a class="reference internal" href="qm_interfaces.html#qm-stress-labels"><span class="std std-ref">Stress Labels</span></a>). The default,
+<code class="docutils literal notranslate"><span class="pre">null</span></code>, disables the stress loss. To train on stress, set <code class="docutils literal notranslate"><span class="pre">cell_key</span></code> and supply stress
+for every frame in a fully periodic cell. ALF checks at startup that
+<code class="docutils literal notranslate"><span class="pre">properties_list</span></code> stores the stress under this name. The model predicts the stress as the strain
+derivative of its energy divided by the cell volume. Forces are the negative energy gradient
+with respect to atomic positions. Every cell must be
+right-handed (positive determinant) and periodic in all three directions, which ALF checks when it
+reads the shards, naming the shard, group and frame of a stress whose <code class="docutils literal notranslate"><span class="pre">pbc</span></code> says otherwise. A member
+trained on stress loads in every ALF loader, and HIPPYNN’s ASE calculator reports its stress. The excited-state
+trainer takes only nonperiodic data, and refuses <code class="docutils literal notranslate"><span class="pre">stress_key</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stress_mae_loss_weight</span></code>, <code class="docutils literal notranslate"><span class="pre">stress_rmse_loss_weight</span></code></p></td>
+<td><p>Weights of the stress’s mean absolute and root-mean-square errors in the loss, which are in eV/Å³.
+The default for both, <code class="docutils literal notranslate"><span class="pre">100</span></code>, matches the per-atom energy weights, so a stress error of 1 GPa
+(about 0.0062 eV/Å³) costs as much as a per-atom energy error of 6.2 meV. Used only with
+<code class="docutils literal notranslate"><span class="pre">stress_key</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">first_is_interacting</span></code></p></td>
+<td><p>The energy head always has a per-species reference energy, in eV, fitted by linear regression on
+the training split and then frozen, so the network learns only what the references leave and
+every loader predicts total energies. HIPPYNN shrinks the interacting layers’ readouts at
+initialization; <code class="docutils literal notranslate"><span class="pre">true</span></code> keeps them at their initial scale. The default is <code class="docutils literal notranslate"><span class="pre">false</span></code>. A member
+that an older ALF trained with <code class="docutils literal notranslate"><span class="pre">true</span></code> predicts energies without its references; loading one
+warns, and retraining fixes it.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">*_loss_weight</span></code></p></td>
+<td><p>Relative weights for energy, force, regularization, and optional
+physics terms.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">valid_size</span></code>, <code class="docutils literal notranslate"><span class="pre">test_size</span></code></p></td>
+<td><p>Fractions of all the frames left after cleaning, held out for validation and testing;
+training gets the rest, so <code class="docutils literal notranslate"><span class="pre">0.1</span></code> and <code class="docutils literal notranslate"><span class="pre">0.1</span></code> train on 80%. Each count is rounded to the
+nearest frame, halves up, with at least one. With <code class="docutils literal notranslate"><span class="pre">h5_test_dir</span></code>, <code class="docutils literal notranslate"><span class="pre">test_size</span></code> is unused.
+If an element is only in held-out frames, one of them moves to training, since a model has no
+atomic energy for an element it wasn’t trained on.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">learning_rate</span></code></p></td>
+<td><p>Initial optimizer learning rate.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">scheduler_options</span></code></p></td>
+<td><p>Learning-rate scheduler settings such as maximum batch size, patience,
+and decay factor.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">controller_options</span></code></p></td>
+<td><p>Training loop settings such as batch size, evaluation batch size,
+maximum epochs, and termination patience. <code class="docutils literal notranslate"><span class="pre">fraction_train_eval</span></code>, by default
+0.1, is the share of the training split scored each epoch. Training on one GPU
+or the CPU stops with an error when that share is no frames, as it is for fewer
+than 10 training frames at the default; label more frames, or raise it.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">device_string</span></code></p></td>
+<td><p>Where members train. <code class="docutils literal notranslate"><span class="pre">from_multiprocessing</span></code>, as in the examples, spreads them
+over the visible GPUs. A comma-separated list of GPU numbers uses those GPUs,
+counted within any mask the scheduler set, which ALF doesn’t change. <code class="docutils literal notranslate"><span class="pre">cpu</span></code>
+trains on the CPU. Multi-node training accepts only <code class="docutils literal notranslate"><span class="pre">from_multiprocessing</span></code>,
+<code class="docutils literal notranslate"><span class="pre">cuda</span></code>, or <code class="docutils literal notranslate"><span class="pre">cpu</span></code>; see <a class="reference internal" href="running_at_scale.html#ml-multinode-training"><span class="std std-ref">Training Across Several Nodes</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">gpus_per_member</span></code></p></td>
+<td><p>Optional, for the multi-node training tasks. How many GPUs each ensemble member
+trains on. The default is <code class="docutils literal notranslate"><span class="pre">1</span></code>. See <a class="reference internal" href="running_at_scale.html#ml-multigpu-members"><span class="std std-ref">Several GPUs per member</span></a>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">member_nodes</span></code>, <code class="docutils literal notranslate"><span class="pre">member_launcher</span></code></p></td>
+<td><p>Optional. Train each member on <code class="docutils literal notranslate"><span class="pre">member_nodes</span></code> nodes, sharing <code class="docutils literal notranslate"><span class="pre">gpus_per_member</span></code>
+evenly. <code class="docutils literal notranslate"><span class="pre">member_launcher</span></code> is the command, as a list of words, that starts one
+process on each of them. See <a class="reference internal" href="running_at_scale.html#ml-multigpu-members"><span class="std std-ref">Several GPUs per member</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">remove_high_energy_*</span></code>, <code class="docutils literal notranslate"><span class="pre">remove_high_forces_*</span></code></p></td>
+<td><p>Optional filters that leave structures with outlying energies (eV) or forces (eV/Å) out of the
+split, in either direction. <code class="docutils literal notranslate"><span class="pre">_cut</span></code> is the largest distance from the reference, and <code class="docutils literal notranslate"><span class="pre">_std</span></code>
+the largest number of standard deviations; the cut comes first. A force component is compared
+with the mean of them all. An energy is compared with what the structure’s elements give, from
+a fit of one energy per element, so structures of different sizes and compositions share one
+limit. For a single composition that is the mean energy.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">build_lammps_pickle</span></code></p></td>
+<td><p>Optional. <code class="docutils literal notranslate"><span class="pre">true</span></code> saves each member as <code class="docutils literal notranslate"><span class="pre">lammps_model.pt</span></code> in its directory, for your own LAMMPS inputs:
+<code class="docutils literal notranslate"><span class="pre">pair_style</span> <span class="pre">mliap</span> <span class="pre">unified</span> <span class="pre">lammps_model.pt</span> <span class="pre">0</span></code> with <code class="docutils literal notranslate"><span class="pre">units</span> <span class="pre">metal</span></code> and
+<code class="docutils literal notranslate"><span class="pre">pair_coeff</span> <span class="pre">*</span> <span class="pre">*</span></code> followed by the element of each atom type. LAMMPS’s Python ML-IAP package must be installed
+where the members train. In a periodic cell or on several MPI ranks, a model with more than one interaction
+layer needs <code class="docutils literal notranslate"><span class="pre">1</span></code> instead of <code class="docutils literal notranslate"><span class="pre">0</span></code>, a <code class="docutils literal notranslate"><span class="pre">comm_modify</span> <span class="pre">cutoff</span></code> of the number of layers times <code class="docutils literal notranslate"><span class="pre">dist_hard_max</span></code>
+plus the neighbor skin, and a HIPPYNN that includes
+<a class="reference external" href="https://github.com/lanl/hippynn/pull/216">pull request 216</a>: with earlier ones, such as the revision the
+<code class="docutils literal notranslate"><span class="pre">full</span></code> extra installs, some LAMMPS versions leave part of its forces out. ALF’s own LAMMPS sampler doesn’t
+need the file and applies those forces itself; see <a class="reference internal" href="samplers_lammps.html"><span class="doc">LAMMPS Dynamics</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">record_ntk_training_split</span></code></p></td>
+<td><p>Optional. <code class="docutils literal notranslate"><span class="pre">true</span></code> records each member’s training rows, so that an NTK basis
+can be prepared after training; see <a class="reference internal" href="uncertainty_sources.html#prepared-ground-state-hippynn-force-ntk"><span class="std std-ref">Prepared Ground-State HIPPYNN Force NTK</span></a>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">hvp_key</span></code> and <code class="docutils literal notranslate"><span class="pre">hvp_probe_key</span></code>, or <code class="docutils literal notranslate"><span class="pre">hessian_key</span></code></p></td>
+<td><p>Optional ground-state targets. See <a class="reference internal" href="#hippynn-hessian-training"><span class="std std-ref">Training HIPPYNN On Hessians</span></a>.</p></td>
+</tr>
+</tbody>
+</table>
+<section id="training-hippynn-on-hessians">
+<span id="hippynn-hessian-training"></span><h3>Training HIPPYNN On Hessians<a class="headerlink" href="#training-hippynn-on-hessians" title="Link to this heading"></a></h3>
+<p>For ground-state training, set <code class="docutils literal notranslate"><span class="pre">force_key</span></code> and choose one form of
+<a class="reference internal" href="qm_interfaces.html#qm-hessian-labels"><span class="std std-ref">Hessian labels</span></a>. Use the HIPPYNN revision installed
+by ALF’s <code class="docutils literal notranslate"><span class="pre">full</span></code> extra. See <a class="reference internal" href="../examples/hessian_workflows.html#water-hessian-training"><span class="std std-ref">Train On Hessian Products</span></a> for a worked example.</p>
+<p>Both forms train on Hessian-vector products (HVPs). HIPPYNN predicts H·v as
+the negative directional derivative of the forces along v. With full matrices,
+ALF computes the target products during training. With projected labels, it
+reads the products and directions from the training shards.</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 20.0%" />
+<col style="width: 36.0%" />
+<col style="width: 44.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Stored form</p></th>
+<th class="head"><p>ML settings</p></th>
+<th class="head"><p>Directions used for training</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Projected</p></td>
+<td><p>Set <code class="docutils literal notranslate"><span class="pre">hvp_key</span></code> to the dataset for <code class="docutils literal notranslate"><span class="pre">hvp</span></code> and <code class="docutils literal notranslate"><span class="pre">hvp_probe_key</span></code> to the dataset for <code class="docutils literal notranslate"><span class="pre">hvp_probes</span></code>.</p></td>
+<td><p>Reuse every stored direction. Keep the same probe count across all shards, including any external test set.</p></td>
+</tr>
+<tr class="row-odd"><td><p>Full</p></td>
+<td><p>Set <code class="docutils literal notranslate"><span class="pre">hessian_key</span></code> to the dataset for <code class="docutils literal notranslate"><span class="pre">hessian</span></code>.</p></td>
+<td><p>Draw <code class="docutils literal notranslate"><span class="pre">hessian_random_probes</span></code> new directions per frame at each evaluation (default 1).</p></td>
+</tr>
+</tbody>
+</table>
+<p>ALF draws Gaussian directions with unit variance per component. With a full
+matrix, using more directions reduces the variation in validation loss from
+redrawing probes. Each direction costs another derivative calculation and
+increases training memory use. The <a class="reference internal" href="uncertainty_sources.html#hessian-probe-settings"><span class="std std-ref">sampler’s probe settings</span></a> are independent of the training count.</p>
+<p><strong>Loss weights.</strong> For each direction, ALF computes the mean absolute error
+(<code class="docutils literal notranslate"><span class="pre">HVPMAE</span></code>) and root mean squared error (<code class="docutils literal notranslate"><span class="pre">HVPRMSE</span></code>) over the product
+components of real atoms. It averages each metric over directions. Both
+metrics use eV/Å². A direction with zero error contributes zero gradient.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">hvp_mae_loss_weight</span></code> weights <code class="docutils literal notranslate"><span class="pre">HVPMAE</span></code> (default 0.1).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">hvp_rmse_loss_weight</span></code> weights <code class="docutils literal notranslate"><span class="pre">HVPRMSE</span></code> (default 0.1).</p></li>
+</ul>
+<p>Both weights must be nonnegative and at least one must be positive. A zero weight excludes a term
+from the loss while keeping its metric in the validation report. The weighted errors contribute to
+<code class="docutils literal notranslate"><span class="pre">Loss-Error</span></code>, which selects the checkpoint.
+See <a class="reference internal" href="fine_tuning_hippynn.html#hippynn-hessian-fine-tuning"><span class="std std-ref">Fine-Tuning HIPPYNN On Hessians</span></a> for how a checkpoint carries these weights into fine-tuning.</p>
+<p><strong>Data checks.</strong> Use the HDF5 dataset names from <code class="docutils literal notranslate"><span class="pre">properties_list</span></code>. Matrices and products are in eV/Å².
+Probes are dimensionless and each direction must be nonzero. For projected labels, reserve the names
+ALF creates by appending <code class="docutils literal notranslate"><span class="pre">_0</span></code>, <code class="docutils literal notranslate"><span class="pre">_1</span></code> and so on to each product and probe dataset name.</p>
+<p>ALF checks shapes and numeric types at startup. Training and fine-tuning convert real derivative labels
+and probes to float32 and check that the converted values are finite. For imported training or test shards
+without the <code class="docutils literal notranslate"><span class="pre">alf_label_properties</span></code> attribute, the configured dataset keys identify which axes to pad
+when frames have different atom counts. ALF pads both atom axes of a full Hessian and the single atom
+axis of each product and probe.</p>
+</section>
+<section id="loading-hippynn-models-for-sampling">
+<h3>Loading HIPPYNN Models For Sampling<a class="headerlink" href="#loading-hippynn-models-for-sampling" title="Link to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">HIPNN_ASE_load_ensemble(model_dir,</span> <span class="pre">device=&quot;cuda:0&quot;)</span></code> loads each
+<code class="docutils literal notranslate"><span class="pre">model-*</span></code> subdirectory under the current model directory and returns a list
+of ASE calculators. The generic MLMD sampler wraps that list with
+<code class="docutils literal notranslate"><span class="pre">MLMD_calculator</span></code> to compute mean predictions and ensemble uncertainties.</p>
+<p>For the <code class="docutils literal notranslate"><span class="pre">torchsim</span></code> and <code class="docutils literal notranslate"><span class="pre">alchemi</span></code> dynamics engines, set <code class="docutils literal notranslate"><span class="pre">batched_calculator</span></code> in
+the sampler config instead:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"batched_calculator"</span><span class="p">:</span><span class="w"> </span><span class="s2">"alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">load_hippynn_batched_ensemble(model_directory,</span> <span class="pre">device=&quot;cuda:0&quot;,</span> <span class="pre">energy_key=None,</span>
+<span class="pre">force_key=&quot;forces&quot;)</span></code> evaluates each ensemble member on a whole batch of structures
+at once. It needs two or more <code class="docutils literal notranslate"><span class="pre">model-*</span></code> members for a run that chooses frames by their spread, and one is
+enough for a run that uses only the model’s own uncertainty (see <a class="reference internal" href="uncertainty_sources.html#acquisition-own-uncertainty"><span class="std std-ref">A Model’s Own Uncertainty</span></a>). A
+checkpoint trained with a cell requires fully periodic systems.</p>
+<p>For the standard force calculation, ALF takes the negative energy gradient with respect to the input
+positions. Sampling saves memory by skipping the graph needed to differentiate the forces themselves.
+ALF preserves custom force outputs and gradient modules with forward hooks or forward pre-hooks.</p>
+<p>The sampler accepts the following <code class="docutils literal notranslate"><span class="pre">batched_calculator_options</span></code>.</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 25.0%" />
+<col style="width: 75.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Option</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">energy_key</span></code>, <code class="docutils literal notranslate"><span class="pre">force_key</span></code></p></td>
+<td><p>The energy key defaults to each member’s training key. The force key defaults to <code class="docutils literal notranslate"><span class="pre">&quot;forces&quot;</span></code>.
+If that output is absent, ALF differentiates the energy with respect to positions.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">hessian_probes</span></code>, <code class="docutils literal notranslate"><span class="pre">hessian_probe_seed</span></code>, <code class="docutils literal notranslate"><span class="pre">hessian_probe_method</span></code></p></td>
+<td><p>A positive probe count enables <a class="reference internal" href="uncertainty_sources.html#ensemble-curvature"><span class="std std-ref">ensemble curvature</span></a> at acquisition checks.
+The count and seed default to <code class="docutils literal notranslate"><span class="pre">0</span></code>. The method defaults to <code class="docutils literal notranslate"><span class="pre">&quot;orthogonal&quot;</span></code> and also accepts
+<code class="docutils literal notranslate"><span class="pre">&quot;gaussian&quot;</span></code>. Leave the method and seed at their defaults when scoring is off.
+Scoring requires at least two members, energy-derived forces and <code class="docutils literal notranslate"><span class="pre">compile_networks</span></code> set to <code class="docutils literal notranslate"><span class="pre">false</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">hippynn_kernel</span></code></p></td>
+<td><p>HIPPYNN’s custom kernels, for the whole process. The default, <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code>, is HIPPYNN’s own
+choice of the fastest one installed. On AMD GPUs that is Triton, which also needs far less
+memory for large batches than <code class="docutils literal notranslate"><span class="pre">&quot;pytorch&quot;</span></code>. Set <code class="docutils literal notranslate"><span class="pre">&quot;sparse&quot;</span></code> to use PyTorch with sparse
+message passing for <code class="docutils literal notranslate"><span class="pre">envsum</span></code>, <code class="docutils literal notranslate"><span class="pre">sensesum</span></code> and <code class="docutils literal notranslate"><span class="pre">featsum</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">pair_skin</span></code></p></td>
+<td><p>Fully periodic systems only. All members share one neighbor list, which is kept until an atom
+has moved more than half of this distance (Angstrom, default <code class="docutils literal notranslate"><span class="pre">1.0</span></code>) or the batch’s atoms or
+cells change. <code class="docutils literal notranslate"><span class="pre">0</span></code> rebuilds it at every evaluation. A larger skin rebuilds less often but
+finds more pairs each time. ALF selects pairs once per evaluation for each distinct cutoff.
+Each worker should use its own evaluator so concurrent calls cannot replace each other’s neighbor lists.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">neighbor_backend</span></code></p></td>
+<td><p>Fully periodic systems only. How that list is built, by one of ALF’s batched neighbor searches; every
+one finds the same pairs. On the GPU, the sampler’s distance screen reuses the list when it covers
+the batch. Otherwise it requests a fresh batched search with <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code>. ASE checks any system whose
+minimum distance remains unknown. On the CPU, the screen uses ASE for each system by default.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> (default): <code class="docutils literal notranslate"><span class="pre">&quot;alchemiops&quot;</span></code> when installed, else <code class="docutils literal notranslate"><span class="pre">&quot;torch_linked_cell&quot;</span></code>; without TorchSim, ASE.
+PyTorch builds for AMD GPUs use <code class="docutils literal notranslate"><span class="pre">&quot;torch_linked_cell&quot;</span></code> even when ALCHEMI is installed.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;torch_linked_cell&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;torch_n2&quot;</span></code> (all pairs within each system): TorchSim’s, on the GPU,
+on NVIDIA and AMD alike.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;alchemiops&quot;</span></code>: ALCHEMI’s cell list, on NVIDIA GPUs. PyTorch builds for AMD GPUs refuse it.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;ase&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;vesin&quot;</span></code>: one system at a time on the CPU. Vesin is usually faster; install it
+with the <code class="docutils literal notranslate"><span class="pre">vesin</span></code> extra (<a class="reference internal" href="../getting_started/installation.html"><span class="doc">Installation</span></a>).</p></li>
+</ul>
+<p>For a batch of systems on the GPU, a search on the device is much faster than ASE, which checks one
+system at a time on the CPU. <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> never uses Vesin, whose thread pool can hang a forked process at
+exit on systems that add exit hooks to every process.</p>
+</td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">compile_networks</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code> compiles each member’s HIP-NN network with <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> (default <code class="docutils literal notranslate"><span class="pre">false</span></code>).
+The first evaluation on a worker pays the compilation cost. The worker reuses the loaded ensemble
+while the model, device and loader options stay the same. Large batches and long trajectories
+are most likely to benefit. Floating-point rounding can change energies and forces slightly.
+Leave it off for unsupported networks or PyTorch installations.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">warn_low_distances</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">null</span></code> (default) follows HIPPYNN’s <code class="docutils literal notranslate"><span class="pre">WARN_LOW_DISTANCES</span></code> setting, including during compilation.
+<code class="docutils literal notranslate"><span class="pre">true</span></code> enables and <code class="docutils literal notranslate"><span class="pre">false</span></code> disables warnings from this evaluator’s standard Gaussian and inverse
+sensitivity layers. The warning checks whether a distance falls below the learned sensitivity
+range. Checking it can make the CPU wait for the GPU in each layer. The sampler independently
+checks <code class="docutils literal notranslate"><span class="pre">distcut</span></code> at the configured <code class="docutils literal notranslate"><span class="pre">Ncheck</span></code> interval. That cutoff can miss distances that would
+trigger a sensitivity warning.</p></td>
+</tr>
+</tbody>
+</table>
+<p>Both options belong to the batched ground-state HIPPYNN loader. For example, to compile the networks
+and retain HIPPYNN’s warning preference, use</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"batched_calculator"</span><span class="p">:</span><span class="w"> </span><span class="s2">"alframework.ml_interfaces.hippynn.load_hippynn_batched_ensemble"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"batched_calculator_options"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"compile_networks"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"warn_low_distances"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>HIPPYNN keeps its kernel functions in the process. ALF temporarily wraps selected functions during
+compiled evaluation and restores them on exit, including on errors. ALF serializes these calls with
+other packed HIPPYNN evaluations and NTK kernel changes in the same process. Use separate worker
+processes for parallel evaluations or for independent HIPPYNN calls outside ALF.</p>
+<p>See <a class="reference internal" href="samplers.html#samplers-multi-trajectory"><span class="std std-ref">Multi-Trajectory Sampling</span></a>.</p>
+</section>
+</section>
+<section id="ensemble-size">
+<h2>Ensemble Size<a class="headerlink" href="#ensemble-size" title="Link to this heading"></a></h2>
+<p>To spread an ensemble over several nodes, or to train a member on several GPUs, see
+<a class="reference internal" href="running_at_scale.html#ml-multinode-training"><span class="std std-ref">Training Across Several Nodes</span></a>.</p>
+<p>More members cost more than training time:</p>
+<ul class="simple">
+<li><p>More nodes make training faster, but not sampling. Every sampler task loads and evaluates every
+member, so MLMD with 40 members takes about 5 times as long per step as with 8.</p></li>
+<li><p>Every member reads all of the training data, so the load on shared storage grows with both the
+ensemble and the dataset.</p></li>
+<li><p>All members stay on the GPU during sampling, so check GPU memory before using a large ensemble.</p></li>
+<li><p>Uncertainty cutoffs may need adjusting. ALF uses the population standard deviation, which reads low
+for a small ensemble. For the same underlying spread, <code class="docutils literal notranslate"><span class="pre">Es</span></code> and <code class="docutils literal notranslate"><span class="pre">Fs</span></code> are on average about 23%
+higher with 40 members than with 4, and about 9% higher than with 8. Root-mean-square values such as
+<code class="docutils literal notranslate"><span class="pre">Fsrms</span></code> are about 14% and 6% higher. Cutoffs chosen for a smaller ensemble trigger earlier with a
+larger one.</p></li>
+</ul>
+</section>
+<section id="adding-new-ml-architectures">
+<h2>Adding New ML Architectures<a class="headerlink" href="#adding-new-ml-architectures" title="Link to this heading"></a></h2>
+<p><a class="reference internal" href="extending.html#extending-models"><span class="std std-ref">ML Architectures</span></a> describes what a trainer and a model loader provide, with a
+template for each.</p>
+</section>
+<section id="ml-interface-api-links">
+<h2>ML Interface API Links<a class="headerlink" href="#ml-interface-api-links" title="Link to this heading"></a></h2>
+<p>You can link from this guide directly to API pages:</p>
+<ul class="simple">
+<li><p><a class="reference internal" href="../api_documentation/alframework.ml_interfaces.html"><span class="doc">ML interfaces package API</span></a></p></li>
+<li><p><a class="reference internal" href="../api_documentation/alframework.ml_interfaces.training_selection.html"><span class="doc">Training selection module</span></a></p></li>
+<li><p><a class="reference internal" href="../api_documentation/alframework.tools.structure_features.html"><span class="doc">Structure features</span></a></p></li>
+<li><p><a class="reference internal" href="../api_documentation/alframework.tools.farthest_point.html"><span class="doc">Farthest-point sampling</span></a></p></li>
+<li><p><a class="reference internal" href="../api_documentation/alframework.ml_interfaces.hippynn.interface.html"><span class="doc">HIPPYNN interface module</span></a></p></li>
+<li><p><a class="reference internal" href="../api_documentation/alframework.ml_interfaces.neurochem_interface.html"><span class="doc">NeuroChem interface module</span></a></p></li>
+<li><p><a class="reference internal" href="../api_documentation/alframework.ml_interfaces.fine_tuning.html"><span class="doc">Fine-tuning module</span></a>, with its
+<a class="reference internal" href="../api_documentation/alframework.ml_interfaces.fine_tuning.hippynn.html"><span class="doc">HIPPYNN</span></a>,
+<a class="reference internal" href="../api_documentation/alframework.ml_interfaces.fine_tuning.mace.html"><span class="doc">MACE</span></a>, and
+<a class="reference internal" href="../api_documentation/alframework.ml_interfaces.fine_tuning.uma.html"><span class="doc">UMA</span></a> adapters</p></li>
+<li><p><a class="reference internal" href="../api_documentation/alframework.ml_interfaces.torchsim_ensemble.html"><span class="doc">TorchSim ensemble module</span></a></p></li>
+<li><p><a class="reference internal" href="../api_documentation/alframework.ml_interfaces.ensemble_inference.html"><span class="doc">Ensemble inference module</span></a></p></li>
+<li><p><a class="reference internal" href="uncertainty_sources.html"><span class="doc">Uncertainty sources guide</span></a></p></li>
+<li><p><a class="reference internal" href="samplers.html"><span class="doc">MLMD sampler guide</span></a></p></li>
+<li><p><a class="reference internal" href="parsl.html"><span class="doc">Parsl execution guide</span></a></p></li>
+</ul>
+</section>
+<section id="related-examples">
+<h2>Related Examples<a class="headerlink" href="#related-examples" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p>HIPPYNN trained from scratch: <a class="reference internal" href="../examples/simple_water.html"><span class="doc">Simple Water</span></a>, <a class="reference internal" href="../examples/periodic_water.html"><span class="doc">Periodic Water With PySCF</span></a>,
+<a class="reference internal" href="../examples/molten_salt.html"><span class="doc">Molten Salts</span></a>, and <a class="reference internal" href="../examples/reactive_sampling.html"><span class="doc">Reactive Sampling</span></a>.</p></li>
+<li><p>HIPPYNN for several electronic states: <a class="reference internal" href="../examples/acac_excited_pyseqm.html"><span class="doc">Excited-State Acetylacetone With PySEQM</span></a> and
+<a class="reference internal" href="../examples/cpp_excited_gpu4pyscf.html"><span class="doc">Excited-State Cycloparaphenylene With GPU4PySCF</span></a>.</p></li>
+<li><p>Fine-tuning: <a class="reference internal" href="../examples/fine_tuning.html"><span class="doc">Fine-Tuning A Pretrained HIPPYNN Ensemble</span></a> (HIPPYNN), <a class="reference internal" href="../examples/mace_fine_tuning.html"><span class="doc">Fine-Tuning MACE</span></a>, and
+<a class="reference internal" href="../examples/uma_fine_tuning.html"><span class="doc">Fine-Tuning UMA</span></a>.</p></li>
+<li><p>NeuroChem/ANI: <a class="reference internal" href="../examples/uo2.html"><span class="doc">Periodic Solids (UO2)</span></a>.</p></li>
+</ul>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="uncertainty_sources.html" class="btn btn-neutral float-left" title="Uncertainty Sources" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="qm_interfaces.html" class="btn btn-neutral float-right" title="QM Interfaces" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023, ALF Team.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

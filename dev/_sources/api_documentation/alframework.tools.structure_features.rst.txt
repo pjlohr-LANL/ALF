@@ -1,0 +1,7 @@
+alframework.tools.structure\_features module
+============================================
+
+.. automodule:: alframework.tools.structure_features
+   :members:
+   :show-inheritance:
+   :undoc-members:

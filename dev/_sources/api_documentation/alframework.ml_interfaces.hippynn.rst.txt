@@ -1,0 +1,27 @@
+alframework.ml\_interfaces.hippynn package
+==========================================
+
+.. automodule:: alframework.ml_interfaces.hippynn
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+Submodules
+----------
+
+.. toctree::
+   :maxdepth: 5
+
+   alframework.ml_interfaces.hippynn.compat
+   alframework.ml_interfaces.hippynn.final_evaluation
+   alframework.ml_interfaces.hippynn.gap_filter
+   alframework.ml_interfaces.hippynn.gap_sampling
+   alframework.ml_interfaces.hippynn.hessian
+   alframework.ml_interfaces.hippynn.hessian_directions
+   alframework.ml_interfaces.hippynn.interface
+   alframework.ml_interfaces.hippynn.lightning
+   alframework.ml_interfaces.hippynn.lora
+   alframework.ml_interfaces.hippynn.mliap
+   alframework.ml_interfaces.hippynn.ntk
+   alframework.ml_interfaces.hippynn.ntk_basis
+   alframework.ml_interfaces.hippynn.training_selection

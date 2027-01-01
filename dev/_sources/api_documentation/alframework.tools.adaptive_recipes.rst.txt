@@ -1,0 +1,7 @@
+alframework.tools.adaptive\_recipes module
+==========================================
+
+.. automodule:: alframework.tools.adaptive_recipes
+   :members:
+   :show-inheritance:
+   :undoc-members:
