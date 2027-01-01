@@ -4,6 +4,10 @@ RDKit is used only to read one required reference conformer and determine its
 bond graph. ``import_rdkit`` is the one place ALF imports RDKit, here and in the
 builders that read SMILES or MOL/SDF, so every feature names the same extra when
 RDKit is missing. Runtime validation uses NumPy distances against that cached graph.
+Covalent radii set how close two atoms come before they count as a new bond. Hydrogen's
+is so small that two nonbonded hydrogens could approach to about an H-H bond length, so
+``vdw_clearance`` can also keep atoms three or more bonds apart a fraction of their summed
+van der Waals radii from each other.
 Validation requires reference atom order. Topology-aware replay and sampler
 extensions normalize explicit IDs using tools.atom_order before validation.
 """
@@ -19,8 +23,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from ase.data import covalent_radii
+from ase.data import chemical_symbols, covalent_radii
 
+from alframework.tools.elements import vdw_clearance, vdw_radii
 from alframework.tools.files import resolve_path
 
 
@@ -50,6 +55,7 @@ _TOPOLOGY_KEYS = frozenset(
         "bond_min_scale",
         "bond_max_scale",
         "connectivity_scale",
+        "vdw_clearance",
     }
 )
 
@@ -68,6 +74,7 @@ class ReferenceTopology:
     bond_min_scale: float
     bond_max_scale: float
     connectivity_scale: float
+    vdw_clearance: float | None = None
 
     @property
     def n_atoms(self) -> int:
@@ -143,8 +150,9 @@ def _required_finite_float(
     return value
 
 
-def _topology_limits(settings: dict[str, Any]) -> tuple[float, float, float]:
-    """The bond-length window and the scale that counts as a new bond, checked."""
+def _topology_limits(settings: dict[str, Any]) -> tuple[float, float, float, float | None]:
+    """The bond-length window, the scale that counts as a new bond, and the van der Waals clearance (None when
+    off), checked."""
 
     bond_min_scale = _required_finite_float(settings, "bond_min_scale")
     bond_max_scale = _required_finite_float(settings, "bond_max_scale")
@@ -158,7 +166,41 @@ def _topology_limits(settings: dict[str, Any]) -> tuple[float, float, float]:
         raise ValueError(
             "topology_check.connectivity_scale must be positive."
         )
-    return bond_min_scale, bond_max_scale, connectivity_scale
+    clearance = vdw_clearance(settings.get("vdw_clearance"), "topology_check.vdw_clearance")
+    return bond_min_scale, bond_max_scale, connectivity_scale, clearance
+
+
+def clearance_limits(numbers, bonds, fraction):
+    """The atom pairs three or more bonds apart, as two index arrays, and the distance in Å each pair keeps:
+    ``fraction`` of its summed van der Waals radii.
+
+    Bond lengths and angles set the distance between atoms one or two bonds apart, so those pairs are left out.
+    Atoms of separate molecules are included.
+    """
+    numbers = np.asarray(numbers, dtype=np.int64)
+    bonds = np.asarray(bonds, dtype=np.int64).reshape(-1, 2)
+    bonded = np.zeros((len(numbers), len(numbers)), dtype=np.float32)
+    bonded[bonds[:, 0], bonds[:, 1]] = bonded[bonds[:, 1], bonds[:, 0]] = 1
+    first, second = np.triu_indices(len(numbers), 1)
+    apart = ((bonded + bonded @ bonded) == 0)[first, second]
+    first, second = first[apart], second[apart]
+    radii = vdw_radii(numbers)
+    return first, second, fraction * (radii[first] + radii[second])
+
+
+def check_reference_clearance(numbers, bonds, positions, fraction):
+    """Raise ``ValueError`` when a reference geometry breaks its own :func:`clearance_limits`, since every frame
+    like it would then be rejected."""
+    first, second, limits = clearance_limits(numbers, bonds, fraction)
+    distances = np.linalg.norm(positions[first] - positions[second], axis=1)
+    if np.any(distances < limits):
+        pair = int(np.argmin(distances / limits))
+        raise ValueError(
+            f"The reference geometry breaks vdw_clearance {fraction:g}: atoms {first[pair]} and {second[pair]} "
+            f"({chemical_symbols[numbers[first[pair]]]} and {chemical_symbols[numbers[second[pair]]]}) are "
+            f"{distances[pair]:.2f} Å apart, and it asks for {limits[pair]:.2f} Å. Lower vdw_clearance or relax "
+            "the reference."
+        )
 
 
 def _resolve_reference_path(
@@ -244,6 +286,7 @@ def _load_reference_cached(
     bond_min_scale: float,
     bond_max_scale: float,
     connectivity_scale: float,
+    clearance: float | None,
 ) -> ReferenceTopology:
     path = Path(reference_path)
     file_hash = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -257,6 +300,27 @@ def _load_reference_cached(
         reference_format,
         reference_charge,
     )
+    _, atomic_numbers, bonds, bond_lengths = checked_reference_geometry(molecule, connectivity_scale, clearance)
+    return ReferenceTopology(
+        reference_path=str(path),
+        reference_sha256=file_hash,
+        reference_format=selected_format,
+        reference_charge=int(reference_charge),
+        atomic_numbers=atomic_numbers,
+        bonds=bonds,
+        bond_lengths=bond_lengths,
+        bond_min_scale=float(bond_min_scale),
+        bond_max_scale=float(bond_max_scale),
+        connectivity_scale=float(connectivity_scale),
+        vdw_clearance=clearance,
+    )
+
+
+def checked_reference_geometry(molecule, connectivity_scale, clearance=None):
+    """Check an RDKit reference for seed preparation or sampling, in its own atom order.
+
+    Return its positions in Å, atomic numbers, bonded pairs and bond lengths in Å.
+    """
     positions = np.asarray(
         molecule.GetConformer().GetPositions(),
         dtype=np.float64,
@@ -316,24 +380,14 @@ def _load_reference_cached(
         distance = float(np.linalg.norm(positions[first] - positions[second]))
         if distance <= connectivity_scale * radius_sum:
             raise ValueError(
-                "Topology reference is inconsistent with connectivity_scale: "
-                f"non-reference atom pair ({first}, {second}) has distance "
-                f"{distance:.6g} A, at or below the new-bond threshold "
-                f"{connectivity_scale * radius_sum:.6g} A."
+                f"Topology reference is inconsistent with connectivity_scale={connectivity_scale!r}. "
+                f"Nonbonded atom pair ({first}, {second}) has distance "
+                f"{distance:.6g} Å, at or below the new-bond threshold "
+                f"{connectivity_scale * radius_sum:.6g} Å. Check the reference or lower connectivity_scale."
             )
-
-    return ReferenceTopology(
-        reference_path=str(path),
-        reference_sha256=file_hash,
-        reference_format=selected_format,
-        reference_charge=int(reference_charge),
-        atomic_numbers=atomic_numbers,
-        bonds=bonds,
-        bond_lengths=bond_lengths,
-        bond_min_scale=float(bond_min_scale),
-        bond_max_scale=float(bond_max_scale),
-        connectivity_scale=float(connectivity_scale),
-    )
+    if clearance is not None:
+        check_reference_clearance(atomic_numbers, bonds, positions, clearance)
+    return positions, atomic_numbers, bonds, bond_lengths
 
 
 def load_reference_topology(
@@ -346,7 +400,7 @@ def load_reference_topology(
     if not topology_enabled(sampler_config):
         return None
     raw = sampler_config["topology_check"]
-    bond_min_scale, bond_max_scale, connectivity_scale = _topology_limits(raw)
+    bond_min_scale, bond_max_scale, connectivity_scale, clearance = _topology_limits(raw)
     path = _resolve_reference_path(
         raw.get("reference_conformer_path"),
         master_directory=master_directory,
@@ -375,6 +429,7 @@ def load_reference_topology(
         bond_min_scale,
         bond_max_scale,
         connectivity_scale,
+        clearance,
     )
 
 
@@ -421,11 +476,17 @@ def _topology_arrays(topology: ReferenceTopology):
     return arrays
 
 
+@lru_cache(maxsize=128)
+def _clearance_arrays(topology: ReferenceTopology):
+    """:func:`clearance_limits` of a reference, computed once per worker."""
+    return clearance_limits(topology.atomic_numbers, topology.bonds, topology.vdw_clearance)
+
+
 def validate_fixed_topology(
     atoms,
     topology: ReferenceTopology | None,
 ) -> TopologyValidationResult:
-    """Validate exact atom identity, bond windows, and fixed connectivity."""
+    """Validate exact atom identity, bond windows, fixed connectivity, and any van der Waals clearance."""
 
     if topology is None:
         return TopologyValidationResult(True, None, {}, ())
@@ -535,8 +596,24 @@ def validate_fixed_topology(
             if nonbonded_ratios
             else None
         ),
-        "topology_violation_count": len(violations),
     }
+    if topology.vdw_clearance:
+        first, second, limits = _clearance_arrays(topology)
+        contacts = distances[first, second]
+        for pair in np.flatnonzero(contacts < limits):
+            violations.append(
+                {
+                    "kind": "topology_vdw_clearance",
+                    "atom_indices": [int(first[pair]), int(second[pair])],
+                    "distance_A": float(contacts[pair]),
+                    "minimum_distance_A": float(limits[pair]),
+                }
+            )
+        metrics["topology_vdw_clearance"] = topology.vdw_clearance
+        metrics["topology_min_vdw_ratio"] = (
+            topology.vdw_clearance * float(np.min(contacts / limits)) if len(limits) else None
+        )
+    metrics["topology_violation_count"] = len(violations)
     reason = str(violations[0]["kind"]) if violations else None
     return TopologyValidationResult(
         not violations,

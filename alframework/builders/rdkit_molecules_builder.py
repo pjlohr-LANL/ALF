@@ -25,9 +25,10 @@ from alframework.tools.config import finite_float, integer
 from alframework.builders.external_geometry_builder import build_external_geometries
 from alframework.builders.external_geometry_builder import molecular_collection_builder_task as rdkit_collection_builder_task
 from alframework.tools.atom_order import TOPOLOGY_ATOM_IDS
+from alframework.tools.elements import vdw_clearance
 from alframework.tools.farthest_point import farthest_point_order
 from alframework.tools.files import cached_sha256, resolve_path
-from alframework.tools.molecular_topology import import_rdkit
+from alframework.tools.molecular_topology import checked_reference_geometry, clearance_limits, import_rdkit
 from alframework.tools.molecules import MOLECULE_ID
 from alframework.tools.structure_features import pair_descriptor
 from alframework.tools.tasks import alf_task
@@ -64,6 +65,11 @@ COLLECTION_BUILDER_TASK = 'alframework.builders.rdkit_molecules_builder.rdkit_co
 DEFAULT_SCREEN = {**DEFAULT_SETTINGS['geometry_screen'], 'nonbonded_min_scale': 1.25}
 
 
+def _topology_limits(screen):
+    """The ``geometry_screen`` limits that the sampler's ``topology_check`` keeps during dynamics."""
+    return {key: screen[key] for key in ('bond_min_scale', 'bond_max_scale', 'connectivity_scale', 'vdw_clearance')
+            if key in screen}
+
 
 def resolve_config(config, *, base_directory=None):
     """Validate JSON settings; reference paths are relative to the config file."""
@@ -98,10 +104,12 @@ def resolve_config(config, *, base_directory=None):
     if len({len(settings[key]) for key in scale_keys}) != 1:
         raise ValueError('All ladder scale lists must have the same length.')
     screen = config.get('geometry_screen', {})
-    if not isinstance(screen, dict) or set(screen) - set(DEFAULT_SETTINGS['geometry_screen']):
+    if not isinstance(screen, dict) or set(screen) - set(DEFAULT_SETTINGS['geometry_screen']) - {'vdw_clearance'}:
         raise ValueError('geometry_screen contains unknown settings or is not an object.')
     settings['geometry_screen'] = {**DEFAULT_SETTINGS['geometry_screen'], **screen}
+    vdw_clearance(screen.get('vdw_clearance'), 'geometry_screen.vdw_clearance')
     numeric = {'box_size_mult': settings['box_size_mult'], **settings['geometry_screen']}
+    numeric.pop('vdw_clearance', None)
     for key, value in numeric.items():
         finite_float(value, key, positive=True)
     if settings['geometry_screen']['bond_min_scale'] > settings['geometry_screen']['bond_max_scale']:
@@ -186,12 +194,12 @@ def _reference_context(settings):
     match = np.asarray(match, dtype=np.int64)
     native_bonds = np.asarray(sorted(tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))
                                       for b in molecule.GetBonds()), dtype=np.int64).reshape(-1, 2)
-    reference_bonds = {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in reference.GetBonds()}
-    if {tuple(sorted(match[pair])) for pair in native_bonds} != reference_bonds:
+    screen = settings['geometry_screen']
+    positions, _, reference_bonds, _ = checked_reference_geometry(
+        reference, screen['connectivity_scale'], vdw_clearance(screen.get('vdw_clearance')))
+    if {tuple(sorted(match[pair])) for pair in native_bonds} != set(reference_bonds):
         raise ValueError('Atom mapping does not reproduce the complete reference bond set.')
-    positions = np.asarray(reference.GetConformer().GetPositions(), dtype=float)[match]
-    if not np.isfinite(positions).all():
-        raise ValueError('Reference coordinates must be finite.')
+    positions = positions[match]
     numbers = np.array([atom.GetAtomicNum() for atom in molecule.GetAtoms()], dtype=np.int64)
     pairs = np.asarray(list(combinations(range(len(numbers)), 2)), dtype=np.int64)
     bond_set = {tuple(pair) for pair in native_bonds}
@@ -252,7 +260,8 @@ def widened_bounds_matrix(molecule, centers, settings, level):
 def geometry_failure(positions, context, screen):
     """Return the first failed geometry check, or ``None`` if the conformer passes.
 
-    Check coordinates, bond lengths, extra bonds, nonbonded contacts and minimum distance in that order.
+    Check coordinates, bond lengths, extra bonds, nonbonded contacts, minimum distance and any van der Waals
+    clearance in that order.
     """
     numbers = context['numbers']
     positions = np.asarray(positions)
@@ -273,6 +282,15 @@ def geometry_failure(positions, context, screen):
     pairs = context['pairs']
     if np.min(distances[pairs[:, 0], pairs[:, 1]]) < screen['min_distance_A']:
         return 'min_distance'
+    fraction = vdw_clearance(screen.get('vdw_clearance'), 'geometry_screen.vdw_clearance')
+    if fraction is not None:
+        # A reference can be screened repeatedly with different thresholds. Cache only the current limits.
+        cached = context.get('clearance')
+        if cached is None or cached[0] != fraction:
+            cached = context['clearance'] = (fraction, clearance_limits(numbers, bonds, fraction))
+        first, second, limits = cached[1]
+        if np.any(distances[first, second] < limits):
+            return 'vdw_clearance'
     return None
 
 
@@ -383,7 +401,7 @@ def prepare_rdkit_seed(config, output_dir, *, config_directory=None, molecule_id
     reference_name = 'reference' + Path(settings['reference_geometry']).suffix.lower()
     topology_config = {'enabled': True, 'reference_conformer_path': str(published / reference_name),
                        'reference_format': 'auto', 'reference_charge': context['reference_charge'],
-                       **{key: screen[key] for key in ('bond_min_scale', 'bond_max_scale', 'connectivity_scale')}}
+                       **_topology_limits(screen)}
     report = {'schema': SCHEMA, 'status': 'completed', 'settings': settings,
               'configuration_sha256': hashlib.sha256(json.dumps(settings, sort_keys=True, allow_nan=False).encode()).hexdigest(),
               'reference_sha256': reference_hash, 'implementation_sha256': cached_sha256(__file__),
@@ -625,7 +643,7 @@ def collection_workflow_settings(panel, *, seed, seed_size, bootstrap_per_molecu
             'topology_check': {
                 'enabled': True, 'reference_format': 'auto', 'reference_charge': 0,
                 'references': {row[MOLECULE_ID]: row['reference_path'] for row in train},
-                **{key: screen[key] for key in ('bond_min_scale', 'bond_max_scale', 'connectivity_scale')},
+                **_topology_limits(screen),
             },
         },
     }

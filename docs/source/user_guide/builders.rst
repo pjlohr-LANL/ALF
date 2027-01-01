@@ -1404,6 +1404,7 @@ match the SMILES, including its charge and bonds.
      "smiles": "CCO",
      "reference_geometry": "reference.xyz",
      "reference_charge": 0,
+     "geometry_screen": {"vdw_clearance": 0.5},
      "pool_size": 50000,
      "seed_size": 5000
    }
@@ -1450,7 +1451,27 @@ or force-field optimization. Choose a new output directory for each run.
      - See below
      - Rejects bad pool geometries, using ``bond_min_scale`` (``0.85``),
        ``bond_max_scale`` (``1.5``), ``nonbonded_min_scale`` (``1.4``),
-       ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7``).
+       ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7`` Å).
+       The optional ``vdw_clearance`` is off by default.
+
+To screen for close contacts in one molecule or a
+:ref:`SMILES collection <builders-rdkit-collection>`, set
+``geometry_screen.vdw_clearance`` in the preparation file. The example sets
+the minimum distance between atoms three or more bonds apart to half the
+sum of their van der Waals radii. Omit the setting or use ``0`` to disable
+this extra check.
+
+Before generating a pool, ALF checks each reference for close contacts.
+Even with ``vdw_clearance`` off, every nonbonded pair must be farther
+apart than ``connectivity_scale`` times the sum of its covalent radii.
+If a reference fails, inspect the reported pair and its bonds before
+changing the limit.
+
+The suggested sampler settings in the manifest carry over the bond limits,
+``connectivity_scale`` and any ``vdw_clearance`` under ``topology_check``. The pool's
+``nonbonded_min_scale`` applies only during preparation. The suggested
+sampler uses ``min_distance_A`` as ``distcut`` for all atom pairs.
+See :ref:`samplers-vdw-clearance`.
 
 How ALF Fills The Pool
 ~~~~~~~~~~~~~~~~~~~~~~

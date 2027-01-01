@@ -718,12 +718,11 @@ label shards do not automatically store momenta or these temperature fields.
 Runtime Screens
 ---------------
 
-``mlmd_trajectories_task`` can end a trajectory that has left the chemistry you
-meant to sample, so that its broken geometries never reach QM. The screens are off
-by default, work with all three engines and both driver strategies, and run when a
-trajectory starts and at each uncertainty check, every ``Ncheck`` steps. The
-single-structure tasks, such as ``simple_mlmd_sampling_task``, don't run them and
-refuse them at startup.
+The multi-trajectory sampler (``mlmd_trajectories_task``) can reject a
+geometry and stop its trajectory before sending that frame to QM. The
+screens are off by default. When enabled, they run at the start and at
+each uncertainty check with either driver strategy. The single-structure
+sampler (``simple_mlmd_sampling_task``) refuses them at startup.
 
 .. code-block:: json
 
@@ -734,8 +733,10 @@ refuse them at startup.
        "reference_charge": 0,
        "bond_min_scale": 0.85,
        "bond_max_scale": 1.5,
-       "connectivity_scale": 1.25
+       "connectivity_scale": 1.25,
+       "vdw_clearance": 0.5
      },
+     "distcut": 0.7,
      "max_force_cutoff": 16.0,
      "screen_audit_dir": "sampling/screen_audit"
    }
@@ -750,8 +751,8 @@ refuse them at startup.
      - ``true`` turns the bond check on. The default is ``false``. Any other value, and any
        option not listed here, stops ALF at startup.
    * - ``topology_check.reference_conformer_path``
-     - Required. XYZ, MOL, or SDF file that defines the expected bonds. A relative
-       path starts from the master directory.
+     - XYZ, MOL, or SDF file that defines the expected bonds. Required unless
+       you provide ``references``. A relative path starts from the master directory.
    * - ``topology_check.references``
      - In place of ``reference_conformer_path``, for a run with several molecules: an object
        that maps each ``molecule_id`` to its reference file.
@@ -765,8 +766,12 @@ refuse them at startup.
      - Required. Limits on each bond's length as a fraction of its length in the
        reference. They must satisfy ``0 < bond_min_scale <= 1 <= bond_max_scale``.
    * - ``topology_check.connectivity_scale``
-     - Required. Two atoms that aren't bonded in the reference count as a new bond
-       when they come within this multiple of the sum of their covalent radii.
+     - Required. A nonbonded pair counts as a new bond at or below this
+       multiple of the sum of its covalent radii.
+   * - ``topology_check.vdw_clearance``
+     - Optional fraction of the sum of two van der Waals radii, from 0 to 1.
+       Omit it or set it to ``0`` to disable this extra check.
+       See :ref:`samplers-vdw-clearance`.
    * - ``max_force_cutoff``
      - Largest allowed force on any atom, in eV/Angstrom, using the ensemble-mean
        forces from unbiased predictions. In excited-state mode, it applies to every
@@ -783,11 +788,53 @@ cohort; see :doc:`acquisition`. A run whose screens reject many trajectories can
 after each round of trajectories rather than a number of labels, so the rejections
 don't hold it back; see :ref:`batching-retraining`.
 
-The bond check has these requirements:
+.. _samplers-vdw-clearance:
+
+Keeping Nonbonded Atoms Apart
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``topology_check.vdw_clearance`` to catch close contacts between atoms
+three or more bonds apart or in separate molecules. With the settings
+above, two such hydrogens fail the connectivity check at 0.775 Å or less.
+The extra clearance check rejects them below 1.20 Å. It skips pairs one
+or two bonds apart, so it leaves ordinary bond lengths and angles alone.
+Raising ``connectivity_scale`` would also affect atoms two bonds apart.
+
+ALF multiplies the sum of the two
+`Alvarez radii <https://doi.org/10.1039/C3DT50599E>`_ from ASE by
+``vdw_clearance``. A pair exactly at the resulting distance passes this
+check. These example limits use ``0.5`` and are rounded to two decimal places.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * - H···H
+     - H···O
+     - H···C
+     - C···C
+   * - 1.20 Å
+     - 1.35 Å
+     - 1.49 Å
+     - 1.77 Å
+
+Check the limit against the contacts you want to sample, including strong
+hydrogen bonds. Lower the fraction to retain closer contacts. Leave the
+check off if ASE lacks a radius for any element in the reference.
+
+The reference must also pass. If it fails, the error names the offending
+pair. For a rejected frame, look in ``topology_violations`` for entries
+with ``kind`` set to ``topology_vdw_clearance``. Compare ``distance_A`` with
+``minimum_distance_A`` for each pair. A bond length or connectivity failure
+takes precedence in ``screen_reject_reason``.
+
+Bond Check Requirements
+~~~~~~~~~~~~~~~~~~~~~~~
 
 * Structures must be nonperiodic.
 * Each structure's atoms must carry ``topology_atom_ids``, which map them to the
-  reference. ``rdkit_molecule_builder_task`` provides them, and
+  reference. The :ref:`RDKit seed <builders-rdkit-seeds>` and
+  :ref:`collection <builders-rdkit-collection>` builders provide them, and
   ``external_geometry_builder_task`` keeps them when its source files have them. Without
   them, every trajectory fails with ``topology_identity``. See :doc:`builders`.
 * Sampler workers need the ``topology`` extra, because RDKit reads the reference; see

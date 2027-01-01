@@ -23,8 +23,9 @@ from alframework.builders.ligand_placement import (
     DEFAULT_ARRANGEMENT_ATTEMPTS, DEFAULT_PLACEMENT_ATTEMPTS, LENGTH_TOLERANCE, AdsorbateSampling,
     SiteFractionSampling, adsorbates_clash, charge_metadata, check_neutral, draw_composition,
     draw_site_composition, eligible_surface_atoms, failing_anchor, prepare_adsorbates, read_geometry,
-    MAX_VDW_RADIUS, pair_clearance, reserved_adsorbate_atoms, sample_adsorbate, source_key, vdw_clearance,
+    pair_clearance, reserved_adsorbate_atoms, sample_adsorbate, source_key, vdw_clearance,
 )
+from alframework.tools.elements import MAX_VDW_RADIUS
 from alframework.tools.geometry import bulk_operations, periodic_gaps, slab_has_equivalent_faces
 from alframework.tools.molecules import MoleculesObject
 from alframework.tools.tasks import alf_task

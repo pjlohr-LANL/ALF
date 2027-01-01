@@ -669,8 +669,10 @@ def test_rdkit_fps_selection_is_deterministic():
         ({"bond_scales": [0.0, float("nan")]}, "bond_scales"),
         ({"angle_scales": [0.0]}, "same length"),
         ({"geometry_screen": {"typo": 1.0}}, "geometry_screen"),
+        ({"geometry_screen": {"vdw_clearance": 2}}, r"geometry_screen\.vdw_clearance must be a number from 0 to 1"),
     ],
-    ids=["seed_larger_than_pool", "boolean_threads", "nan_scale", "mismatched_ladders", "unknown_screen_setting"],
+    ids=["seed_larger_than_pool", "boolean_threads", "nan_scale", "mismatched_ladders", "unknown_screen_setting",
+         "vdw_clearance_above_one"],
 )
 def test_rdkit_rejects_invalid_seed_settings(override, reason):
     with pytest.raises(ValueError, match=reason):
@@ -704,6 +706,106 @@ def test_rdkit_geometry_screen_reports_the_right_failure():
         seed.geometry_failure([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.82, 0.0]], context, screen)
         == "nonbonded_close"
     )
+
+
+@pytest.fixture
+def peroxide_config(tmp_path):
+    pytest.importorskip("rdkit")
+    reference = tmp_path / "peroxide.xyz"
+    reference.write_text("4\n\nO -0.725 0 0\nO 0.725 0 0\nH -0.86 0.96 0\nH 0.86 0.96 0\n")
+    return {"smiles": "OO", "reference_geometry": str(reference), "pool_size": 12, "seed_size": 6}
+
+
+def _peroxide_positions(contact):
+    """Place the two hydrogens at the requested separation in Å, within the covalent and bond limits."""
+    return [[-0.725, 0, 0], [0.725, 0, 0], [-contact / 2, 0.96, 0], [contact / 2, 0.96, 0]]
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("initial", [{}, {"vdw_clearance": 0.5}], ids=["off", "on"])
+def test_rdkit_vdw_clearance_follows_the_screen_when_reusing_a_reference(peroxide_config, initial):
+    config = seed.resolve_config({**peroxide_config, "geometry_screen": initial})
+    context = seed._reference_context(config)
+    screen = seed.DEFAULT_SETTINGS["geometry_screen"]
+    close = _peroxide_positions(1.19)
+    assert seed.geometry_failure(close, context, {**screen, "vdw_clearance": 0.5}) == "vdw_clearance"
+    assert seed.geometry_failure(close, context, {**screen, "vdw_clearance": 0.4}) is None
+    assert seed.geometry_failure(close, context, {**screen, "vdw_clearance": 0}) is None
+    assert seed.geometry_failure(close, context, screen) is None
+
+
+@pytest.mark.science
+def test_rdkit_vdw_clearance_screens_the_pool_and_reaches_the_sampler(tmp_path, peroxide_config, monkeypatch):
+    """Both screens must accept the exact 1.20 Å threshold and reject a closer H···H contact."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    from alframework.tools.molecular_topology import load_reference_topology, validate_fixed_topology
+
+    def embed_contacts(mol, numConfs, params):
+        # Each level starts with two frames and requests one replacement if it rejects the shorter contact.
+        assert numConfs in (1, 2)
+        ids = []
+        for contact in ((1.19, 1.20) if numConfs == 2 else (1.21,)):
+            conformer = Chem.Conformer(4)
+            for atom, position in enumerate(_peroxide_positions(contact)):
+                conformer.SetAtomPosition(atom, position)
+            ids.append(mol.AddConformer(conformer, assignId=True))
+        return ids
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", embed_contacts)
+    without = seed.prepare_rdkit_seed(peroxide_config, tmp_path / "without")
+    assert "vdw_clearance" not in without["settings"]["geometry_screen"]
+    assert "vdw_clearance" not in without["alf_configuration"]["sampler"]["topology_check"]
+
+    config = {**peroxide_config, "geometry_screen": {"vdw_clearance": 0.5}}
+    report = seed.prepare_rdkit_seed(config, tmp_path / "with")
+    assert [level["rejection_counts"] for level in report["embedding"]] == [{"vdw_clearance": 1}] * 6
+    sampler = report["alf_configuration"]["sampler"]
+    assert sampler["topology_check"]["vdw_clearance"] == 0.5
+    reference = load_reference_topology(sampler)
+
+    def frames_kept(directory):
+        with h5py.File(directory / "pool.h5") as handle:
+            pool = handle["molecule"]
+            assert pool["coordinates"].shape == (12, 4, 3)
+            for coordinates in pool["coordinates"][:]:
+                atoms = Atoms([symbol.decode() for symbol in pool["species"][:]], positions=coordinates)
+                atoms.set_array("topology_atom_ids", pool["topology_atom_ids"][:])
+                yield validate_fixed_topology(atoms, reference).valid
+
+    assert list(frames_kept(tmp_path / "with")) == [True] * 12
+    assert list(frames_kept(tmp_path / "without")) == [False, True] * 6
+
+
+@pytest.mark.science
+def test_rdkit_collection_rejects_a_reference_with_an_extra_bond_before_embedding_the_pool(tmp_path, monkeypatch):
+    """The reference's nonbonded hydrogens are 0.70 Å apart, below 1.25 times their covalent sum of 0.62 Å."""
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+
+    def compressed_reference(mol, seed, limit, threads):
+        conformer = Chem.Conformer(3)
+        for index, point in enumerate(((0., 0., 0.), (-.35, .90, 0.), (.35, .90, 0.))):
+            conformer.SetAtomPosition(index, point)
+        return [mol.AddConformer(conformer, assignId=True)], None
+
+    def unexpected_pool(settings, context):
+        pytest.fail("A reference rejected by topology_check reached pool generation.")
+
+    monkeypatch.setattr(seed, "_reference_conformers", compressed_reference)
+    monkeypatch.setattr(seed, "generate_pool", unexpected_pool)
+    with pytest.raises(ValueError, match=r"connectivity_scale.*1\.25.*\(1, 2\).*0\.7.*0\.775"):
+        seed.prepare_rdkit_collection({"molecules": ["O"]}, tmp_path / "collection")
+    assert not list(tmp_path.iterdir())
+
+
+def test_rdkit_collection_passes_the_vdw_clearance_to_the_sampler():
+    row = {"split": "train", "molecule_id": "C=O", "reference_path": "reference.mol", "seed_path": "seed.h5"}
+    for screen, expected in ((None, None), ({"vdw_clearance": 0.5}, 0.5)):
+        workflow = seed.collection_workflow_settings([row], seed=0, seed_size=2, bootstrap_per_molecule=1,
+                                                     geometry_screen=screen)
+        assert workflow["sampler"]["topology_check"].get("vdw_clearance") == expected
 
 
 def test_rdkit_polar_hydrogen_bounds_are_wider(tmp_path):
