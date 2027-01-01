@@ -1,5 +1,7 @@
 """Cohort selection: picking the best k frames across a group of trajectories, however those trajectories finish."""
 
+import json
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -401,3 +403,45 @@ def test_each_state_keeps_its_own_cohort_model():
     assert pool._open == {}
     with pytest.raises(ValueError, match="resolved"):
         pool.admit(member("missing"), 3)
+
+
+def stored_candidate(name, frame, score):
+    """A candidate scored from stored frame ``frame`` of one source file."""
+    return dict(candidate(name, 0, score), metadata={"geometry_source_sha256": "c" * 64, "geometry_group": "H2",
+                                                      "geometry_frame": frame})
+
+
+def test_cohort_with_a_pool_ledger_selects_only_frames_not_sent_yet(tmp_path):
+    from alframework.tools.pool_ledger import PoolLedger, pool_frame
+
+    ledger = PoolLedger(tmp_path / "ledger.jsonl")
+    sent = member("old")
+    sent.update_metadata(stored_candidate("old", 1, 1.0)["metadata"])
+    ledger.record_frames([sent])
+    pool = CohortPool({"cohort_size": 4, "k": 2}, ledger=ledger)
+    # Frame 1 was sent before; frame 2 was scored twice. The cohort still fills k from the rest.
+    scored = [("a", 1, 9.0), ("b", 2, 5.0), ("c", 2, 4.0), ("d", 3, 1.0)]
+    for name, _, _ in scored:
+        pool.admit(member(name), model_id=0)
+    for name, frame, score in scored:
+        pool.record(returned(name, "eligible", [stored_candidate(name, frame, score)]))
+    chosen = pool.ready()
+    assert [frame.get_metadata()["trajectory_id"] for frame in chosen] == ["b", "d"]
+    assert pool.finished[-1]["already_sent"] == 2
+    assert all(pool_frame(c.get_metadata()) in ledger for c in chosen)
+    # The ledger keeps the IDs the frames go to QM under, which the labels come back with.
+    lines = [json.loads(line) for line in (tmp_path / "ledger.jsonl").read_text().splitlines()]
+    assert [line["molecule_id"] for line in lines[1:]] == [frame.get_moleculeid() for frame in chosen]
+
+
+def test_cohorts_finishing_together_with_a_pool_ledger_never_share_a_frame(tmp_path):
+    from alframework.tools.pool_ledger import PoolLedger
+
+    pool = CohortPool({"cohort_size": 2, "k": 1}, ledger=PoolLedger(tmp_path / "ledger.jsonl"))
+    names = ["a", "b", "c", "d"]  # Two cohorts, each scoring frame 7 best.
+    for name in names:
+        pool.admit(member(name), model_id=0)
+    for name, frame, score in zip(names, [7, 8, 7, 9], [3.0, 1.0, 3.0, 2.0]):
+        pool.record(returned(name, "eligible", [stored_candidate(name, frame, score)]))
+    chosen = pool.ready()
+    assert sorted(frame.get_metadata()["geometry_frame"] for frame in chosen) == [7, 9]

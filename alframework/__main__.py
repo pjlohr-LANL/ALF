@@ -172,6 +172,8 @@ if label_handoff is not None and not reference_settings.get('keep_files'):
     orphans = remove_orphan_worker_parts(held)
     if orphans:
         print(f'Restart: removed {orphans} label parts written by QM workers but never recorded.', flush=True)
+if sampling.ledger is not None and not debug:
+    sampling.ledger.start(status, held)
 if restarting:
     for change in reconcile_status(status, master_config, held):
         print('Restart: ' + change)
@@ -227,6 +229,7 @@ def hold_finished_labels(*, drain=False, drain_seconds=None):
         if receipts:
             held.adopt(receipts)
         held.hold(results, lost)
+        sampling.labels_harvested(results, receipts, QM_task_queue)
         if frame_retirement is not None:
             frame_retirement.labels_held(succeeded_files, failed_files, durable=storage_batch_size is not None)
 
@@ -499,9 +502,12 @@ if status['current_h5_id'] == 0 and status['current_model_id'] < 0:
                 bootstrap_builder_seeds = {task: seeds for task, seeds in bootstrap_builder_seeds.items()
                                            if any(task is running for running in builder_task_queue.task_list)}
                 for result in builder_results:
-                    for structure in builder_outputs(result, master_config['builder_task']):
+                    structures = builder_outputs(result, master_config['builder_task'])
+                    # Pool selection then never sends these frames again (alframework.tools.pool_ledger).
+                    sampling.record_bootstrap(structures)
+                    for structure in structures:
                         labeling.submit(structure, [{"QM_config": QM_config}, *all_configs, status])
-                builder_results = result = structure = None
+                builder_results = result = structure = structures = None
         with loop_timer.phase('qm_submit'):
             # A partial batch can't fill once every seed is built, or while waiting batches (such as one of periodic
             # and one of nonperiodic structures) hold the builders back, so send it: "full_only" would wait forever.
@@ -622,12 +628,14 @@ while True:
 
     # Once the label budget is reached, start nothing new; only running training finishes.
     admitting = label_budget is None or status.get('lifetime_stored_labels', 0) < label_budget
+    # A stored pool the current model can select nothing more from: only a new model can change that.
+    exhausted = admitting and sampling.pool_exhausted(status['current_model_id'])
 
     # Run more builders
     with loop_timer.phase('builders'):
         qm_room = (QM_task_queue.get_queued_number() < master_config['target_queued_QM']) and \
             (QM_task_queue.get_number() + held.successful() < master_config.get('maximum_completed_QM', 1e12))
-        if admitting and qm_room:
+        if admitting and qm_room and not exhausted:
             width = builder_width(builder_task, master_config)
             while sampler_task_queue.get_number() + builder_task_queue.get_number() * width \
                     < master_config['parallel_samplers']:
@@ -664,7 +672,8 @@ while True:
             # partial_policy: builders wait for those places, so nothing else could fill them.
             sampling.submit_ready([{"sampler_config": sampler_config}, *all_configs, status],
                                   flush=builders_idle and sampling.only_waiting()
-                                  and sampler_task_queue.get_number() >= master_config['parallel_samplers'])
+                                  and (exhausted
+                                       or sampler_task_queue.get_number() >= master_config['parallel_samplers']))
 
     # Run more QM
     with loop_timer.phase('sampler_harvest'):
@@ -699,8 +708,8 @@ while True:
         if admitting:
             # Likewise partial QM batches that hold builders back while no builder or sampler runs.
             labeling.submit_ready([{"QM_config": QM_config}, *all_configs, status],
-                                  flush=builders_idle and not qm_room and sampler_task_queue.get_number() == 0
-                                  and labeling.only_waiting())
+                                  flush=builders_idle and (exhausted or not qm_room)
+                                  and sampler_task_queue.get_number() == 0 and labeling.only_waiting())
     # Including during training, when labels can't go into h5_dir.
     with loop_timer.phase('hold'):
         hold_finished_labels()
@@ -709,7 +718,10 @@ while True:
     with loop_timer.phase('store'):
         ready = ready_to_retrain(retraining, converged=held.converged(), finished=held.finished() - trajectories.discount,
                                  sampled_without_label=status.get(SAMPLED_WITHOUT_LABEL, 0))
-        if admitting and ML_task_queue.get_number() < 1 and ready:
+        # With an exhausted pool, no more labels are coming before the next model, so train on those at hand.
+        pool_idle = (exhausted and builder_task_queue.get_number() == 0 and sampler_task_queue.get_number() == 0
+                     and QM_task_queue.get_number() == 0)
+        if admitting and ML_task_queue.get_number() < 1 and (ready or (pool_idle and held.converged())):
             store_held_labels()
             submit_training()
         # Unconverged results count toward maximum_completed_QM but not toward a retraining counting labels, so
@@ -731,6 +743,10 @@ while True:
             newest_training_failed = collect_trainings(ML_task_queue, status) > 0
         if revisit_frames is not None:
             revisit_frames.update(status)
+    # Nothing is left to do: the label budget is met, or the newest model finds no frame in the pool to label. A
+    # used-up pool ends the run only once no converged label is held, so there is nothing to store then.
+    finished = not admitting or (pool_idle and ML_task_queue.get_number() == 0 and not held.converged()
+                                 and sampling.pool_exhausted(status['current_model_id']))
 
     # Construct analysis plots
     with loop_timer.phase('plots'):
@@ -747,6 +763,9 @@ while True:
         builder_task_queue.print_status()
         print("sampling status:")
         sampler_task_queue.print_status()
+        if exhausted:
+            print("pool: every frame was sent to QM or isn't eligible under model {:04d}, so nothing is built before "
+                  "a new model".format(status['current_model_id']))
         if sampling.status() is not None:
             print("cohorts: " + json.dumps(sampling.status()))
         if adaptive_recipes is not None:
@@ -766,27 +785,30 @@ while True:
     with loop_timer.phase('executor_check'):
         stop_if_executor_failed(parsl.dfk())
 
-    if (not admitting and ML_task_queue.get_number() == 0 and newest_training_has_no_model(status)
+    if (finished and ML_task_queue.get_number() == 0 and newest_training_has_no_model(status)
             and not newest_training_failed):
         # An earlier process stopped during its last training, or that training failed. No later one replaces it.
-        print("The label budget is met, but training {:04d} gave no model. Training again from the stored labels."
-              .format(status['current_training_id'] - 1), flush=True)
+        print("{}, but training {:04d} gave no model. Training again from the stored labels."
+              .format("The pool has no frame left to select" if admitting else "The label budget is met",
+                      status['current_training_id'] - 1), flush=True)
         with loop_timer.phase('store'):
-            if held.successful():
+            if held.successful() and not admitting:
                 store_held_labels()
             submit_training()
         status_file.write(master_config['status_path'], status)
 
-    if not admitting and ML_task_queue.get_number() == 0:
+    if finished and ML_task_queue.get_number() == 0:
         # Finished labels were paid for, so keep them, although no model trained on them. After a failed training,
         # the next start trains on them.
         attributes = {} if newest_training_has_no_model(status) else {STORED_AT_BUDGET_STOP: 'true'}
         with loop_timer.phase('store'):
-            beyond_budget = store_held_labels(**attributes) if held.successful() else 0
+            beyond_budget = store_held_labels(**attributes) if held.successful() and not admitting else 0
         status_file.write(master_config['status_path'], status)
-        print("Stopping: stored {} labels (maximum_stored_labels is {}), including {} finished labels stored at the "
+        reason = (f"every pool frame was sent to QM or isn't eligible under model {status['current_model_id']:04d}"
+                  if admitting else f"maximum_stored_labels is {label_budget}")
+        print("Stopping: stored {} labels ({}), including {} finished labels stored at the "
               "stop without training. Dropped {} builder, {} sampler, and {} unfinished QM structures.".format(
-                  status['lifetime_stored_labels'], label_budget, beyond_budget, builder_task_queue.get_number(),
+                  status.get('lifetime_stored_labels', 0), reason, beyond_budget, builder_task_queue.get_number(),
                   sampler_task_queue.get_number(), QM_task_queue.get_number()))
         sys.stdout.flush()
         end_loop_pass('active', 0)

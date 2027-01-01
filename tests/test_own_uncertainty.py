@@ -521,6 +521,21 @@ def test_one_model_chooses_frames_by_its_own_uncertainty_in_the_multi_trajectory
         sample_trajectories(_molecules(1), [SelfUncertainSpring(3.5)], dict(SAMPLER, Escut=1.0, Fscut=1.0))
 
 
+@pytest.mark.science
+def test_pool_scoring_uses_a_single_models_own_signal_when_ensemble_spread_is_zero():
+    from alframework.samplers.pool_sampling import score_structures
+
+    config = {"acquisition": OWN, "ase_calculator": "tests.helpers.fakes.load_spring_ensemble", "distcut": 0.7}
+    structures = [MoleculesObject(Atoms("H2", positions=[[0, 0, 0], [r, 0, 0]]), str(i))
+                  for i, r in enumerate([1.2, 1.7])]
+    quiet, eligible = score_structures(structures, [SelfUncertainSpring(3.5)], config)
+    assert quiet.get_atoms() is None and eligible.get_atoms() is not None
+    metadata = eligible.get_metadata()
+    assert metadata["Es"] == 0.0
+    assert metadata["max_uncertainty"]["stretch_energy"] == pytest.approx(3.5 * 0.5 ** 2)
+    assert metadata["ranking_score"] == pytest.approx(3.5 * 0.5 ** 2 / 0.05)
+
+
 def test_one_model_chooses_frames_by_its_own_uncertainty_in_the_one_trajectory_sampler():
     from alframework.samplers.mlmd_sampling import mlmd_sampling
 

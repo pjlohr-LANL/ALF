@@ -1,0 +1,8 @@
+{
+    "ase_calculator": "alframework.ml_interfaces.hippynn.HIPNN_ASE_load_ensemble",
+    "batching": {"batch_size": 64, "partial_policy": "timeout", "max_wait_seconds": 5.0},
+    "Escut": 20,
+    "Fscut": 0.3,
+    "distcut": 0.7,
+    "acquisition": {"selection": {"mode": "cohort_top_k", "cohort_size": 500, "k": 10}}
+}

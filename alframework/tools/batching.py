@@ -236,6 +236,7 @@ class BatchedTaskQueue(ParslTaskQueue):
         self.output_types = (MoleculesObject,)
         # True for a labeler queue, whose tasks return one label (or receipt entry) for each structure they hold.
         self.outputs_per_input = False
+        self._left_out = []  # Inputs that such tasks of the last harvest returned without.
 
     def _weight(self, task):
         return self.widths.width(task)
@@ -258,6 +259,7 @@ class BatchedTaskQueue(ParslTaskQueue):
                              on_finished_inputs=on_finished_inputs)
 
     def _harvest(self, taken, output_types=(MoleculesObject,), *, on_finished_inputs=None):
+        self._left_out = []
         results_list = []
         failed_number = 0
         self.last_failed, self.last_failed_inputs = [], []
@@ -271,6 +273,7 @@ class BatchedTaskQueue(ParslTaskQueue):
                     results_list.extend(results)
                     inputs = self._inputs.get(id(task), ())
                     missing = self._missing_inputs(task, inputs, results) if self.outputs_per_input else []
+                    self._left_out.extend(missing)
                     if on_finished_inputs is not None:
                         on_finished_inputs([frame for frame in inputs if not any(frame is m for m in missing)], True)
                         if missing:
@@ -294,6 +297,11 @@ class BatchedTaskQueue(ParslTaskQueue):
                 on_finished_inputs(inputs, False)
             self._forget(task)
         return results_list, failed_number
+
+    def failed_inputs_by_cause(self):
+        """As for any queue, with the structures a labeler task returned without among those that failed."""
+        own, expired = super().failed_inputs_by_cause()
+        return own + self._left_out, expired
 
     def _missing_inputs(self, task, inputs, results):
         """Count the structures a successful labeler task left out of its output as failed.

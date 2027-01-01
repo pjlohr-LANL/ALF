@@ -13,7 +13,7 @@ from alframework.tools import config, config_keys, label_settings, memory
 from alframework.tools.batching import StartupSettings
 from alframework.tools.bootstrap import bootstrap_spare_count, check_bootstrap_settings
 from alframework.tools.builder_outputs import builder_width, builds_batches
-from alframework.tools.capabilities import require, validate_task_config
+from alframework.tools.capabilities import require, supports, validate_task_config
 from alframework.tools.capacity import capacity_report, check_member_gpus, task_slots
 from alframework.tools.ensemble_training import validated_member_nodes
 from alframework.tools.h5_parallel import read_budget_setting, read_workers_setting
@@ -22,6 +22,7 @@ from alframework.tools.label_validation import check_properties_list
 from alframework.tools.label_parts import incoming_directory
 from alframework.tools.labeling_coordinator import LabelingCoordinator
 from alframework.tools.loop_timing import coordinator_loop_timer
+from alframework.tools.pool_ledger import POOL_LEDGER, check_own_shards
 from alframework.tools.restarts import (
     check_label_grouping_for_ml, held_labels_directory, label_h5_options, label_storage_batch_size,
     status_on_change_setting,
@@ -241,6 +242,8 @@ def check_reloaded_stages(configs, builder, sampler, qm, ml, status):
         validate_task_config(task, stage_config, master)
         config.build_input_dict(task.func, [dict.fromkeys(given), *configs.as_list(), status], raise_on_fail=True)
     check_revisits(builder, configs.builder, sampler, configs.sampler, configs.master, ml, configs.ML)
+    if supports(sampler, POOL_LEDGER):
+        check_own_shards(configs.builder, configs.master)
 
 
 def check_workflow(master, builder_config, sampler_config, qm_config, ml_config, *, debug=False,
@@ -324,6 +327,10 @@ def check_workflow(master, builder_config, sampler_config, qm_config, ml_config,
         sampling_master = dict(master)
         sampling_master.pop('data_by_reference')
     sampling = SamplerCoordinator(sampler, master['sampler_task'], sampler_config, sampling_master, start_spool=False)
+    if sampling.ledger is not None:
+        check_own_shards(builder_config, master)
+        if not debug:
+            sampling.ledger.check_start(master)
     print('Sampling: ' + sampling.describe())
 
     reference = data_by_reference_settings(master) or {}

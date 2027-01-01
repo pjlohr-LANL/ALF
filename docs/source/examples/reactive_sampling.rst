@@ -152,6 +152,13 @@ Configuration Files
    * - ``hippynn_finetune_config.json``
      - Fine-tunes the DFT ensemble in ``dft_ensemble`` on the coupled cluster labels, refitting the atomic
        energies for the new level of theory.
+   * - ``master_config_uccsdt_pool.json``
+     - Selects existing DFT structures for coupled cluster labeling and fine-tuning.
+       See `Choosing Coupled Cluster Structures From The DFT Data`_.
+   * - ``pool_builder_config.json``
+     - Reads the DFT shards in ``h5store/`` in shuffled order.
+   * - ``pool_sampler_config.json``
+     - Scores stored frames and selects up to 10 of every 500 for QM.
    * - ``parsl_configs.py``
      - Generic CPU/GPU Slurm template copied from the water example.
 
@@ -274,3 +281,30 @@ shards, and use the paper's settings:
 The paper doesn't give its MACE atomic energies; ``estimated`` fits them to the labels, as MACE recommends for
 a new level of theory. ALF adds MACE's fine-tuning guidance defaults, such as ``ema``, under these; set them in
 ``mace_options`` to change them. See :doc:`../user_guide/fine_tuning_mace`.
+
+Choosing Coupled Cluster Structures From The DFT Data
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To relabel existing structures, use ``master_config_uccsdt_pool.json``
+after steps 1–3 of `Coupled Cluster Labels`_. This uses the same coupled
+cluster settings and fine-tuning configuration as ``master_config_uccsdt.json``.
+Keep the DFT shards in ``h5store/data-*.h5`` fixed throughout the run.
+
+The bootstrap takes 20 frames in shuffled order for coupled cluster labeling.
+After training, :ref:`samplers-pool-scoring` scores the remaining structures
+without running dynamics. Each cohort of 500 sends up to 10 of the highest
+scoring eligible frames to QM. ALF can retrain once 2,000 sampled structures
+have resolved and at least one new label has converged.
+
+.. code-block:: bash
+
+   python -m alframework --master master_config_uccsdt_pool.json --check_config
+   python -m alframework --master master_config_uccsdt_pool.json --test_builder --builder_count 20
+   python -m alframework --master master_config_uccsdt_pool.json
+
+Outputs go to ``h5store-uccsdt-pool/``, ``models-uccsdt-pool/`` and
+``uccsdt-pool-scratch/``. Keep ``status-relabel-pool-frames.jsonl``
+with ``status-relabel.txt`` on restart. The example sets
+``maximum_stored_labels`` to 3,000. Adjust it to the pool size and QM budget.
+The run ends earlier if the newest model finds no other structure in the pool
+to label.
