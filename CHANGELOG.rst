@@ -858,6 +858,12 @@ LAMMPS
 Model Training And Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- With ``split.method`` set to ``"gap_stratified"``, excited-state HIPPYNN
+  training ranks the surviving frames using gaps calculated from stored
+  energies. Rounding the energies to model precision first could make distinct
+  gaps tie and skew the validation and test sets. A fresh split can differ
+  with the same seed. To reuse an earlier split, restore its checkpoint.
+  Random splits are unchanged.
 - ALF loads HIPPYNN models that predict charges, including those trained with
   ``electrostatics_flag``, when a newer HIPPYNN than the one that saved them
   is installed. HIPPYNN's charge layer has since gained inputs, and it can't

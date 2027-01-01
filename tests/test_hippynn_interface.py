@@ -2679,9 +2679,13 @@ def test_gap_filter_counts_each_failing_pair_but_removes_each_frame_once():
     ]
 
 
-def test_the_h5_loader_refuses_to_discard_the_gap_filter(tmp_path):
-    with pytest.raises(ValueError, match="gap_filter.*return_database=True"):
-        ml.load_excited_state_h5_arrays(tmp_path, _properties(), gap_filter=[{"pairs": "all", "max_eV": 1.}])
+@pytest.mark.parametrize("setting, block", [
+    ("gap_filter", [{"pairs": "all", "max_eV": 1.}]),
+    ("split", {"method": "gap_stratified"}),
+])
+def test_the_h5_loader_refuses_to_discard_reference_gap_data(tmp_path, setting, block):
+    with pytest.raises(ValueError, match=f"{setting}.*return_database=True"):
+        ml.load_excited_state_h5_arrays(tmp_path, _properties(), **{setting: block})
 
 
 @pytest.mark.parametrize("masks, reason", [
@@ -2698,7 +2702,7 @@ def test_gap_filter_rejects_masks_from_different_pairs_or_frames(masks, reason):
 
 @pytest.mark.science
 @pytest.mark.parametrize("mixed", [False, True])
-def test_gap_filter_and_minibatch_bins_use_the_stored_energies_before_rounding(tmp_path, mixed):
+def test_gap_filter_split_and_minibatch_bins_use_the_stored_energies_before_rounding(tmp_path, mixed):
     pytest.importorskip("hippynn")
     shard = tmp_path / "data.h5"
     _write_group(shard, "pair", count=4, missing="dE01")
@@ -2711,7 +2715,7 @@ def test_gap_filter_and_minibatch_bins_use_the_stored_energies_before_rounding(t
             group["molecule_id"] = np.array(["a", "b", "b", "a"], dtype="S")
     data, summary, database = ml.load_excited_state_h5_arrays(
         tmp_path, _properties(), return_database=True, mixed_molecules=mixed,
-        gap_filter=[{"pairs": "all", "max_eV": 0.01}],
+        gap_filter=[{"pairs": "all", "max_eV": 0.01}], split={"method": "gap_stratified"},
         minibatch_sampling=dict(GAP_SAMPLING, gap_edges_eV=[0.01], gap_weights=[1, 1]))
     options = dict(coordinates_key="coordinates", dist_soft_min=0.5, **database.gap_filter)
     states = summary["state_table"]
@@ -2723,7 +2727,27 @@ def test_gap_filter_and_minibatch_bins_use_the_stored_energies_before_rounding(t
         retained, report = ml.filter_excited_state_training_arrays(data, states, **options)
         assert report["removed_gap_union"] == 2
     assert retained["indices"].tolist() == [1, 3]
+    np.testing.assert_allclose(database.split_gaps[retained["indices"]], [0.0099, 0.0090], rtol=0, atol=1e-11)
     np.testing.assert_array_equal(database._source_bins, [1, 0, 1, 0])
+
+
+@pytest.mark.science
+def test_the_gap_split_ranks_only_requested_pairs_in_stored_units(tmp_path):
+    pytest.importorskip("hippynn")
+    shard = tmp_path / "data.h5"
+    _write_group(shard, "pair", count=3, missing="dE01")
+    with h5py.File(shard, "a") as handle:
+        group = handle["pair"]
+        group["E0"][:] = [0., 1., 5.]
+        group["E1"][:] = [1., 1.25, 4.]
+        group["upper"] = [4., 1.75, 6.25]
+        group["F2"] = group["F1"][:]
+    properties = dict(_properties(), E2=["upper", "system", 1.], F2=["F2", "atomic", 1.])
+    for key in ("E0", "E1", "E2"):
+        properties[key][2] = 2.
+    _, _, database = ml.load_excited_state_h5_arrays(
+        tmp_path, properties, return_database=True, split={"method": "gap_stratified", "pairs": [[0, 2], [1, 2]]})
+    np.testing.assert_array_equal(database.split_gaps, [3., 0.5, 1.25])
 
 
 @pytest.mark.science
@@ -3275,6 +3299,7 @@ def test_excited_state_ntk_refits_on_split_or_fit_changes(two_state_ensemble, tm
 
 
 @pytest.mark.slow
+@pytest.mark.science
 @pytest.mark.parametrize("select", [False, True])
 def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, tmp_path, select):
     # Only the split matters here: one epoch, no plots. This seed alone would hold out the only frame with fluorine.
@@ -3298,6 +3323,11 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
             handle["water/E0"][:2] = -4.
             handle["water/E1"][:2] = -4. + 1.00000001
             handle["water/dE01"][:2] = 1.00000001
+            # The nine remaining water gaps all round to the same value if we cast E0 and E1 before subtraction.
+            gaps = 0.1 + 0.0001 * (np.arange(2, 11) - 6.5)
+            handle["water/E0"][2:11] = -20000.
+            handle["water/E1"][2:11] = -20000. + gaps
+            handle["water/dE01"][2:11] = gaps
         config["gap_filter"] = [{"pairs": "all", "max_eV": 1.0}]
         config["training_selection"] = {"method": "fps", "max_structures": 5, "features": {"method": "radial"}}
         config["minibatch_sampling"] = dict(method="gap_stratified", pair=[0, 1], gap_edges_eV=[0.05],
@@ -3313,6 +3343,10 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
         assert selection["selected_count"] == len(manifest["splits"]["train"]) == 5
         assert selection["eligible_count"] > selection["selected_count"]
         assert manifest["minibatch_sampling"]["bin_counts"] == [0, 5]
+        # Five retained gaps lie below 0.1 eV (water frames 2 through 6), the other five at or above it.
+        for name in ("valid", "test"):
+            held = [manifest["frames"][i]["frame"] for i in manifest["splits"][name]]
+            assert len(held) == 2 and sum(2 <= i <= 6 for i in held) == 1
         removed = [manifest["frames"][i] for i in manifest["filtered_indices"]]
         assert [(frame["group"], frame["frame"]) for frame in removed] == [
             ("water", 0), ("water", 1), ("water", 11)]
@@ -3328,6 +3362,7 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
                                              str(member / "best_checkpoint.pt"), map_location="cpu",
                                              restart_db=True)["database"]
     assert {key: values["indices"].tolist() for key, values in restored.splits.items()} == manifest["splits"]
+    assert not hasattr(restored, "split_gaps")
     rows = json.loads((member / "revisit_rows.json").read_text())["rows"]
     trained = [manifest["frames"][i] for i in manifest["splits"]["train"]]
     assert rows == [[0, frame["group"], frame["frame"]] for frame in trained]

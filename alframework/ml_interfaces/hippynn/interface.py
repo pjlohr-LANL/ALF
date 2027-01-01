@@ -86,7 +86,7 @@ def __getattr__(name):
                      excited_state_properties=None, retained_indices=None, read_workers=None,
                      max_inflight_bytes=None, split_indices=None, record_frame_groups=False,
                      mixed_molecules=False, stress_key=None, cell_key='cell', selection_replay=None,
-                     property_axes=None, minibatch_sampling=None, gap_filter=None, **kwargs):
+                     property_axes=None, minibatch_sampling=None, gap_filter=None, split_pairs=None, **kwargs):
             self.directory = directory
             self.inputs, self.targets = inputs, targets
             self.species_key = species_key
@@ -118,7 +118,8 @@ def __getattr__(name):
                         raise ValueError(f'{path} changed since training selection. Restore the original shard '
                                          'and its parts before reloading this checkpoint.')
             arr_dict = self.load_arrays(allow_unfound=allow_unfound, quiet=quiet,
-                                        minibatch_sampling=minibatch_sampling, gap_filter=gap_filter)
+                                        minibatch_sampling=minibatch_sampling, gap_filter=gap_filter,
+                                        split_pairs=split_pairs)
             Database.__init__(self, arr_dict, inputs, targets, *args, **kwargs, quiet=quiet,
                               allow_unfound=allow_unfound)
             # HIPPYNN persists this restarter in checkpoints; retain custom schema.
@@ -344,7 +345,8 @@ def __getattr__(name):
             n_atoms_max = max(b[species_key].shape[-1] for b in selected)
             return selected, n_atoms_max, sum(len(b[self.coordinates_key]) for b in selected)
 
-        def load_arrays(self, allow_unfound=False, quiet=False, minibatch_sampling=None, gap_filter=None):
+        def load_arrays(self, allow_unfound=False, quiet=False, minibatch_sampling=None, gap_filter=None,
+                        split_pairs=None):
             files = sorted(os.path.join(self.directory, file) for file in self.files)
             if not quiet:
                 print('Gathering data from files:\n\t', end='')
@@ -357,9 +359,14 @@ def __getattr__(name):
             axes = atom_axes(files, self.species_key, self.coordinates_key, self.atom_keys)
             axes.update(self.property_axes)
             arrays = assemble_label_arrays(batches, axes, self.species_key, self.coordinates_key)
-            if gap_filter is not None or minibatch_sampling is not None:
+            if gap_filter is not None or minibatch_sampling is not None or split_pairs is not None:
                 # Casting absolute energies to model precision can erase a small gap.
                 states = validate_excited_state_training_properties(self.excited_state_properties)
+            if split_pairs is not None:
+                # Ranking needs only one gap per source row. The common energy scale leaves the order unchanged.
+                from alframework.tools.splits import frame_gaps
+                energies = {row['state']: arrays[row['energy_db_name']].reshape(-1) for row in states}
+                self.split_gaps = frame_gaps(energies, split_pairs)
             if gap_filter is not None:
                 # Checkpoints replay the retained indices, so these masks are needed only on the first read.
                 from alframework.ml_interfaces.hippynn.gap_filter import filter_settings, outside_limits
@@ -2586,7 +2593,7 @@ def load_excited_state_h5_arrays(h5_train_dir, properties_list, *, coordinates_k
                                 species_key='species', configured_n_atoms=None,
                                 configured_possible_species=None, return_database=False, seed=0, shards=None,
                                 read_workers=None, max_inflight_bytes=None, mixed_molecules=False,
-                                minibatch_sampling=None, gap_filter=None):
+                                minibatch_sampling=None, gap_filter=None, split=None):
     """Load explicit multi-state schemas through the shared restartable reader.
 
     HDF5 values already include ``properties_list`` unit conversions. To
@@ -2594,10 +2601,20 @@ def load_excited_state_h5_arrays(h5_train_dir, properties_list, *, coordinates_k
     The loader keeps all rows. Pass the returned ``**database.gap_filter``
     to :func:`filter_excited_state_training_arrays` or
     :func:`filter_mixed_excited_state_arrays` to apply the limits.
+
+    With a gap-stratified ``split`` and ``return_database=True``,
+    ``database.split_gaps`` holds the smallest absolute gap per source
+    row in stored energy units. Index it with the filtered rows' ``indices``.
     """
+    from alframework.tools.splits import split_settings
+
     if gap_filter is not None and not return_database:
         raise ValueError(f"gap_filter {gap_filter!r} needs return_database=True to return the masks for filtering.")
     states = validate_excited_state_training_properties(properties_list)
+    split = split_settings(split, len(states))
+    split_pairs = split['pairs'] if split['method'] == 'gap_stratified' else None
+    if split_pairs is not None and not return_database:
+        raise ValueError("split.method 'gap_stratified' needs return_database=True to return the reference gaps.")
     gaps = derive_gap_property_table(properties_list)
     paths = _h5_shards(h5_train_dir) if shards is None else shards
     targets = [row[key] for row in states for key in ('energy_db_name', 'force_db_name')]
@@ -2609,7 +2626,7 @@ def load_excited_state_h5_arrays(h5_train_dir, properties_list, *, coordinates_k
         coordinates_key=coordinates_key, species_key=species_key,
         atom_keys=[row['force_db_name'] for row in states],
         excited_state_properties=properties_list, seed=seed, quiet=True, mixed_molecules=mixed_molecules,
-        minibatch_sampling=minibatch_sampling, gap_filter=gap_filter,
+        minibatch_sampling=minibatch_sampling, gap_filter=gap_filter, split_pairs=split_pairs,
         read_workers=read_workers, max_inflight_bytes=max_inflight_bytes,
     )
     arrays = {key: value.numpy() for key, value in database.arr_dict.items()}
@@ -2638,6 +2655,7 @@ def load_excited_state_h5_arrays(h5_train_dir, properties_list, *, coordinates_k
     if mixed_molecules:
         summary['mixed_molecules'] = True
     if return_database:
+        database.split_method = split
         return arrays, summary, database
     # Keep bookkeeping indices outside the public numerical target contract.
     return {key: value for key, value in arrays.items() if key != 'indices'}, summary
@@ -3202,7 +3220,7 @@ def train_single_excited_state_model(
         shards=shards,
         read_workers=config.get('h5_read_workers'), max_inflight_bytes=config.get('h5_read_max_inflight_bytes'),
         mixed_molecules=mixed_molecules, minibatch_sampling=config.get('minibatch_sampling'),
-        gap_filter=config.get('gap_filter'),
+        gap_filter=config.get('gap_filter'), split=config.get('split'),
     )
     if "dist_soft_min" not in network_params:
         raise ValueError(
@@ -3350,17 +3368,16 @@ def train_single_excited_state_model(
             )
             database.inputs, database.targets = db_info['inputs'], db_info['targets']
             database.arr_dict = {key: torch.as_tensor(value) for key, value in arrays.items()}
-            from alframework.tools.splits import (frame_gaps, gap_stratified_split, keep_elements_in_training,
-                                                  random_split, split_settings)
-            split = split_settings(config.get('split'), len(state_table))
+            from alframework.tools.splits import gap_stratified_split, keep_elements_in_training, random_split
+            split = database.split_method
             test_size, valid_size = float(config.get('test_size', .1)), float(config.get('valid_size', .1))
             retained = arrays['indices'].tolist()
             database.restarter.args = (database.directory, database.inputs, database.targets)
             database.restarter.kwargs.update(retained_indices=retained)
             if split['method'] == 'gap_stratified':
-                energies = {int(row['state']): arrays[str(row['energy_db_name'])].reshape(-1) for row in state_table}
-                parts = gap_stratified_split(frame_gaps(energies, split['pairs']), test_size=test_size,
+                parts = gap_stratified_split(database.split_gaps[arrays['indices']], test_size=test_size,
                                              valid_size=valid_size, bins=split['bins'], seed=seed)
+                del database.split_gaps
                 if min(len(part) for part in parts) < 1:
                     raise ValueError('The gap-stratified split left an empty train, valid, or test set; use fewer bins '
                                      'or more data.')

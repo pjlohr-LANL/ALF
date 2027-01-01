@@ -346,8 +346,10 @@ differences:
      - Optional. ``{"method": "gap_stratified", "bins": 20, "pairs": [[1, 2]]}`` balances the
        train, validation, and test splits on the energy gap: frames are ranked by the smallest
        \|E_j − E_i\| over ``pairs`` (default: every adjacent pair) and grouped into equal-count bins.
-       ALF distributes the requested held-out frame counts across the bins and retains at least one
-       frame per split, including for small datasets. With either method, every element stays in
+       ALF computes gaps from the stored state energies before converting them to model precision,
+       so small differences between large energies can still affect the ranking. Only frames that
+       pass the filters enter the bins. ALF distributes the requested held-out frame counts across
+       them and retains at least one frame per split. With either method, every element stays in
        training. The default is ``{"method": "random"}``.
        Optional :ref:`training_selection <training-selection>` applies only to the training frames
        after this split. A checkpoint restart reuses the saved split.
