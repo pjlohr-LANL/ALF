@@ -1390,17 +1390,13 @@ different charge states explicitly.
 Preparing Molecular Seeds With RDKit
 ------------------------------------
 
-``rdkit_molecule_builder_task`` doesn't generate geometries during a run. You prepare
-them first on a CPU, which needs the ``topology`` extra:
+Before running ``rdkit_molecule_builder_task``, prepare the seeds on a CPU with
+the ``topology`` extra. For one molecule, supply a reference with explicit
+hydrogens. To generate references from SMILES instead, see
+:ref:`builders-rdkit-collection`.
 
-.. code-block:: bash
-
-   python -m alframework.builders.rdkit_molecules_builder --config seed_config.json --output-dir seeds
-
-Preparation embeds a large pool of geometries around your reference at increasing
-levels of distortion, screens them, and uses farthest-point sampling (FPS) to pick a
-varied subset. It runs no QM, dynamics, or force-field optimization, and it won't
-overwrite an existing directory.
+Save the preparation settings in ``seed_config.json``. The reference must
+match the SMILES, including its charge and bonds.
 
 .. code-block:: json
 
@@ -1411,6 +1407,15 @@ overwrite an existing directory.
      "pool_size": 50000,
      "seed_size": 5000
    }
+
+.. code-block:: bash
+
+   python -m alframework.builders.rdkit_molecules_builder --config seed_config.json --output-dir seeds
+
+RDKit generates geometries around the reference at increasing levels of
+distortion. ALF screens them and uses farthest-point sampling (FPS) within
+each level to select a varied set of seeds. This step runs no QM, dynamics
+or force-field optimization. Choose a new output directory for each run.
 
 .. list-table::
    :header-rows: 1
@@ -1434,9 +1439,8 @@ overwrite an existing directory.
      - Random seed and RDKit embedding threads.
    * - ``box_size_mult``, ``max_embedding_rounds``, ``polar_h``
      - ``4.0``, ``5``, ``true``
-     - Embedding box size, embedding attempts at each distortion level, and whether
-       hydrogens on N, O, or S use the heavy-atom scales. Preparation fails if a level
-       can't fill its share of the pool.
+     - Embedding box size multiplier, maximum rounds per distortion level,
+       and whether hydrogens on N, O, or S use the heavy-atom scales.
    * - ``bond_scales``, ``angle_scales``, ``xh_bond_scales``, ``xh_angle_scales``,
        ``torsion_scales``
      - Six levels each
@@ -1448,11 +1452,28 @@ overwrite an existing directory.
        ``bond_max_scale`` (``1.5``), ``nonbonded_min_scale`` (``1.4``),
        ``connectivity_scale`` (``1.25``), and ``min_distance_A`` (``0.7``).
 
-If RDKit can't smooth a level's distance bounds, ALF widens them just enough
-to include the reference distances and tries smoothing again. A round with
-no embeddings ends the level if it has no accepted frames. Otherwise ALF
-keeps trying until it fills the quota or reaches ``max_embedding_rounds``.
-On POSIX, Ctrl-C can take effect after the current embedding call finishes.
+How ALF Fills The Pool
+~~~~~~~~~~~~~~~~~~~~~~
+
+ALF divides ``pool_size`` evenly across distortion levels, assigning any
+remainder to the least distorted levels first. If RDKit finds inconsistent
+distance bounds during triangle smoothing, ALF widens only the intervals
+that exclude the reference distances and tries smoothing once more. The
+geometry screen still applies.
+
+Each round requests the number of geometries still missing at that level.
+If RDKit returns none and the level has no accepted frames, ALF stops
+preparing that pool. If the level already has accepted frames, ALF can use
+the remaining rounds. On POSIX, Ctrl-C may take effect only after the
+current embedding call finishes.
+
+If a level falls short, check ``embedded`` and ``rejection_counts`` in the
+reported rounds. Increasing ``max_embedding_rounds`` can help when some frames
+pass. If the screen rejects every frame, check the reference geometry
+and the ``geometry_screen`` settings first.
+
+Using The Seeds
+~~~~~~~~~~~~~~~
 
 The output directory holds ``pool.h5``, ``seed.h5``, a copy of the reference,
 ``builder_config.json``, and ``seed_manifest.json``. The last file records every setting
@@ -1475,11 +1496,11 @@ pointing at ``seed_manifest.json``, and can set ``selection_seed`` (default ``42
 prepared before the manifest had this name hold ``provenance.json`` instead; their own
 ``builder_config.json`` already points at it.
 
-The builder stops if the prepared files have changed. It labels ``seed.h5`` in order
-during the bootstrap. After that, it picks geometries from the stored label files,
-keeping only the geometry and atom identities. Its atoms carry the
-``topology_atom_ids`` that the sampler's ``topology_check`` needs; see
-:ref:`samplers-runtime-screens`.
+The builder checks the fingerprints of ``seed.h5`` and the reference copy
+against the manifest. During bootstrap it supplies the seeds in file order
+for labeling. After bootstrap it draws geometries from closed label shards.
+The atoms carry the ``topology_atom_ids`` that the sampler's
+``topology_check`` needs. See :ref:`samplers-runtime-screens`.
 
 .. _builders-rdkit-collection:
 
@@ -1492,6 +1513,7 @@ relative to the config file. Each string is a training molecule. To reserve a
 whole molecule for evaluation, use a record with ``split`` set to ``validation``
 or ``holdout``. Supply connected, neutral, closed-shell SMILES. Canonically
 equivalent SMILES are rejected even if they occur in different splits.
+Save the following settings in ``collection.json``.
 
 .. code-block:: json
 
@@ -1509,17 +1531,20 @@ equivalent SMILES are rejected even if they occur in different splits.
 
    python -m alframework.builders.rdkit_molecules_builder --config collection.json --output-dir run
 
-RDKit embeds up to ``max_conformers`` distinct reference conformers per
-molecule (default 1) and relaxes them with MMFF94 or UFF where supported.
-If the first attempt yields no reference, ALF tries once more with random
-starting coordinates.
-ALF uses the same screened distortion and FPS procedure as for a single
-molecule. It generates ``pool_size`` candidates per reference and selects
-``seed_size`` total seeds per molecule from the conformer pools. A molecule
-can yield fewer distinct references than the requested maximum. The default
-pool and seed sizes are 48 and 12. For each distortion level, collection mode
-defaults to 20 embedding rounds and a nonbonded clearance of 1.25 times the
-sum of covalent radii. ``bootstrap_per_molecule`` defaults to 8 or
+RDKit generates the reference conformers for each molecule. If it embeds
+none, ALF retries once with random starting coordinates. RDKit relaxes the
+references with MMFF94 or UFF when available. ALF keeps up to
+``max_conformers`` distinct references (default 1), capped at ``seed_size``.
+
+ALF prepares a screened pool of ``pool_size`` geometries **per reference**
+(default 48) using the :ref:`single-molecule procedure <builders-rdkit-seeds>`.
+It interleaves the FPS selections from the pools to give ``seed_size`` seeds
+**per molecule** (default 12). With the settings above, three references
+give 144 pool geometries and 12 seeds.
+
+For collections, ``max_embedding_rounds`` defaults to 20 per distortion level
+and ``geometry_screen.nonbonded_min_scale`` to 1.25 times the sum of covalent
+radii. ``bootstrap_per_molecule`` defaults to 8 or
 ``seed_size``, whichever is smaller. ``max_atoms`` optionally caps the count
 including explicit hydrogens.
 
