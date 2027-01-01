@@ -721,6 +721,48 @@ def test_rdkit_polar_hydrogen_bounds_are_wider(tmp_path):
     assert polar[1, 0] < ordinary[1, 0]
 
 
+@pytest.mark.science
+def test_rdkit_distance_bounds_widen_only_when_the_reference_conflicts_with_ideal_angles():
+    """A short synthetic chain forces a conflict at the tight level without a force-field optimization."""
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+    from rdkit.Chem import rdDistGeom
+
+    molecule = Chem.MolFromSmiles("CCCC")
+    centers = 0.75 * np.abs(np.subtract.outer(np.arange(4), np.arange(4)))
+    settings = dict(seed.DEFAULT_SETTINGS, bond_scales=[0., .5], angle_scales=[0., .5], torsion_scales=[0., 0.])
+    original = rdDistGeom.GetMoleculeBoundsMatrix(molecule, useMacrocycle14config=True)
+    assert original[3, 0] > 2.25
+    tight = seed.widened_bounds_matrix(molecule, centers, settings, 0)
+    loose = seed.widened_bounds_matrix(molecule, centers, settings, 1)
+    first, second = np.triu_indices(len(centers), 1)
+    assert np.all(tight[second, first] <= centers[first, second] + 1e-6)
+    assert np.all(tight[first, second] >= centers[first, second] - 1e-6)
+    assert tight[3, 0] == pytest.approx(2.25, abs=1e-6)
+    assert loose[3, 0] == pytest.approx(original[3, 0], abs=1e-6)
+
+
+@pytest.mark.science
+def test_rdkit_fills_all_levels_around_a_relaxed_reference(tmp_path):
+    """Relaxing the reference can bend its angles enough to contradict RDKit's longer intervals."""
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+
+    molecule = Chem.AddHs(Chem.MolFromSmiles("COC(=O)OC"))
+    conformers, _ = seed._reference_conformers(molecule, 1, 1, 1)
+    reference = tmp_path / "reference.mol"
+    Chem.MolToMolFile(molecule, str(reference), confId=conformers[0])
+    config = seed.resolve_config(
+        {"smiles": "COC(=O)OC", "reference_geometry": str(reference), "pool_size": 12, "seed_size": 6}
+    )
+    context = seed._reference_context(config)
+    centers = context["centers"]
+    frames, strata, _ = seed.generate_pool(config, context)
+    assert frames.shape == (12, len(centers), 3)
+    assert strata[:, 0].tolist() == np.repeat(np.arange(6), 2).tolist()
+    assert np.isfinite(frames).all()
+
+
 def test_rdkit_rejects_same_elements_with_different_topology():
     pytest.importorskip("rdkit")
     config = {**example_config("keto"), "reference_geometry": "enol.xyz"}
@@ -804,6 +846,104 @@ def test_rdkit_runtime_replay_strips_labels(prepared_seed, tmp_path):
     assert replay[0].get_results() == {} and not replay[0].get_metadata()["replay_external_bootstrap"]
 
 
+@pytest.fixture(params=["reference", "pool"])
+def interrupted_embedding(request, monkeypatch):
+    """Return no conformers before RDKit exhausts its attempts, without sending a signal to pytest."""
+    import signal
+
+    pytest.importorskip("rdkit")
+    from rdkit.Chem import AllChem
+
+    if hasattr(signal, "pthread_sigmask"):
+        original = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    embed = AllChem.EmbedMultipleConfs
+    calls = []
+
+    def cancel_once(mol, numConfs, params):
+        stage = "pool" if params.useRandomCoords else "reference"
+        calls.append(stage)
+        if stage == request.param and calls.count(stage) == 1:
+            if hasattr(signal, "pthread_sigmask"):
+                assert signal.SIGINT in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+            params.maxIterations = 3
+            return []
+        return embed(mol, numConfs=numConfs, params=params)
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", cancel_once)
+    yield
+    if hasattr(signal, "pthread_sigmask"):
+        restored = signal.pthread_sigmask(signal.SIG_SETMASK, original)
+        assert restored == original
+    assert calls == (["reference"] if request.param == "reference" else ["reference", "pool"])
+
+
+@pytest.mark.parametrize("failures", [(2, 3), (3, 3)])
+def test_an_empty_rdkit_embedding_is_interrupted_only_if_attempts_remain(monkeypatch, failures):
+    """Two conformers get three attempts each. RDKit reports failures grouped by cause."""
+    parameters = SimpleNamespace(trackFailures=False, maxIterations=0, GetFailureCounts=lambda: failures)
+
+    def empty(mol, numConfs, params):
+        assert numConfs == 2 and params.trackFailures
+        params.maxIterations = 3
+        return []
+
+    chemistry = SimpleNamespace(EmbedMultipleConfs=empty)
+    monkeypatch.setattr(seed, "import_rdkit", lambda feature: (None, chemistry))
+    if failures == (2, 3):
+        with pytest.raises(KeyboardInterrupt, match="RDKit embedding was interrupted"):
+            seed._embed_conformers(None, 2, parameters)
+    else:
+        try:
+            assert seed._embed_conformers(None, 2, parameters) == []
+        except KeyboardInterrupt:
+            pytest.fail("RDKit exhausted all six attempts")
+
+
+@pytest.mark.slow
+def test_ctrl_c_stops_an_rdkit_embedding_in_a_multithreaded_process():
+    """Bound the native call and keep the process-wide interrupt inside the child."""
+    import signal
+
+    pytest.importorskip("rdkit")
+    if not hasattr(signal, "pthread_sigmask"):
+        pytest.skip("Sending a process its own SIGINT requires POSIX.")
+    script = """
+import os
+import signal
+import threading
+from rdkit import Chem
+from rdkit.Chem import AllChem
+from alframework.builders import rdkit_molecules_builder as seed
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+molecule = Chem.AddHs(Chem.MolFromSmiles("CCCCCCCCCCO"))
+sender = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT))
+sender.start()
+try:
+    seed._embed_conformers(molecule, 512, AllChem.ETKDGv3())
+except KeyboardInterrupt:
+    print("interrupted")
+finally:
+    sender.join()
+"""
+    result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "interrupted", result.stderr
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_a_molecule_rdkit_cannot_embed_is_not_mistaken_for_an_interruption(threads):
+    """Cyclobutyne is too strained to embed, so RDKit uses up every attempt."""
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+
+    # An uncaught KeyboardInterrupt would end the whole test run, so match its message too.
+    with pytest.raises((ValueError, KeyboardInterrupt), match="could not embed a reference"):
+        seed._reference_conformers(Chem.AddHs(Chem.MolFromSmiles("C1#CCC1")), 1, 1, threads)
+
+
 def test_failed_rdkit_preparation_writes_nothing(tmp_path, monkeypatch):
     pytest.importorskip("rdkit")
     from rdkit.Chem import AllChem
@@ -820,6 +960,73 @@ def test_failed_rdkit_preparation_writes_nothing(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         seed.prepare_rdkit_seed(config, output, config_directory=EXAMPLES)
     assert marker.read_text() == "unchanged"
+
+
+def test_an_interrupted_rdkit_embedding_is_never_retried(tmp_path, interrupted_embedding):
+    config = {"molecules": ["CCO", "C=O"], "pool_size": 6, "seed_size": 2}
+    with pytest.raises(KeyboardInterrupt):
+        seed.prepare_rdkit_collection(config, tmp_path / "collection")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.science
+def test_rdkit_reference_is_embedded_from_random_coordinates_when_the_first_try_fails(monkeypatch):
+    pytest.importorskip("rdkit")
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    embed, random_starts = AllChem.EmbedMultipleConfs, []
+
+    def only_from_random_coordinates(mol, numConfs, params):
+        random_starts.append(params.useRandomCoords)
+        return embed(mol, numConfs=numConfs, params=params) if params.useRandomCoords else []
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", only_from_random_coordinates)
+    molecule = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    conformers, force_field = seed._reference_conformers(molecule, 1, 1, 1)
+    assert random_starts == [False, True]
+    assert len(conformers) == 1 and force_field == "MMFF94"
+    positions = molecule.GetConformer(conformers[0]).GetPositions()
+    assert np.linalg.norm(positions[0] - positions[1]) == pytest.approx(1.51, abs=0.03)
+
+
+def test_rdkit_preparation_keeps_trying_after_a_round_that_embeds_nothing(tmp_path, monkeypatch):
+    """A strained molecule can miss a round by chance, so a level that has frames uses its remaining rounds."""
+    pytest.importorskip("rdkit")
+    from rdkit.Chem import AllChem
+
+    embed, calls = AllChem.EmbedMultipleConfs, []
+
+    def one_frame_every_other_round(mol, numConfs, params):
+        calls.append(numConfs)
+        return embed(mol, numConfs=1, params=params) if len(calls) % 2 else []
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", one_frame_every_other_round)
+    one_level = {key: [0.0] for key in seed.DEFAULT_SETTINGS if key.endswith("_scales")}
+    config = seed.resolve_config({**example_config("keto"), **one_level, "pool_size": 2, "seed_size": 1},
+                                 base_directory=EXAMPLES)
+    frames, _, (level,) = seed.generate_pool(config, seed._reference_context(config))
+    assert len(frames) == 2
+    assert [found["embedded"] for found in level["rounds"]] == [1, 0, 1]
+    assert calls == [2, 1, 1]
+
+
+def test_an_empty_rdkit_level_stops_if_it_has_no_accepted_frame(monkeypatch):
+    pytest.importorskip("rdkit")
+    from rdkit.Chem import AllChem
+
+    calls = []
+
+    def no_embeddings(mol, numConfs, params):
+        calls.append(numConfs)
+        return []
+
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", no_embeddings)
+    config = seed.resolve_config({**example_config("keto"), "pool_size": 12, "seed_size": 6,
+                                  "max_embedding_rounds": 4}, base_directory=EXAMPLES)
+    with pytest.raises(RuntimeError, match="quota"):
+        seed.generate_pool(config, seed._reference_context(config))
+    assert calls == [2]
 
 
 @pytest.mark.slow

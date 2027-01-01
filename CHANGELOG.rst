@@ -643,6 +643,14 @@ Builders And Reaction Paths
   ``[*]/C=C/[*]``, ended the builder process without a message. Labels of
   such chains are right for the structures that were built. Units without
   this stereochemistry build the same boxes.
+- RDKit seed preparation could stop when the reference angles conflicted
+  with RDKit's distance bounds. If triangle smoothing fails, ALF expands
+  the bounds to include the reference distances and retries. A distortion
+  level with accepted frames can continue after an empty round, up to
+  ``max_embedding_rounds``. For SMILES collections, ALF also retries once
+  with random starting coordinates if RDKit embeds no reference. Ctrl-C
+  stops preparation before a retry, though the current embedding call
+  may finish first on POSIX.
 - The reactive builder displaces every structure differently. It applied one
   fixed set of displacements, so each reaction gave the same few structures
   however often it was built. ``rattle_stdev_A`` sets their size, 0.001 Å by
