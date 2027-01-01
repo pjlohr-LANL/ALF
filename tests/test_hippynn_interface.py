@@ -2077,6 +2077,32 @@ def test_minibatch_sampling_requires_a_positive_energy_scale(scale):
         ml.validate_excited_state_training_config(_config(minibatch_sampling=GAP_SAMPLING), properties)
 
 
+@pytest.mark.parametrize("task", [ml.train_excited_state_HIPPYNN_ensemble_task,
+                                  ml.train_excited_state_HIPPYNN_ensemble_multinode_task])
+def test_excited_state_tasks_accept_a_gap_filter_without_explicit_gap_labels(task):
+    from alframework.tools.capabilities import supports, validate_task_config
+
+    assert supports(task, "gap_filter")
+    rules = [{"pairs": [[0, 1]], "max_eV": 6}, {"pairs": "adjacent", "min_eV": 0, "max_eV": None}]
+    validate_task_config(task, _config(gap_filter=rules), {"properties_list": _properties()})
+
+
+@pytest.mark.parametrize("rules, reason", [
+    (None, "nonempty list"), ([], "nonempty list"), ({"pairs": "all", "max_eV": 6}, "nonempty list"),
+    ([None], "object"), ([{"pairs": "all"}], "min_eV, max_eV or both"), ([{"max_eV": 6}], "pairs"),
+    ([{"pair": [0, 1], "max_eV": 6}], "not.*pair"), ([{"pairs": "every", "max_eV": 6}], "adjacent"),
+    ([{"pairs": [], "max_eV": 6}], "pairs"), ([{"pairs": [0, 1], "max_eV": 6}], "pairs of states"),
+    ([{"pairs": [[1, 0]], "max_eV": 6}], "lower state first"), ([{"pairs": [[1, 2]], "max_eV": 6}], "pairs"),
+    ([{"pairs": "all", "min_eV": -1}], "min_eV"), ([{"pairs": "all", "max_eV": 0}], "max_eV"),
+    ([{"pairs": "all", "max_eV": np.nan}], "max_eV"), ([{"pairs": "all", "min_eV": 2, "max_eV": 1}], "no gap allowed"),
+    ([{"pairs": "all", "max_eV": 1}, {"pairs": [[0, 1]], "min_eV": 1}], r"1\].*no gap allowed"),
+    ([{"pairs": "all", "max_eV": 1}, {"pairs": [[0, 1]], "min_eV": 2}], r"1\].*no gap allowed"),
+])
+def test_gap_filter_rejects_unusable_rules_before_training(rules, reason):
+    with pytest.raises(ValueError, match=f"gap_filter.*{reason}"):
+        ml.validate_excited_state_training_config(_config(gap_filter=rules), _properties())
+
+
 def test_training_properties_must_be_well_formed():
     wrong_kind = _properties()
     wrong_kind["F0"] = ["F0", "system", 1.0]
@@ -2602,6 +2628,138 @@ def test_close_contacts_are_removed_first():
         np.testing.assert_array_equal(filtered[key], value[expected])
     assert summary["removed_min_distance"] == 1
     assert summary["removed_standard_deviation_union"] == 0
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("rules, expected", [
+    ([{"pairs": [[0, 1]], "max_eV": 4.0}], [0, 1, 3]),
+    ([{"pairs": "adjacent", "min_eV": 0.25}, {"pairs": [[0, 1]], "max_eV": 4.0}], [0, 1, 3]),
+    ([{"pairs": [[0, 1]], "min_eV": 0.5, "max_eV": 4.0}], [0, 3]),
+    ([{"pairs": [[1, 2]], "max_eV": 2.0}], [0, 1, 2]),
+    ([{"pairs": "adjacent", "max_eV": 4.0}], [0, 1]),
+    ([{"pairs": "all", "max_eV": 4.0}], [1]),
+    ([{"pairs": [[0, 1]], "min_eV": 0.5}, {"pairs": [[1, 2]], "max_eV": 2.0}], [0, 2]),
+])
+@pytest.mark.parametrize("scale", [1.0, 23.0])
+def test_gap_filter_keeps_frames_within_every_range_whatever_the_training_units(rules, expected, scale):
+    from alframework.ml_interfaces.hippynn.gap_filter import filter_settings
+
+    # S0-S1, S1-S2 and S0-S2 gaps in eV: (4, 2, 6), (0.25, 2, 2.25), (8, 1, 7) and (3, 5, 8). S2 lies below S1 once.
+    data = arrays(4)
+    data.update(E0=np.zeros(4), E1=np.array([4, 0.25, 8, 3]) * scale, E2=np.array([6, 2.25, 7, 8]) * scale,
+                F1=data["F0"], F2=data["F0"])
+    properties = {f"{kind}{state}": [f"{kind}{state}", size, scale]
+                  for state in range(3) for kind, size in (("E", "system"), ("F", "atomic"))}
+    states = ml.validate_excited_state_training_properties(properties)
+    limits, energy_scale = filter_settings(rules, states, properties)
+    filtered, summary = ml.filter_excited_state_training_arrays(
+        data, states, coordinates_key="coordinates", dist_soft_min=0.5, gap_limits=limits, energy_scale=energy_scale)
+    assert filtered["indices"].tolist() == expected
+    assert summary["removed_gap_union"] == 4 - len(expected) == 4 - summary["final_structures"]
+    assert len(summary["gap_filter"]) == len(limits)
+
+
+@pytest.mark.science
+def test_gap_filter_counts_each_failing_pair_but_removes_each_frame_once():
+    data = arrays(4)
+    data["coordinates"][0, 1, 0] = 0.5  # The distance screen takes this frame before the gap filter.
+    data.update(E0=np.zeros(4), E1=np.array([2., 0., 2., 1.]), E2=np.array([4., 1., 4., 3.]),
+                F1=data["F0"], F2=data["F0"])
+    states = ml.validate_excited_state_training_properties(
+        {**_properties(), "E2": ["E2", "system", 1.0], "F2": ["F2", "atomic", 1.0]})
+    kept, summary = ml.filter_excited_state_training_arrays(
+        data, states, coordinates_key="coordinates", dist_soft_min=0.5,
+        gap_limits={(0, 1): (0., 1.), (1, 2): (1., 1.5)})
+    assert kept["indices"].tolist() == [1]  # Both gaps equal their inclusive minima.
+    assert summary["removed_min_distance"] == 1
+    assert summary["removed_gap_union"] == 2
+    assert summary["gap_filter"] == [
+        {"pair": [0, 1], "min_eV": 0., "max_eV": 1., "failures": 1},
+        {"pair": [1, 2], "min_eV": 1., "max_eV": 1.5, "failures": 2},
+    ]
+
+
+@pytest.mark.parametrize("setting, block", [
+    ("gap_filter", [{"pairs": "all", "max_eV": 1.}]),
+    ("split", {"method": "gap_stratified"}),
+])
+def test_the_h5_loader_refuses_to_discard_reference_gap_data(tmp_path, setting, block):
+    with pytest.raises(ValueError, match=f"{setting}.*return_database=True"):
+        ml.load_excited_state_h5_arrays(tmp_path, _properties(), **{setting: block})
+
+
+@pytest.mark.parametrize("masks, reason", [
+    ({(0, 2): np.zeros(20, dtype=bool)}, "pairs in gap_limits"),
+    ({(0, 1): np.array([False])}, "20 booleans"),
+])
+def test_gap_filter_rejects_masks_from_different_pairs_or_frames(masks, reason):
+    data, table = multistate_arrays()
+    with pytest.raises(ValueError, match=f"gap_masks.*{reason}"):
+        ml.filter_excited_state_training_arrays(
+            data, table, coordinates_key="coordinates", dist_soft_min=0.5,
+            gap_limits={(0, 1): (0., 1.)}, gap_masks=masks)
+
+
+@pytest.mark.science
+@pytest.mark.parametrize("mixed", [False, True])
+def test_gap_filter_split_and_minibatch_bins_use_the_stored_energies_before_rounding(tmp_path, mixed):
+    pytest.importorskip("hippynn")
+    shard = tmp_path / "data.h5"
+    _write_group(shard, "pair", count=4, missing="dE01")
+    with h5py.File(shard, "a") as handle:
+        group = handle["pair"]
+        group["E0"][:] = -20000.
+        # All four differences round to the same gap if the state energies are cast to float32 first.
+        group["E1"][:] = -20000. + np.array([0.0101, 0.0099, 0.0105, 0.0090])
+        if mixed:
+            group["molecule_id"] = np.array(["a", "b", "b", "a"], dtype="S")
+    data, summary, database = ml.load_excited_state_h5_arrays(
+        tmp_path, _properties(), return_database=True, mixed_molecules=mixed,
+        gap_filter=[{"pairs": "all", "max_eV": 0.01}], split={"method": "gap_stratified"},
+        minibatch_sampling=dict(GAP_SAMPLING, gap_edges_eV=[0.01], gap_weights=[1, 1]))
+    options = dict(coordinates_key="coordinates", dist_soft_min=0.5, **database.gap_filter)
+    states = summary["state_table"]
+    if mixed:
+        retained, report = ml.filter_mixed_excited_state_arrays(
+            data, states, summary["frames"], species_key="species", **options)
+        assert {key: row["removed_gap_union"] for key, row in report["by_molecule"].items()} == {"a": 1, "b": 1}
+    else:
+        retained, report = ml.filter_excited_state_training_arrays(data, states, **options)
+        assert report["removed_gap_union"] == 2
+    assert retained["indices"].tolist() == [1, 3]
+    np.testing.assert_allclose(database.split_gaps[retained["indices"]], [0.0099, 0.0090], rtol=0, atol=1e-11)
+    np.testing.assert_array_equal(database._source_bins, [1, 0, 1, 0])
+
+
+@pytest.mark.science
+def test_the_gap_split_ranks_only_requested_pairs_in_stored_units(tmp_path):
+    pytest.importorskip("hippynn")
+    shard = tmp_path / "data.h5"
+    _write_group(shard, "pair", count=3, missing="dE01")
+    with h5py.File(shard, "a") as handle:
+        group = handle["pair"]
+        group["E0"][:] = [0., 1., 5.]
+        group["E1"][:] = [1., 1.25, 4.]
+        group["upper"] = [4., 1.75, 6.25]
+        group["F2"] = group["F1"][:]
+    properties = dict(_properties(), E2=["upper", "system", 1.], F2=["F2", "atomic", 1.])
+    for key in ("E0", "E1", "E2"):
+        properties[key][2] = 2.
+    _, _, database = ml.load_excited_state_h5_arrays(
+        tmp_path, properties, return_database=True, split={"method": "gap_stratified", "pairs": [[0, 2], [1, 2]]})
+    np.testing.assert_array_equal(database.split_gaps, [3., 0.5, 1.25])
+
+
+@pytest.mark.science
+def test_outlier_statistics_come_from_the_frames_the_gap_filter_keeps():
+    data, table = multistate_arrays()
+    data["E1"][:4] = 1000.0  # These frames would widen the spread enough to hide frame 5.
+    data["E1"][5] = 3.0
+    options = dict(coordinates_key="coordinates", dist_soft_min=0.5, remove_high_energy_std=2.0)
+    assert 5 in ml.filter_excited_state_training_arrays(data, table, **options)[0]["indices"]
+    kept, summary = ml.filter_excited_state_training_arrays(data, table, gap_limits={(0, 1): (0.0, 10.0)}, **options)
+    assert kept["indices"].tolist() == [4, *range(6, 20)]
+    assert summary["gap_filter"] == [{"pair": [0, 1], "min_eV": 0.0, "max_eV": 10.0, "failures": 4}]
 
 
 def test_uniform_multistate_data_is_kept():
@@ -3141,6 +3299,7 @@ def test_excited_state_ntk_refits_on_split_or_fit_changes(two_state_ensemble, tm
 
 
 @pytest.mark.slow
+@pytest.mark.science
 @pytest.mark.parametrize("select", [False, True])
 def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, tmp_path, select):
     # Only the split matters here: one epoch, no plots. This seed alone would hold out the only frame with fluorine.
@@ -3152,13 +3311,24 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
             rare[key] = dataset[()] if key in ("species", "nac_pairs") else dataset[:1]
         rare["species"][...] = np.array(["F", "H", "H"], dtype="S")
         for name, group in handle.items():
-            group["molecule_id"] = np.full(len(group["_id"]), name, dtype="S")
+            group["molecule_id"] = np.array([name] * len(group["_id"]), dtype="S")
     config = dict(two_state_ensemble.config, split={"method": "gap_stratified", "bins": 2, "pairs": [[0, 1]]},
                   valid_size=0.2, test_size=0.2, max_epochs=1, exports={"pdf": False, "png": False, "csv": False})
     config.update(mixed_molecules=True, random_seed=0,
                   _revisit=dict(paths=[str(data / "data.h5")], shards=1, model=0, members=config["n_models"]),
                   network_params=dict(config["network_params"], possible_species=[0, 1, 8, 9]))
     if select:
+        with h5py.File(data / "data.h5", "a") as handle:
+            # The gaps exceed the limit in the shard and round down to it at model precision.
+            handle["water/E0"][:2] = -4.
+            handle["water/E1"][:2] = -4. + 1.00000001
+            handle["water/dE01"][:2] = 1.00000001
+            # The nine remaining water gaps all round to the same value if we cast E0 and E1 before subtraction.
+            gaps = 0.1 + 0.0001 * (np.arange(2, 11) - 6.5)
+            handle["water/E0"][2:11] = -20000.
+            handle["water/E1"][2:11] = -20000. + gaps
+            handle["water/dE01"][2:11] = gaps
+        config["gap_filter"] = [{"pairs": "all", "max_eV": 1.0}]
         config["training_selection"] = {"method": "fps", "max_structures": 5, "features": {"method": "radial"}}
         config["minibatch_sampling"] = dict(method="gap_stratified", pair=[0, 1], gap_edges_eV=[0.05],
                                            gap_weights=[2, 1])
@@ -3173,7 +3343,15 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
         assert selection["selected_count"] == len(manifest["splits"]["train"]) == 5
         assert selection["eligible_count"] > selection["selected_count"]
         assert manifest["minibatch_sampling"]["bin_counts"] == [0, 5]
-        assert len(manifest["filtered_indices"]) == 1
+        # Five retained gaps lie below 0.1 eV (water frames 2 through 6), the other five at or above it.
+        for name in ("valid", "test"):
+            held = [manifest["frames"][i]["frame"] for i in manifest["splits"][name]]
+            assert len(held) == 2 and sum(2 <= i <= 6 for i in held) == 1
+        removed = [manifest["frames"][i] for i in manifest["filtered_indices"]]
+        assert [(frame["group"], frame["frame"]) for frame in removed] == [
+            ("water", 0), ("water", 1), ("water", 11)]
+        counts = manifest["filtering"]["by_molecule"]
+        assert {key: report["removed_gap_union"] for key, report in counts.items()} == {"water": 2, "rare": 0}
         assert sorted(manifest["retained_indices"] + manifest["unselected_indices"]
                       + manifest["filtered_indices"]) == list(range(13))
     assert sorted(sum(manifest["splits"].values(), [])) == manifest["retained_indices"]
@@ -3184,6 +3362,7 @@ def test_gap_stratified_split_is_used_recorded_and_restored(two_state_ensemble, 
                                              str(member / "best_checkpoint.pt"), map_location="cpu",
                                              restart_db=True)["database"]
     assert {key: values["indices"].tolist() for key, values in restored.splits.items()} == manifest["splits"]
+    assert not hasattr(restored, "split_gaps")
     rows = json.loads((member / "revisit_rows.json").read_text())["rows"]
     trained = [manifest["frames"][i] for i in manifest["splits"]["train"]]
     assert rows == [[0, frame["group"], frame["frame"]] for frame in trained]

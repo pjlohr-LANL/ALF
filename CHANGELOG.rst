@@ -395,6 +395,12 @@ For gap-stratified minibatch sampling in excited-state HIPPYNN, set
 shares for reference gap ranges within the training split. ALF redistributes
 unfilled places among bins with frames left to draw.
 
+In excited-state HIPPYNN, set ``gap_filter`` in the ML configuration to
+restrict training, validation and testing to chosen reference gap ranges.
+Set inclusive limits with ``min_eV``, ``max_eV`` or both for specific state
+pairs, adjacent pairs or all pairs. ALF computes absolute gaps from stored
+state energies, so no gap labels are required. Excluded frames stay on disk.
+
 Training Targets And Periodic Stress
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -861,6 +867,11 @@ LAMMPS
 Model Training And Checkpoints
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Excited-state HIPPYNN computes gaps for ``"gap_stratified"`` splits before
+  rounding stored energies to model precision. Rounding first could make
+  distinct gaps tie and skew the validation and test sets. A new split can
+  differ even with the same seed. Restore the checkpoint to reuse the saved
+  split. Random splitting is unchanged.
 - ALF loads HIPPYNN models that predict charges, including those trained with
   ``electrostatics_flag``, when a newer HIPPYNN than the one that saved them
   is installed. HIPPYNN's charge layer has since gained inputs, and it can't

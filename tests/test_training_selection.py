@@ -170,6 +170,7 @@ def test_training_selection_replays_the_saved_rows_and_checks_split_settings_and
 @pytest.mark.parametrize('key, block', [
     ('training_selection', {'method': 'random', 'max_structures': 2}),
     ('minibatch_sampling', {'method': 'gap_stratified', 'pair': [0, 1], 'gap_edges_eV': [0.2], 'gap_weights': [3, 1]}),
+    ('gap_filter', [{'pairs': 'all', 'max_eV': 6}]),
 ])
 @pytest.mark.parametrize('in_master, reason', [(True, 'ML configuration'), (False, 'declare')])
 def test_preflight_refuses_ignored_training_settings(tmp_path, monkeypatch, in_master, reason, key, block):

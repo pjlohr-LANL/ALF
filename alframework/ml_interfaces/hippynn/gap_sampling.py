@@ -10,6 +10,15 @@ from alframework.tools.excited_state_schema import gap_edges_eV
 from alframework.tools.splits import frame_gaps
 
 
+def reference_energy_scale(states, properties, setting):
+    """The factor ``properties_list`` applied to every state energy, which recovers eV. States share one scale."""
+    energy = properties[states[0]['energy_key']]
+    scale = float(energy[2]) if len(energy) > 2 else 1.
+    if scale <= 0:
+        raise ValueError(f"{setting} requires a positive energy scale to recover eV. Received {scale!r}.")
+    return scale
+
+
 def sampling_settings(options, states, properties):
     """Validate the ML setting without loading the training framework or reading labels."""
     if not isinstance(options, dict) or options.get('method') != 'gap_stratified':
@@ -24,10 +33,7 @@ def sampling_settings(options, states, properties):
     if pair[0] >= pair[1]:
         raise ValueError(f"minibatch_sampling.pair must give the lower state first. Received {pair!r}.")
     # The state schema already checks that all energies have the same scale.
-    energy = properties[states[pair[0]]['energy_key']]
-    scale = float(energy[2]) if len(energy) > 2 else 1.
-    if scale <= 0:
-        raise ValueError(f"minibatch_sampling requires a positive energy scale to recover eV. Received {scale!r}.")
+    scale = reference_energy_scale(states, properties, 'minibatch_sampling')
     edges = gap_edges_eV(options.get('gap_edges_eV'), 'minibatch_sampling.gap_edges_eV')
     weights = options.get('gap_weights')
     if not isinstance(weights, (list, tuple)) or len(weights) != len(edges) + 1:
@@ -37,13 +43,18 @@ def sampling_settings(options, states, properties):
     return dict(method='gap_stratified', pair=pair, gap_edges_eV=edges, gap_weights=weights), scale
 
 
-def training_bins(arrays, states, settings, scale):
-    """Use the stored state energies, including when the loss has no explicit gap target."""
-    pair = settings['pair']
+def reference_gaps_eV(arrays, states, pair, scale, setting):
+    """Absolute gaps for one state pair, from stored energies before conversion to model precision."""
     energies = {i: np.asarray(arrays[states[i]['energy_db_name']]).reshape(-1) for i in pair}
     gaps = frame_gaps(energies, [pair]) / scale
     if not np.isfinite(gaps).all():
-        raise ValueError(f"minibatch_sampling.pair {pair} has nonfinite reference gaps. Check the training labels.")
+        raise ValueError(f"{setting} {pair} has nonfinite reference gaps. Check the training labels.")
+    return gaps
+
+
+def training_bins(arrays, states, settings, scale):
+    """Use the stored state energies, including when the loss has no explicit gap target."""
+    gaps = reference_gaps_eV(arrays, states, settings['pair'], scale, 'minibatch_sampling.pair')
     return np.searchsorted(settings['gap_edges_eV'], gaps, side='right')
 
 
