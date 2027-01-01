@@ -54,15 +54,18 @@ def _neighbors(atoms, cutoff):
     cell = atoms.cell.complete().array
     to_fractions = np.linalg.inv(cell)
     fractions = atoms.positions @ to_fractions
-    fractions -= np.where(atoms.pbc, np.floor(fractions), 0)
+    offsets = np.where(atoms.pbc, np.floor(fractions), 0)
+    fractions -= offsets
     # The cutoff in fractions of the distance between opposite faces, so skewed cells get enough images.
     reach = np.where(atoms.pbc, cutoff * np.linalg.norm(to_fractions, axis=0), 0)
     steps = [np.arange(-n, n + 1) for n in np.ceil(reach).astype(int)]
     shifts = np.stack(np.meshgrid(*steps, indexing='ij'), axis=-1).reshape(-1, 3)
     images = fractions + shifts[:, None]
     shift, owner = np.nonzero((((images >= -reach) & (images <= 1 + reach)) | ~atoms.pbc).all(axis=2))
-    pairs = cKDTree(fractions @ cell).sparse_distance_matrix(cKDTree(images[shift, owner] @ cell), cutoff,
-                                                             output_type='ndarray')
+    # A round trip through fractional coordinates can break exact distance ties. Apply only lattice translations.
+    positions = atoms.positions - offsets @ cell
+    image_positions = positions[owner] + (shifts @ cell)[shift]
+    pairs = cKDTree(positions).sparse_distance_matrix(cKDTree(image_positions), cutoff, output_type='ndarray')
     first, second = pairs['i'], owner[pairs['j']]
     itself = (first == second) & ~shifts[shift[pairs['j']]].any(axis=1)
     keep = (pairs['v'] < cutoff) & ~itself

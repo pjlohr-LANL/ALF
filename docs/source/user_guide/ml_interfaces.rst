@@ -314,8 +314,9 @@ alone and need no extra packages.
 
 * ``{"method": "radial"}`` works across compositions. For each atom, ALF sums
   contributions from neighbors by element and distance, including periodic
-  images within ``cutoff`` (positive, default 5 Å). For nonperiodic structures
-  it uses Cartesian coordinates and ignores the cell. It uses ``radial_bins``
+  images within ``cutoff`` (positive, default 5 Å). ALF measures distances in
+  Cartesian coordinates, shifting atoms by whole cell vectors for periodic
+  images. It ignores the cell for nonperiodic structures. It uses ``radial_bins``
   Gaussian functions (default 12, minimum 2) evenly spaced from zero through
   the cutoff, with a smooth cosine taper. ``pooling`` is fixed at
   ``"element_mean"``. ALF averages the vectors separately for centers of each
@@ -442,10 +443,11 @@ frame budget and prioritizes new environments within each set.
 
 Each member computes descriptors in one CPU process. The cost of comparing
 vectors grows with the number of atoms times the number of environments.
-ALF processes atoms in blocks and retains one vector per environment. It
-checks close matches by subtracting the vectors directly, so a large shared
-offset in custom features does not hide small differences. If it finds more
-than 50,000 environments, it stops with an error. Increase
+ALF processes atoms in blocks and retains one vector per environment.
+It screens centers in single precision. For close matches or when any score
+overflows, it subtracts the vectors directly in double precision. This keeps
+large values in custom features from hiding a nearer center. If ALF finds
+more than 50,000 environments, it stops with an error. Increase
 ``tolerance`` to reduce the number of groups. If all frames fit the limit,
 ALF checks the descriptor on the first frame only.
 

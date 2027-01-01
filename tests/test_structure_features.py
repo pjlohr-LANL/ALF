@@ -71,6 +71,17 @@ def test_nonperiodic_radial_features_and_fps_ties_ignore_the_cell(cell):
 
 
 @pytest.mark.science
+@pytest.mark.parametrize('translated', [(3.5, 4.5), (11.5, 0.5)])
+def test_periodic_radial_features_preserve_fps_ties_under_translation(translated):
+    # The first two pairs have exactly the same separation, even across the cell boundary.
+    frames = [Atoms('HH', positions=[[x, 0, 0], [y, 0, 0]], cell=[12, 12, 12], pbc=True)
+              for x, y in [(0, 1), translated, (0, 2.5)]]
+    vectors = feature_matrix(frames, validate_features({'method': 'radial'}), species=(1,))
+    np.testing.assert_array_equal(farthest_point_order(vectors, 2), [0, 2])
+    np.testing.assert_array_equal(vectors[0], vectors[1])
+
+
+@pytest.mark.science
 @pytest.mark.parametrize('pbc', [(True, True, True), (True, False, True), (False, True, False), (False, False, False)])
 @pytest.mark.parametrize('cell', [np.diag([2.5, 9, 14]), [[4, 0, 0], [3, 3.5, 0], [-2, 3, 5]]], ids=['thin', 'skewed'])
 def test_radial_vectors_count_every_neighbor_that_ase_finds(cell, pbc):

@@ -46,7 +46,8 @@ def _nearest(vectors, centers):
         bound = rounding * (precision.eps * scale + precision.tiny)
         winner = scores[np.arange(len(block)), best]
         close = (scores >= (winner - bound)[:, None]).sum(axis=1)
-        unsure = np.flatnonzero((close != 1) | ~np.isfinite(winner))
+        # An overflowing squared norm can give the true nearest center a score of negative infinity.
+        unsure = np.flatnonzero((close != 1) | ~np.isfinite(scores).all(axis=1))
         if len(unsure):
             best[unsure] = cdist(block[unsure], centers, 'sqeuclidean').argmin(axis=1)
         index[start:start + size] = best

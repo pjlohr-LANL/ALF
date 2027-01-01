@@ -52,6 +52,18 @@ def test_repeated_environments_with_large_offsets_keep_their_centers_and_resolve
     np.testing.assert_array_equal(groups, [[0], [1], [0], [1], [0]])
 
 
+@pytest.mark.science
+@pytest.mark.parametrize('tolerance', [2.1e19, 2.3e19])
+def test_environment_groups_keep_the_nearest_center_when_only_its_score_overflows(monkeypatch, tolerance):
+    monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 1)
+    # The last atom is 2e19 from the first center and 2.25e19 from the second.
+    # Only the first center's squared norm overflows in single precision.
+    frames = [(np.array([0]), np.array([[x]])) for x in (3e19, -1.25e19, 1e19)]
+    groups, count = environment_groups(frames, tolerance)
+    assert count == 2 and len(groups) == len(frames)
+    np.testing.assert_array_equal(groups, [[0], [1], [0]])
+
+
 def test_a_tolerance_that_separates_every_atom_stops_with_the_setting_to_change(monkeypatch):
     monkeypatch.setattr(environment_cover, 'MAX_GROUPS', 5)
     monkeypatch.setattr(environment_cover, 'BLOCK_ATOMS', 2)
